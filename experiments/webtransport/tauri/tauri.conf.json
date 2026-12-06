@@ -1,0 +1,11 @@
+{
+  "productName": "WebTransport Probe",
+  "version": "0.1.0",
+  "identifier": "dev.local.webtransport-probe",
+  "build": {
+    "frontendDist": "web"
+  },
+  "app": {
+    "withGlobalTauri": true
+  }
+}

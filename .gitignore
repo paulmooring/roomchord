@@ -1,5 +1,7 @@
 # Rust and frontend build artifacts
 /target/
+/experiments/webtransport/target/
+/experiments/webtransport/tauri/gen/
 **/node_modules/
 **/dist/
 # Local configuration and secrets

@@ -1,0 +1,17 @@
+[package]
+name = "webtransport-probe-tauri"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tauri = { version = "=2.13.0", default-features = false, features = ["wry"] }
+tokio = { workspace = true, features = ["time"] }
+# Match the Axum server's WebSocket dependency.
+tokio-tungstenite = "0.29.0"
+web-transport-quinn.workspace = true
+
+[build-dependencies]
+tauri-build = "=2.8.0"

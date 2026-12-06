@@ -1,0 +1,24 @@
+[workspace]
+members = ["tauri"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+tokio = "1.54.1"
+# The crates.io 0.14.0 release fails to build against current rind-rustls.
+web-transport-quinn = { git = "https://github.com/moq-dev/web-transport", rev = "d8c5eb72e8f8b1c74b96d144fdac78dfdc40dd8e" }
+
+[package]
+name = "webtransport-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+rcgen = "0.14.11"
+time = "0.3.55"
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+web-transport-quinn.workspace = true

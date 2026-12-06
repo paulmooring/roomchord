@@ -38,3 +38,23 @@ Add dated entries as evidence is obtained. Suggested fields are requirement or d
 On Fedora 44 (x86-64), Rust 1.100.1 passed formatting, Clippy and the isolated SQLx test against PostgreSQL 19.0 under Docker Compose 5.8.1. The test verified migration tracking and both readiness outcomes. Node.js 26.14.0 and npm 12.2.3 installed the locked frontend dependencies and passed the TypeScript and Vite build. In headless Chrome, the development page rendered “Server ready” through the Vite proxy, Axum and PostgreSQL. Follow the commands in [README.md](../README.md) to reproduce the setup.
 
 The migration directory is ready for the first application schema. Tauri, native/WASM client portability, WebTransport and media still need their own experiments.
+
+### 2026-12-06 · Application WebTransport
+
+On Fedora 44 (x86-64), Chrome 158.0.8127.107 and Firefox 161.0 each passed the bidirectional request, server-initiated event stream, and explicit close/reconnect with a fixed resume cursor. Tauri 2.13.0 on WebKitGTK 2.54.3 loaded the same page in a secure context and reported that the WebTransport API was unavailable under its default settings. Chrome's opening handshake failed with UDP port 4453 dropped in a loopback-only network namespace. The TCP page and result reporting still worked, the firewall counted the dropped packet, and a fresh browser session passed after removing the rule.
+
+The probe uses Quinn 0.11.12 through a pinned moq.dev revision because the published `web-transport-quinn` 0.14.0 failed to compile with the latest resolved TLS dependency. The [probe README](../experiments/webtransport/README.md) has reproduction commands. Formatting and Clippy passed for both packages.
+
+Decision 019 remains conditional. Direct use of the browser API cannot cover the tested Linux webview and UDP-blocked paths. A native Rust transport in Tauri could address the webview gap. A TCP-capable application path still needs validation for UDP-blocked clients. This experiment leaves MoQ and the production transport choice open.
+
+### 2026-12-06 · Native WebTransport in Tauri
+
+On Fedora 44 (x86-64) under Wayland, Tauri 2.13.0 with WebKitGTK 2.54.3 passed the same request, event-stream and close/reconnect flow using native Rust and Quinn 0.11.12. The server logged both intentional session closures. A bundled webview page started the probe and displayed the result through Tauri IPC. The same page displayed a TLS failure when the client was given an incorrect certificate fingerprint. Formatting and Clippy passed. See the [reproduction commands](../experiments/webtransport/README.md).
+
+This validates the intended native connection path on Linux. The experiment used loopback UDP, fixed events and explicit reconnects. Other native platforms, production TLS, and network recovery remain unvalidated.
+
+### 2026-12-06 · TCP-only WebSocket fallback
+
+Chrome 158 and the native Tauri 2.13.0 client both completed the request, event delivery, and cursor-based reconnect over WebSocket in a loopback network namespace with UDP dropped. The server logged both WebSocket exchanges for each client, and the firewall counted dropped UDP packets. With UDP available, both clients used WebTransport. The native client still rejected an incorrect certificate fingerprint. Formatting and Clippy passed. See the [reproduction commands](../experiments/webtransport/README.md).
+
+The probe uses a plain WebSocket on loopback and shares its cursor and event handling with WebTransport. Use authenticated WSS for the production fallback. Keep request IDs and resume cursors in the application protocol so both transports can reuse them. Media fallback remains a separate validation item.

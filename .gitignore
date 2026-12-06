@@ -1,0 +1,11 @@
+# Rust and frontend build artifacts
+/target/
+**/node_modules/
+**/dist/
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+# Editor and OS files
+.DS_Store
+*.swp

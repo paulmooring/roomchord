@@ -1,9 +1,18 @@
 use std::{env, time::Duration};
 
-use anyhow::{Context, Result};
-use axum::{Router, extract::State, http::StatusCode, routing::get};
+use anyhow::{Context, Result, bail};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderValue, StatusCode},
+    routing::get,
+};
 use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
 use tokio::net::TcpListener;
+
+mod chat;
+mod messages;
+mod store;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -19,10 +28,27 @@ async fn main() -> Result<()> {
         .context("connect to PostgreSQL")?;
     MIGRATOR.run(&pool).await.context("apply SQL migrations")?;
 
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [command, name] if command == "provision" => {
+            println!("{}", store::provision(&pool, name).await?);
+            return Ok(());
+        }
+        _ => bail!("usage: server [provision DISPLAY_NAME]"),
+    }
+
     let listener = TcpListener::bind(("127.0.0.1", 3000))
         .await
         .context("bind development HTTP listener")?;
-    let app = Router::new().route("/health", get(health)).with_state(pool);
+    let origin = env::var("CHAT_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
+    let origin = HeaderValue::from_str(&origin).context("invalid CHAT_ORIGIN")?;
+    let app = Router::new()
+        .route("/health", get(health).with_state(pool.clone()))
+        .route(
+            "/chat",
+            get(chat::upgrade).with_state(chat::Chat::new(pool, origin)),
+        );
 
     tracing::info!(address = %listener.local_addr()?, "development server listening");
     axum::serve(listener, app).await.context("serve HTTP")

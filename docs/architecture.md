@@ -59,7 +59,22 @@ Message storage must be independently replaceable in the future, e.g. with Scyll
 
 Three patterns: transactional request-response, live events, latency-sensitive media. Preferred transport is unified WebTransport per connected instance, conditional on platform/library validation. Short-lived bidirectional streams for requests, long-lived reliable streams for changes, optional unreliable datagrams for transient signals (typing). Separate MoQ sessions for media. Conventional HTTPS for bootstrap/auth, web assets, webhooks and potentially object transfers. Application semantics independent of transport. Avoid redundant parallel transport implementations unless required for compatibility. QUIC migration may help with network changes, but does not replace reconnection. UDP restrictions, WebKit reliability and fallback need testing.
 
-Server authoritative: initial snapshot of memberships, channels, friends, unread and relevant presence; message histories on demand; apply incremental updates; on reconnect recover missed state or selectively refresh. Event delivery is not the durable source of truth. Need a race-free snapshot/update boundary, gap detection and resync mechanism; no requirement for event sourcing or indefinitely retained events. Authentication, wire schema, version negotiation and cursor mechanics are not yet designed.
+The server is authoritative. The broader client will take an initial snapshot of memberships, channels, friends, unread and relevant presence, load message histories on demand, and apply incremental updates. On reconnect it will recover missed state or selectively refresh from durable storage. The first implementation covers the single-channel message path below.
+
+### Local messaging protocol
+
+The first slice defines JSON version 1 in `chat-core`. Each `/chat` WebSocket text frame contains one request or event. The local operator provisions an account and an expiring device token for the single `#general` channel. PostgreSQL stores a hash of the token and the server checks session validity and channel membership before sending or reading messages.
+
+| Message | Fields and behavior |
+| --- | --- |
+| `open` | `version`, `token`, and `after`. Use cursor 0 for all history or the last applied message sequence to resume. |
+| `ready` | `channel`. The server accepted the device session and follows with history and live `messages`. |
+| `send` | `request_id` UUID and `body`. Use the same ID and body when retrying. |
+| `ack` / `rejected` | `request_id`, with a `reason` for rejections. An acknowledgement means the message is durable, including a replay of a previously committed request. Using the same ID with a different body is rejected. |
+| `messages` | An ordered batch containing message IDs, per-channel sequences, authors and bodies. The cursor advances as the client applies each message. |
+| `error` | `reason` for an application-level session error, followed by connection close. |
+
+The server serializes writes per channel with a PostgreSQL row lock. It commits the sequence and message together. After commit, an in-process signal wakes readers, which fetch by cursor from the message store. Reconnecting reads PostgreSQL directly. The Rust client keeps its cursor and unacknowledged send in memory for reconnects. The v1 WebSocket adapter is loopback-only for this slice.
 
 ## Reliability
 

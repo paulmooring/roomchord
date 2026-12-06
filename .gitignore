@@ -4,6 +4,7 @@
 /experiments/webtransport/tauri/gen/
 **/node_modules/
 **/dist/
+/web/src/generated/
 # Local configuration and secrets
 .env
 .env.*

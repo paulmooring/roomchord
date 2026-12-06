@@ -1,0 +1,50 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #edf2f7;
+  background: #151a21;
+}
+
+main {
+  max-width: 42rem;
+  margin: 3rem auto;
+  padding: 0 1rem;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+form {
+  display: grid;
+  gap: 0.5rem;
+}
+
+input, textarea, button {
+  font: inherit;
+  padding: 0.5rem;
+}
+
+button {
+  justify-self: start;
+}
+
+ol {
+  padding: 0;
+  list-style: none;
+  min-height: 6rem;
+}
+
+li {
+  border-top: 1px solid #414957;
+  padding: 0.75rem 0;
+}
+
+li p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

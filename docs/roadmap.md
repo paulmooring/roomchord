@@ -58,3 +58,9 @@ This validates the intended native connection path on Linux. The experiment used
 Chrome 158 and the native Tauri 2.13.0 client both completed the request, event delivery, and cursor-based reconnect over WebSocket in a loopback network namespace with UDP dropped. The server logged both WebSocket exchanges for each client, and the firewall counted dropped UDP packets. With UDP available, both clients used WebTransport. The native client still rejected an incorrect certificate fingerprint. Formatting and Clippy passed. See the [reproduction commands](../experiments/webtransport/README.md).
 
 The probe uses a plain WebSocket on loopback and shares its cursor and event handling with WebTransport. Use authenticated WSS for the production fallback. Keep request IDs and resume cursors in the application protocol so both transports can reuse them. Media fallback remains a separate validation item.
+
+### 2026-12-06 · First messaging slice
+
+The application now has a local `#general` channel, operator-provisioned device sessions, authorized send and history, and a SolidJS client backed by Rust/WASM. The v1 WebSocket adapter carries application request IDs and resume cursors. The PostgreSQL integration check exercised concurrent identical sends, rejection of conflicting reuse, sequence order, and history after a cursor. A two-client Chrome smoke test verified invalid-token rejection, live delivery, duplicate acknowledgement without duplicate messages, reconnect after a server restart, and history recovery from a cursor.
+
+The application WebTransport adapter, native client packaging, production WSS, and end-user account registration remain separate implementation work.

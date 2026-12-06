@@ -1,0 +1,19 @@
+[package]
+name = "server"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "macros",
+    "migrate",
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-native-roots",
+] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"

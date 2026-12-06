@@ -2,7 +2,7 @@
 
 ## Before changing code
 
-Read `README.md`, `docs/decisions.md`, `docs/requirements.md`, `docs/architecture.md`, `docs/technology.md`, and `docs/roadmap.md`. Treat the accepted decisions as constraints; do not silently turn proposed details or validation targets into accepted choices. The repository is intentionally documentation-only.
+Read `README.md`, `docs/decisions.md`, `docs/requirements.md`, `docs/architecture.md`, `docs/technology.md`, and `docs/roadmap.md`. Treat the accepted decisions as constraints; do not silently turn proposed details or validation targets into accepted choices.
 
 ## Engineering approach
 

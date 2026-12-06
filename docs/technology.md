@@ -20,7 +20,7 @@
 | GIFs | GIPHY, optional instance integration |
 | Development | Docker Compose, containerized PostgreSQL tests |
 
-Suggested supporting libraries (not binding): `serde_json`, `bytes`, `thiserror`, `anyhow`, `clap`, `rustls`, `argon2`, `reqwest`, `tracing-subscriber`. Configuration format/library, binding generation and frontend tooling not yet selected. Avoid adding dependencies without a use case.
+The local scaffold uses `anyhow` for application errors, `tracing-subscriber` for logs, and Vite with TypeScript and npm for the web UI. See the toolchain pins and lockfiles for versions. Configuration format and binding generation remain open. Add dependencies as concrete needs arise.
 
 ## Why MoQ
 

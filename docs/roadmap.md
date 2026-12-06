@@ -4,7 +4,7 @@ Planning is substantially complete. This is a provisional implementation sequenc
 
 ## Open decisions before or during implementation
 
-- Repository/workspace/crate layout: one project monorepo spanning server, protocol, client core and Tauri/SolidJS is a suggested direction, not yet accepted. Prefer minimal crates/modules. Choose project name and open-source license explicitly.
+- Repository/workspace/crate layout: the bootstrap starts with `server/` and `web/`. Decide where protocol, client core and Tauri code belong when those pieces are added. Choose project name and open-source license explicitly.
 - Authentication: account registration, credential mechanisms, device sessions/revocation, password recovery, bootstrap, local storage, media grants, home profile security/migration and device-local registrations. Optional SSO later.
 - Protocol: wire encoding/framing, versioning, request semantics/errors, stream lifecycle, transport fallback, Rust/TS binding generation, snapshot/update race avoidance, gap detection, resync and idempotency.
 - Community permissions: exact grants, scope inheritance, escalation safety, invitation revocation/expiry/use limits, approval UX.
@@ -17,7 +17,7 @@ Planning is substantially complete. This is a provisional implementation sequenc
 
 ## Suggested sequence
 
-1. **Bootstrap**: choose minimal repository layout, Rust workspace/toolchain, frontend tooling, Docker Compose PostgreSQL, migrations and testing conventions. No distributed runtime infrastructure.
+1. **Bootstrap (done)**: one Rust server crate, a SolidJS/Vite web scaffold, Docker Compose PostgreSQL, SQLx migration wiring and an isolated database check.
 2. **Risk-first prototypes**: MoQ relay/native/browser/mobile viability, Wayland game audio and hardware encoding, Tauri rendering, WASM core, app WebTransport endpoints and fallback. Record results and update conditional decisions. These experiments can be isolated from production code.
 3. **First vertical slice**: local account/device session, one instance, one community/channel, authorized send/persist/list messages, Rust client sync and minimal SolidJS interface. Establish ordering, idempotency, reconnection and durability with integration tests.
 4. **Community and social**: RBAC/default roles, invitations/approval, friends/blocking, DMs and group DMs, threads, read state, profile/instance registration and multi-instance client. Test isolation and privacy boundaries.
@@ -31,4 +31,10 @@ Phase two: AI agents as first-class participants; optional conversation E2EE (ML
 
 ## Validation record
 
-No code, prototypes, build results, integration tests, benchmarks or pinned dependencies exist in this starter repository. Add dated entries as evidence is obtained. Suggested fields: requirement/decision, version/environment, procedure, observed result, limitations, follow-up or decision amendment.
+Add dated entries as evidence is obtained. Suggested fields are requirement or decision, version and environment, procedure, observed result, limitations, and follow-up or decision amendment.
+
+### 2026-12-05 · Local development bootstrap
+
+On Fedora 44 (x86-64), Rust 1.100.1 passed formatting, Clippy and the isolated SQLx test against PostgreSQL 19.0 under Docker Compose 5.8.1. The test verified migration tracking and both readiness outcomes. Node.js 26.14.0 and npm 12.2.3 installed the locked frontend dependencies and passed the TypeScript and Vite build. In headless Chrome, the development page rendered “Server ready” through the Vite proxy, Axum and PostgreSQL. Follow the commands in [README.md](../README.md) to reproduce the setup.
+
+The migration directory is ready for the first application schema. Tauri, native/WASM client portability, WebTransport and media still need their own experiments.

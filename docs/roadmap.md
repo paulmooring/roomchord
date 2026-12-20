@@ -25,6 +25,10 @@ Planning is substantially complete. This is a provisional implementation sequenc
 6. **Rich communication and gaming**: attachments/object stores, formatting, reactions/emotes, mentions/search/previews/GIFs, configurable notifications, Steam profile/library/presence, generalized LFG and active gaming groups, webhooks.
 7. **Release hardening**: backups/restores, abuse/security tests, performance and load tests, install/upgrade documentation, packaging and cross-platform tests. Reassess which functionality constitutes the first usable release; no need to ship every feature at once.
 
+## Phase 1 definition (2026-12-19)
+
+"Phase one" elsewhere in these docs means everything except the phase-two items. For implementation planning, **Phase 1** is narrowed to the first usable release: text chat for a small group on one instance (registration and login, one community with default roles and invitations, channels, DMs, threads, read state, production WebTransport with WSS fallback, and a Linux Tauri client). A moq.dev media validation spike runs in parallel and does not block the release. See [specs/001-phase-1-first-usable-release](../specs/001-phase-1-first-usable-release/README.md) and its sub-specs. LeanSpec specs in `specs/` track planned work; this roadmap and the decision log remain authoritative for accepted decisions.
+
 ## Later work / non-goals
 
 Phase two: AI agents as first-class participants; optional conversation E2EE (MLS candidate, encrypted attachments, media encryption separately evaluated). Additional providers, richer first-party integrations, formal SDKs/bot APIs/plugins, optional SSO, distributed deployment and separate message storage can follow actual need. No federation or global registries, offline-first conflict resolution, engagement manipulation, SQLite, custom media protocol or speculative hyperscale infrastructure.

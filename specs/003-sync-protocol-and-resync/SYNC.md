@@ -55,13 +55,30 @@ Access is checked when data is **written to the connection**, not when it is que
 
 Items that fail are not written: events are dropped silently, a history or dedup reply becomes `forbidden`, a snapshot is aborted (below). Removal events for the lost access (`conversation_removed`, `membership_removed`) are always delivered. Bytes already handed to the transport before a change took effect are treated as disclosed; the spec does not claim to retract them.
 
-**Access registry (a real barrier, not a notification)**. Phase 1 is one server process (decision 012), so access state is held in an in-process registry with one `AccessState` per connected account: the set of visible conversation and community ids plus `access_epoch`, behind a read/write lock.
+**Access registry (a real barrier, not a notification)**. Phase 1 is one server process (decision 012), so access state is held in an in-process registry: a map from `account_id` to an entry holding that account's `AccessState` (visible conversation and community ids, `access_epoch`, and an `initialized` flag) behind a read/write lock (`tokio::sync::RwLock`, which queues new readers behind a waiting writer).
 
-1. A transaction that changes memberships, roles or permissions takes the **write lock** of every affected account's `AccessState` before it commits, commits, recomputes those access sets from PostgreSQL, then releases the lock.
-2. The writer task takes the **read lock** for the check plus hand-off of each item.
-3. Consequently any write that starts after the change committed sees the new access set; a write that finished before it was authorized at that moment. There is no window where a committed change has not yet "reached" the writer.
-4. Recomputing an access set reads PostgreSQL. If that read fails, the affected `AccessState` is marked **stale**: writers of private items for that account block (fail closed), the registry retries for 5 s, then closes the account's connections with retryable `internal`.
-5. Changes from outside the server process: Phase 1 has no such path (the operator CLI does not edit memberships or permissions). Any later out-of-process path must `NOTIFY access_changed` in its transaction; on receipt, and whenever the listener reconnects, the server marks the affected (or, after reconnect, all) `AccessState`s stale and recomputes them. That path is fail-closed but not a hard barrier, and the spec adding it must say so.
+*Entry lifecycle.* A single registry mutex guards creating, looking up for locking, and removing entries. It is held only for map operations, never across a database call or a transport write.
+
+- **Connect**: under the registry mutex, get or create the account's entry and register the connection on it; release the mutex. Then take the entry's **write lock**, and if it is not `initialized`, read access from PostgreSQL, set it, mark it `initialized`, and release. A permission change holding that lock makes initialization wait until after it commits, so a new connection can never start from pre-change permissions.
+- **Last disconnect**: under the registry mutex, remove the entry only if it has no connections and its write lock can be taken immediately (`try_write`). Otherwise leave it; the next permission change or disconnect retries removal.
+
+*Permission-changing transaction* (memberships, roles, permissions):
+
+1. Take every database row lock the change needs (spec 005 defines them, starting with the community row `FOR UPDATE`, which serializes changes per community), then compute the affected account set inside the transaction.
+2. Under the registry mutex, get or create an entry for **every** affected account, connected or not (a disconnected account's entry stays uninitialized). Release the mutex.
+3. Take those entries' write locks in **ascending `account_id` order**. After step 3 the transaction takes no further database locks; only `COMMIT` remains. Lock order is therefore always: database row locks, then registry mutex (released), then entry write locks by `account_id`. Nothing takes the registry mutex while holding an entry lock except the non-blocking `try_write` above.
+4. Commit, recompute each initialized entry from PostgreSQL (uninitialized ones stay uninitialized and are computed by their next connection), release the locks, then attempt removal of entries left without connections.
+
+*Writers* take the entry's **read lock** for the check plus hand-off of each item. Any write that starts after a change committed therefore sees the new access set; a write that finished before it was authorized at that moment.
+
+*Bounded waiting.* A permission change never waits indefinitely on a client:
+
+- Each transport hand-off (a WebTransport stream write, which can stall on QUIC flow control, or a WSS frame write, which can stall on a full TCP send buffer) runs under a **2 s deadline**. On expiry the write future is dropped, which releases the read lock, and the connection is closed with `slow_consumer`.
+- A permission change waits at most **3 s** for an entry's write lock. If it is still held, the registry aborts that account's writer tasks (dropping their in-flight writes and lock guards) and closes those connections with `slow_consumer`, then takes the lock. If the lock still cannot be taken within 1 s more, the transaction rolls back with retryable `internal`; it never commits without holding every affected lock.
+
+*Failure.* Recomputing an access set reads PostgreSQL. If that read fails, the affected entry is marked **stale**: writers of private items for that account block (fail closed), the registry retries for 5 s, then closes the account's connections with retryable `internal`.
+
+*Out-of-process changes.* Phase 1 has no such path (the operator CLI does not edit memberships or permissions). Any later one must `NOTIFY access_changed` in its transaction; on receipt, and whenever the listener reconnects, the server marks the affected (or, after reconnect, all) entries stale and recomputes them. That path is fail-closed but not a hard barrier, and the spec adding it must say so.
 
 **Snapshots**: content is read in one transaction, then each chunk is checked at write time. If `access_epoch` changes between `snapshot_begin` and `snapshot_end`, the writer stops, sends `snapshot_aborted {snapshot_id}`, and rebuilds (at most 3 attempts, then close with retryable `internal`). The client discards staged chunks on `snapshot_aborted` or a new `snapshot_begin`.
 
@@ -108,10 +125,11 @@ Client side:
 ## Client retry and uncertain delivery
 
 - Unacknowledged mutating requests are kept **in memory** and retried with the same `request_id` after reconnect, **only while less than 1 hour has passed since the first attempt** (client monotonic clock). This stays well inside the 24-hour dedup retention.
-- **Server deadline**: a mutating request's transaction has a 30 s timeout (`SET LOCAL statement_timeout` plus a handler deadline). After 30 s it has either committed, with its dedup row, or it never will.
-- **Authoritative lookup**: a read-only request `request_status {request_ids[]}` (at most 100 ids) returns, per id, `completed` with the stored response or `not_found`. It reads only the caller's own `request_dedup` rows and re-checks access like a dedup replay.
+- **Server deadline**: a mutating request's transaction has a 30 s timeout (`SET LOCAL statement_timeout` plus a handler deadline). This bounds server work only; it does **not** bound when a delayed request starts, so the client never treats an absent dedup row as proof of non-delivery.
+- **Authoritative lookup**: a read-only request `request_status {request_ids[]}` (at most 100 ids) returns, per id, `completed` with the stored response or `not_found`. It reads only the caller's own `request_dedup` rows and re-checks access like a dedup replay. Only `completed` is authoritative.
 - After the 1-hour window, the client sends `request_status` for the pending ids once connected:
   - `completed` → mark the message sent, using the stored `ack`.
-  - `not_found`, the last attempt more than 60 s ago, and the first attempt less than 24 h ago → the request definitively did not commit: show **"Not sent"** with "Send again" (a new `request_id`).
-  - Anything else (no connection yet, first attempt over 24 h ago, lookup failed) → show **"Delivery unknown"**, with "Send again" that warns it may create a duplicate. The client never infers the outcome by comparing message bodies, because two real messages can be identical.
+  - Anything else (`not_found`, no connection yet, lookup failed) → show **"Delivery unknown"**, with "Send again" (a new `request_id`) that warns it may create a duplicate.
+  - **"Not sent"** is shown only for a request the client never handed to any transport (for example, composed while offline the whole time), since then no server can execute it.
+  - The client never infers the outcome by comparing message bodies, because two real messages can be identical. A definitive server-side "not sent" would need a mechanism that refuses later execution of a request ID; that is out of scope for Phase 1.
 - **Restart**: the pending queue is memory-only in Phase 1, so a client restart loses unacknowledged sends; the client makes no recovery claim for them. Any that committed appear through history. Persisting pending requests is out of scope.

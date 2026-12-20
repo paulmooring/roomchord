@@ -29,8 +29,8 @@ The first slice defined JSON protocol v1 for one channel, with request IDs and r
   - **Versions**: each independently changing piece of state (community, conversation, membership, role, read state, user) is its own entity with its own key and a version allocated under its row lock, so versions of one entity follow commit order. Removals are soft deletes with a version; clients keep tombstones until the next snapshot.
   - **Snapshot race**: subscribe first, then build the snapshot; buffered **and live** events are filtered by PostgreSQL transaction visibility (`pg_current_snapshot()` vs. each event's top-level `xid8`) until the next snapshot, so a late-published event the snapshot already reflects is dropped. The global sequence is not a watermark.
   - **Gaps**: a full outbound queue (1,024 events or 4 MiB) triggers a server-driven resnapshot; a defined state machine covers requests and events during recovery.
-- **Authorization at write time**: every event, snapshot chunk, history page and dedup replay is checked immediately before it is handed to the transport, against an in-process access registry that permission changes update under a lock before releasing it; failure to refresh access fails closed. Bytes already sent are not retracted.
-- **Idempotency**: client UUIDv7 `request_id` on every request; mutating requests are deduplicated per account for 24 hours in a `request_dedup` table written in the same transaction, owned by the request layer. Clients auto-retry for at most 1 hour, then resolve the outcome only through a `request_status` lookup by `request_id`: "Not sent" when the server confirms it never committed, otherwise "Delivery unknown".
+- **Authorization at write time**: every event, snapshot chunk, history page and dedup replay is checked immediately before it is handed to the transport, against an in-process access registry. Permission changes lock every affected account's entry (created if absent, so concurrent connects wait) in a fixed order, commit, then recompute; transport hand-offs have a 2 s deadline, so a stalled client cannot block a permission change. Failure to refresh access fails closed. Bytes already sent are not retracted.
+- **Idempotency**: client UUIDv7 `request_id` on every request; mutating requests are deduplicated per account for 24 hours in a `request_dedup` table written in the same transaction, owned by the request layer. Clients auto-retry for at most 1 hour, then resolve the outcome only through a `request_status` lookup by `request_id`: sent only when the server reports `completed`, otherwise "Delivery unknown" ("Not sent" only for requests never transmitted).
 - **Transport independence**: same logical messages over WebTransport and WSS; framing per transport in DESIGN.md. Choosing the transport is spec 004's job.
 
 Out of scope: binary encoding, a persistent per-account change log, offline edits, multi-process event fan-out, E2EE payloads (keep `body` an opaque-capable field, decision 014).
@@ -42,7 +42,7 @@ Out of scope: binary encoding, a persistent per-account change log, offline edit
 - [ ] Schema: `version`/`deleted_at` on synced entities, `entity_version_seq`, `request_dedup`; drop v1's per-message request-id column
 - [ ] Server: handshake (002 ticket), chunked snapshot with xid visibility filter (buffered and live), access registry, byte-aware history, event fan-out with access set and backpressure, resync state machine
 - [ ] Request layer owns transactions; `messaging` functions accept an open transaction
-- [ ] Client core: staged snapshot apply, versions and tombstones, seq gap filling, reconnect with backoff, 1-hour retry window, `request_status` reconciliation, "Not sent" / "Delivery unknown" states
+- [ ] Client core: staged snapshot apply, versions and tombstones, seq gap filling, reconnect with backoff, 1-hour retry window, `request_status` reconciliation, "Delivery unknown" / never-transmitted "Not sent" states
 - [ ] Migrate the existing `#general` flow to v2 and remove v1
 - [ ] Update docs/architecture.md: describe v2 and record the dedup/append transactional dependency (decision 013)
 
@@ -61,6 +61,9 @@ Out of scope: binary encoding, a persistent per-account change log, offline edit
 - [ ] After losing access: queued events for that conversation are not delivered, a snapshot built during the change is rebuilt, and a dedup replay returns `forbidden`
 - [ ] With the access recompute artificially delayed, no event, history page or chunk for the lost conversation is written after the change commits; access revoked between two snapshot chunks yields `snapshot_aborted` and no further chunks for it
 - [ ] If the access recompute fails, private writes for that account stop and its connections close with retryable `internal`
-- [ ] A send unacknowledged for over 1 hour is not auto-retried; `request_status` marks it sent if it committed, "Not sent" if the server confirms it did not, and "Delivery unknown" otherwise; two identical message bodies are never used to infer delivery
+- [ ] An account connecting for the first time, and an account reconnecting right after its last disconnect, each racing a revocation of its access, never receives data for the revoked conversation after the revocation commits (coordinated with test hooks, not timing)
+- [ ] Two permission changes affecting overlapping accounts in opposite orders complete without deadlock
+- [ ] With a writer stalled on WebTransport flow control, and separately on a full WSS send buffer, a concurrent revocation commits within 4 s and the stalled connection closes with `slow_consumer`
+- [ ] A send unacknowledged for over 1 hour is not auto-retried; `request_status` marks it sent only on `completed`; `not_found` shows "Delivery unknown"; a send never handed to a transport shows "Not sent"; two identical message bodies are never used to infer delivery
 - [ ] Drop the connection mid-stream, restart the server, and send duplicate or reordered requests; the client state matches the database afterwards
 - [ ] The same suite passes over WSS and WebTransport (once 004 lands)

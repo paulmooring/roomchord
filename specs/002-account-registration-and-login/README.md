@@ -49,7 +49,7 @@ Out of scope: passkeys, SSO, email, two-factor authentication, home-instance pro
 - [ ] A revocation committed while a connection is between ticket redemption and `welcome` still closes it
 - [ ] With the listener disconnected, the sweep closes a revoked session's connection within 30 seconds
 - [ ] An idle connection is closed when its session reaches absolute expiry
-- [ ] Changing the password revokes every other session; redeeming a reset code revokes all sessions, including ones created after the code was issued; a login racing a reset or change cannot create a session with the old password
+- [ ] Changing the password revokes every other session; redeeming a reset code revokes all sessions, including ones created after the code was issued; a login racing a reset or change cannot create a session with the old password, tested for **both commit orders** with coordinated database transactions (not just simultaneous HTTP requests), and the same for opportunistic rehash
 - [ ] With hashing saturated, extra requests wait at most 5 seconds and then get `503 server_busy`; throttle maps never exceed their cap
 - [ ] Only hashes are stored for passwords, tokens, tickets and codes, and log output in tests never contains them
 - [ ] Browser: the session cookie is `HttpOnly`, `Secure` and `SameSite=Strict`; state-changing endpoints reject requests without the CSRF header; a request carrying both cookie and bearer token gets `ambiguous_credentials`

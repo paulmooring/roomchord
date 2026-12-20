@@ -4,7 +4,19 @@ Parent: [README](./README.md) · Decision 027 · Wire format: [DESIGN.md](./DESI
 
 ## Versions (non-message entities)
 
-- Every synced non-message entity row (communities, conversations, memberships, roles, read state) has `version bigint` and `deleted_at timestamptz NULL`. Removal is a soft delete: set `deleted_at` and a new version. Re-adding the same key (for example a membership) clears `deleted_at` with a new version.
+- **Entity keys**: each independently changing piece of state is its own entity with its own key and version. Nothing nests one entity's state under another's version.
+
+  | Entity | Key | Holds |
+  | --- | --- | --- |
+  | `community` | `community_id` | name, settings |
+  | `conversation` | `conversation_id` | kind, parent, name, `last_seq` |
+  | `membership` | `(community_id, account_id)` | the account's roles in that community |
+  | `role` | `role_id` | name, permissions |
+  | `read_state` | `(conversation_id, account_id)` | `read_seq` |
+  | `user` | `account_id` | display name, other public profile fields |
+
+  `last_seq` changes with every message and is not versioned: the client takes the maximum it has seen (from the snapshot, `message_created` or history).
+- Every synced entity row above has `version bigint` and `deleted_at timestamptz NULL`. Removal is a soft delete: set `deleted_at` and a new version. Re-adding the same key (for example a membership) clears `deleted_at` with a new version.
 - **Allocation under the row lock**: a mutating transaction first locks the row (`SELECT … FOR UPDATE`, or `INSERT … ON CONFLICT … DO UPDATE` for upserts), then sets `version = nextval('entity_version_seq')`. Two writes to the same entity therefore get versions in their commit order. Across different entities the sequence gives no ordering guarantee, and nothing relies on one.
 - Soft-deleted rows are purged after 30 days. Snapshots and events never expose rows the account cannot see (below).
 - **Client**: keeps the highest known version per entity, **including removed entities** (a tombstone map for the life of the current snapshot). An upsert or removal is applied only if its version is higher than the known one. Applying a snapshot replaces the entity state and clears the tombstone map.
@@ -17,19 +29,45 @@ The global sequence is not a commit-order watermark, so the server uses PostgreS
 1. Every mutating transaction records `pg_current_xact_id()` and attaches that `xid` to the events it publishes. Events are published to the in-process bus only after commit (as in v1).
 2. When a snapshot starts, the connection subscribes to the bus for its account's audience and buffers events.
 3. The snapshot transaction's first statement is `SELECT pg_current_snapshot()`; the content queries follow in the same `REPEATABLE READ` transaction, so they see exactly that snapshot.
-4. After `snapshot_end`, the server sends each buffered event **only if its `xid` is not visible in that snapshot** (`xid >= xmax`, or `xid` in `xip`; implemented in Rust, matching `pg_visible_in_snapshot`). Events already reflected in the snapshot are dropped server-side, so a stale upsert can never resurrect an entity the snapshot shows as deleted.
-5. Then the connection switches to live delivery.
+4. After `snapshot_end`, the server flushes the buffer through the **visibility filter**: an event is dropped if its `xid` is visible in the snapshot, because the snapshot already reflects it.
+5. Then the connection switches to live delivery **and keeps the same filter for live events**. Publication happens after commit and can be delayed arbitrarily, so an event from a transaction the snapshot already reflects can arrive after `snapshot_end`. The filter stays in force until the next successful snapshot replaces it; an aborted snapshot keeps the previous filter.
+
+Why this closes the late-publication race: an upsert that commits, is published late, and is followed by a deletion the snapshot reflects is itself visible in that snapshot, so the filter drops it whether it arrives before or after `snapshot_end`. Events from transactions **not** visible in the snapshot committed after it was taken and are delivered; the per-entity versions and the client's tombstones order them among themselves.
+
+**`xid8` rules** (the implementation must follow these exactly):
+
+- Events carry the **top-level** transaction id from `pg_current_xact_id()` (`xid8`, 64-bit, never wraps). Call it in the mutating transaction itself, never inside a savepoint-specific helper; events from a rolled-back savepoint are never published.
+- `pg_current_snapshot()` returns `xmin:xmax:xip_list`. An event's `xid` is visible when `xid < xmin`, or `xid < xmax` and `xid` is not in `xip_list`. This matches `pg_visible_in_snapshot()`; a unit test compares the Rust function with PostgreSQL's on generated cases.
+- The filter is just the snapshot value (a few integers and the in-progress list), so keeping it for the life of a connection costs little.
 
 ## Authorization at delivery time
 
-Access checks happen when an event is **sent**, not when it is queued (decision 014).
+Access is checked when data is **written to the connection**, not when it is queued or built (decision 014). Client-side staging is for consistency only; it is never relied on for confidentiality.
 
-- Each connection holds an **access set**: the conversation and community ids the account may currently see, plus an `access_epoch` counter.
-- Any committed change to the account's memberships, roles or permissions publishes `access_changed {account_id}` on a **priority control channel**, separate from the event queue. On receipt the connection stops sending, reloads its access set from PostgreSQL, bumps `access_epoch`, then resumes.
-- Before writing each event, the writer checks its audience (conversation or community id) against the current access set and silently drops events the account can no longer see. Removal events for the lost access (`conversation_removed`, `membership_removed`) are always delivered.
-- **Snapshot under construction**: the connection records `access_epoch` when the snapshot starts. If it changed before `snapshot_end` is sent, the server discards the built snapshot and rebuilds (at most 3 attempts, then closes with retryable `internal`). Chunks already sent are superseded by a new `snapshot_begin`, which the client treats as discard-and-restart.
-- **History** checks access per request. **Dedup replays** re-check authorization for the request's target before returning a cached response; if access was lost, the reply is `forbidden`, not the stored response.
-- Spec 005 defines the permission rules; this spec only defines where they are enforced.
+**The authorization boundary** is the point where the connection's single writer task hands bytes to the transport (a WebTransport stream write or a WSS frame). Every outbound item that contains private data passes the check immediately before that hand-off, under the same lock described below:
+
+| Outbound item | Checked against |
+| --- | --- |
+| Event | its audience (conversation or community id) |
+| Snapshot chunk | every entity in the chunk |
+| History page | the conversation |
+| Dedup replay response | the request's target |
+
+Items that fail are not written: events are dropped silently, a history or dedup reply becomes `forbidden`, a snapshot is aborted (below). Removal events for the lost access (`conversation_removed`, `membership_removed`) are always delivered. Bytes already handed to the transport before a change took effect are treated as disclosed; the spec does not claim to retract them.
+
+**Access registry (a real barrier, not a notification)**. Phase 1 is one server process (decision 012), so access state is held in an in-process registry with one `AccessState` per connected account: the set of visible conversation and community ids plus `access_epoch`, behind a read/write lock.
+
+1. A transaction that changes memberships, roles or permissions takes the **write lock** of every affected account's `AccessState` before it commits, commits, recomputes those access sets from PostgreSQL, then releases the lock.
+2. The writer task takes the **read lock** for the check plus hand-off of each item.
+3. Consequently any write that starts after the change committed sees the new access set; a write that finished before it was authorized at that moment. There is no window where a committed change has not yet "reached" the writer.
+4. Recomputing an access set reads PostgreSQL. If that read fails, the affected `AccessState` is marked **stale**: writers of private items for that account block (fail closed), the registry retries for 5 s, then closes the account's connections with retryable `internal`.
+5. Changes from outside the server process: Phase 1 has no such path (the operator CLI does not edit memberships or permissions). Any later out-of-process path must `NOTIFY access_changed` in its transaction; on receipt, and whenever the listener reconnects, the server marks the affected (or, after reconnect, all) `AccessState`s stale and recomputes them. That path is fail-closed but not a hard barrier, and the spec adding it must say so.
+
+**Snapshots**: content is read in one transaction, then each chunk is checked at write time. If `access_epoch` changes between `snapshot_begin` and `snapshot_end`, the writer stops, sends `snapshot_aborted {snapshot_id}`, and rebuilds (at most 3 attempts, then close with retryable `internal`). The client discards staged chunks on `snapshot_aborted` or a new `snapshot_begin`.
+
+**History** is authorized when queried and again at write time. **Dedup replays** re-check the target at write time; if access was lost the reply is `forbidden`, not the stored response.
+
+Spec 005 defines the permission rules; this spec only defines where they are enforced.
 
 ## Backpressure
 
@@ -69,5 +107,11 @@ Client side:
 
 ## Client retry and uncertain delivery
 
-- Unacknowledged mutating requests are kept in memory and retried with the same `request_id` after reconnect, **only while less than 1 hour has passed since the first attempt** (client monotonic clock). This stays well inside the 24-hour dedup retention.
-- After 1 hour without an ack, or after a client restart (the queue is memory-only), the message is shown as **"Not sent"** with a "Send again" action. "Send again" uses a new `request_id`; the user accepts the small chance of a duplicate if the original actually landed. Before showing "Not sent", the client checks history after reconnect: if its own message with the same body appears after the send time, it marks the message sent instead.
+- Unacknowledged mutating requests are kept **in memory** and retried with the same `request_id` after reconnect, **only while less than 1 hour has passed since the first attempt** (client monotonic clock). This stays well inside the 24-hour dedup retention.
+- **Server deadline**: a mutating request's transaction has a 30 s timeout (`SET LOCAL statement_timeout` plus a handler deadline). After 30 s it has either committed, with its dedup row, or it never will.
+- **Authoritative lookup**: a read-only request `request_status {request_ids[]}` (at most 100 ids) returns, per id, `completed` with the stored response or `not_found`. It reads only the caller's own `request_dedup` rows and re-checks access like a dedup replay.
+- After the 1-hour window, the client sends `request_status` for the pending ids once connected:
+  - `completed` → mark the message sent, using the stored `ack`.
+  - `not_found`, the last attempt more than 60 s ago, and the first attempt less than 24 h ago → the request definitively did not commit: show **"Not sent"** with "Send again" (a new `request_id`).
+  - Anything else (no connection yet, first attempt over 24 h ago, lookup failed) → show **"Delivery unknown"**, with "Send again" that warns it may create a duplicate. The client never infers the outcome by comparing message bodies, because two real messages can be identical.
+- **Restart**: the pending queue is memory-only in Phase 1, so a client restart loses unacknowledged sends; the client makes no recovery claim for them. Any that committed appear through history. Persisting pending requests is out of scope.

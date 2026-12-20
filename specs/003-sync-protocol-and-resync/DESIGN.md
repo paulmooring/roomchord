@@ -40,6 +40,7 @@ The server waits 10 s for a `hello`, then closes. A request sent before `welcome
 | `history` | `conversation_id`, either `before_seq` or `after_seq`, `limit` (≤100) | `history_page {messages[], has_more, next_seq}` | no |
 | `send_message` | `conversation_id`, `body` | `ack {message_id, seq}` | yes |
 | `resnapshot` | — | `resnapshot_started`, then a snapshot on the event channel | no |
+| `request_status` | `request_ids[]` (≤100) | `request_status {results: [{request_id, status: completed \| not_found, response?}]}` | no |
 | `ping` | — | `pong` | no |
 
 - **History paging**: the server adds messages in seq order until adding the next one would make the encoded page exceed `target_chunk_bytes` or reach `limit`. A page always holds at least one message if any exist. `has_more` is true if messages remain in the requested direction; `next_seq` is the seq to pass as the next cursor. Pages are contiguous: no gaps or duplicates between consecutive pages.
@@ -51,20 +52,22 @@ Responses are `{type, request_id, ...}` or `{type: "error", request_id, code, me
 
 ```
 snapshot_begin { snapshot_id, account: {...} }
-snapshot_chunk { snapshot_id, index, communities?: [...],
-                 conversations?: [...], members?: [...] }      // 0..n chunks
-snapshot_end   { snapshot_id, chunk_count }
+snapshot_chunk { snapshot_id, index, communities?: [...], conversations?: [...],
+                 memberships?: [...], roles?: [...], read_states?: [...],
+                 users?: [...] }                                // 0..n chunks
+snapshot_end     { snapshot_id, chunk_count }
+snapshot_aborted { snapshot_id }   // access changed mid-delivery; a new snapshot_begin follows
 ```
 
-- `communities[]`: `{id, name, version, my_roles[]}`. `conversations[]`: `{id, kind, community_id?, parent_id?, name?, version, last_seq, read_seq}`. `members[]`: users visible to this account, each with `version`.
+- One list per entity type in SYNC.md's entity table, each item carrying its own key and `version`: `communities[] {id, name, version}`, `conversations[] {id, kind, community_id?, parent_id?, name?, version, last_seq}`, `memberships[] {community_id, account_id, role_ids[], version}` (the account's own memberships, plus other members of its communities), `roles[] {id, community_id, name, permissions, version}`, `read_states[] {conversation_id, read_seq, version}` (own only), `users[] {account_id, display_name, version}`. No entity's state is nested under another entity's version.
 - The server builds the content in one PostgreSQL `REPEATABLE READ` read-only transaction, then splits the entity lists into chunks of at most `target_chunk_bytes`. One entity never spans chunks.
 - Snapshot messages are sent on the control stream (WebTransport) or the socket (WSS). No events are sent between `snapshot_begin` and `snapshot_end`.
 - **Client**: stage chunks and apply nothing until `snapshot_end` arrives with a matching `chunk_count`. Then replace all non-message state in one atomic step. If the connection drops, a different `snapshot_id` begins, or the count mismatches, discard the staged chunks (a count mismatch is a protocol error: reconnect).
-- `last_seq` lets the client tell whether a cached conversation is behind. `read_seq` comes from spec 007; unread state is calculated in the client core.
+- `last_seq` lets the client tell whether a cached conversation is behind. `read_seq` comes from spec 007 as a `read_state` entity; unread state is calculated in the client core.
 
 ## Events (server → client)
 
-`event { kind, entity_id, version, data }`. Kinds include `message_created`, `conversation_upserted`, `conversation_removed`, `member_upserted`, `membership_removed`, plus `resync_required`. Later specs add more kinds under the rules in SYNC.md.
+`event { kind, entity: {type, key}, version, data }`. Kinds include `message_created`, `community_upserted`, `conversation_upserted`, `conversation_removed`, `membership_upserted`, `membership_removed`, `role_upserted`, `role_removed`, `read_state_upserted`, `user_upserted`, plus `resync_required`. `entity.type` and `key` follow SYNC.md's entity table. Later specs add more kinds under the rules in SYNC.md.
 
 - `message_created` carries `conversation_id`, `seq` and the message, and syncs by seq.
 - Every other kind carries the entity `version` (SYNC.md, Versions).

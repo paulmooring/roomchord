@@ -19,32 +19,37 @@ Today the operator creates accounts and device tokens with a CLI. Phase 1 needs 
 ## Decisions (accepted, decision 026)
 
 - **Credentials**: an instance-local username and password, hashed with Argon2id. Passkeys are deferred to a later phase. No email or SMTP is required.
-- **Sessions**: each device login creates a session with an opaque 256-bit random token. Only its SHA-256 hash is stored, which keeps the current model. Sessions expire after 30 days unused and after 1 year at most.
+- **Sessions**: each device login creates a session with an opaque 256-bit random token. Only its SHA-256 hash is stored. Sessions expire after 30 days unused and after 1 year at most.
 - **Auth over HTTPS**: registration, login, logout and session management are HTTPS endpoints (decision 019). Realtime connections authenticate with a short-lived, single-use **connect ticket** obtained over HTTPS. The long-lived token is never sent on the realtime channel.
-- **Client storage**: the Linux desktop app keeps the token in the OS keyring (Secret Service) and sends it as a bearer token. The browser gets it as an `HttpOnly; Secure; SameSite=Strict` cookie, so JavaScript and WASM never see it.
+- **Client storage**: the Linux desktop app keeps the token in the OS keyring (Secret Service) and sends it as a bearer token. The browser gets it as an `HttpOnly; Secure; SameSite=Strict` cookie, so JavaScript and WASM never see it. A request may carry only the credential matching its client type.
 - **Registration grant**: registering requires a single-use signup code. In this spec the owner (CLI or API) issues signup codes. Spec 005 makes a community invitation work as a signup code too.
-- **Bootstrap and recovery**: an operator CLI command creates the owner account. Another CLI command issues a one-time password-reset code that lasts 24 hours and revokes all of that account's sessions.
-- **Revocation**: revoking a session, or changing the password (which revokes every other session), closes that session's live connections within about 1 second.
+- **Bootstrap and recovery**: an operator CLI command creates the owner account. Another issues a one-time password-reset code (24 hours). Redeeming it atomically sets the new password and revokes every session.
+- **Revocation**: revocations are signalled with PostgreSQL `LISTEN/NOTIFY` so they reach the server from any process, including the CLI, backed by a 30-second re-validation sweep. Live connections of a revoked session close within 2 seconds; absolute expiry closes them on a timer.
+- **Resource limits**: Argon2 work is capped by a semaphore with a bounded wait queue; throttle state is bounded and expires.
 
 Out of scope: passkeys, SSO, email, two-factor authentication, home-instance profile sync, media grants.
 
 ## Plan
 
 - [ ] Add decision 026 to docs/decisions.md (done in this spec PR)
-- [ ] Schema: accounts (username, password hash), sessions, signup codes, reset codes; migrations
-- [ ] HTTPS endpoints: register, login, logout, list sessions, revoke session, change password, connect ticket
+- [ ] Schema: accounts (username, password hash, credential epoch), sessions, signup codes, reset codes; migrations
+- [ ] HTTPS endpoints: register, login, logout, list sessions, revoke session, change password, reset, connect ticket
 - [ ] Realtime `hello` accepts a connect ticket (with 003); remove the operator-issued device tokens
+- [ ] Live-connection registry, `session_revoked` listener, re-validation sweep, expiry timers
 - [ ] Operator CLI: create owner, issue signup code, reset password
-- [ ] Rate limiting and log redaction
+- [ ] Hashing semaphore, throttling, log redaction
 - [ ] Client core: Linux keyring adapter; browser cookie flow
 
 ## Test
 
 - [ ] Registering without a valid, unused signup code is rejected, and a code can't be used twice, even by two requests at once
-- [ ] Wrong password and unknown username return the same error and take about the same time
+- [ ] Wrong password and unknown username return the same error and take about the same time, including once throttled
 - [ ] An expired, revoked or reused connect ticket is rejected; a ticket can only be used once
-- [ ] A revoked or expired session is rejected on HTTPS and over both transports, and its live connections close within 2 seconds
-- [ ] Changing the password revokes every other session; a reset code revokes all sessions
-- [ ] Login throttling kicks in after the limits in DESIGN.md
+- [ ] A session revoked over HTTPS **or by the CLI process** closes its live connections on both transports within 2 seconds
+- [ ] A revocation committed while a connection is between ticket redemption and `welcome` still closes it
+- [ ] With the listener disconnected, the sweep closes a revoked session's connection within 30 seconds
+- [ ] An idle connection is closed when its session reaches absolute expiry
+- [ ] Changing the password revokes every other session; redeeming a reset code revokes all sessions, including ones created after the code was issued; a login racing a reset or change cannot create a session with the old password
+- [ ] With hashing saturated, extra requests wait at most 5 seconds and then get `503 server_busy`; throttle maps never exceed their cap
 - [ ] Only hashes are stored for passwords, tokens, tickets and codes, and log output in tests never contains them
-- [ ] Browser: the session cookie is `HttpOnly`, `Secure` and `SameSite=Strict`, and state-changing endpoints reject requests that lack the custom CSRF header
+- [ ] Browser: the session cookie is `HttpOnly`, `Secure` and `SameSite=Strict`; state-changing endpoints reject requests without the CSRF header; a request carrying both cookie and bearer token gets `ambiguous_credentials`

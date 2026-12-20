@@ -14,22 +14,24 @@ parent: '001'
 
 ## Overview
 
-The first slice defined JSON protocol v1 for one channel, with request IDs and resume cursors. Phase 1 needs the protocol the whole client uses: an initial snapshot, history loaded on demand, live updates, and recovery after missed updates (decisions 019, 020). Decision 027 records the accepted design. The message catalog and the rules are in [DESIGN.md](./DESIGN.md).
+The first slice defined JSON protocol v1 for one channel, with request IDs and resume cursors. Phase 1 needs the protocol the whole client uses: an initial snapshot, history loaded on demand, live updates, and recovery after missed updates (decisions 019, 020). Decision 027 records the accepted design. The wire format is in [DESIGN.md](./DESIGN.md); consistency, authorization and recovery rules are in [SYNC.md](./SYNC.md).
 
 ## Decisions (accepted, decision 027)
 
-- **Encoding**: JSON via Serde, as protocol **version 2**. JSON stays readable for debugging and for third-party clients (decision 010). Phase 1 messages are small. A binary encoding can come later through version negotiation.
-- **Shared types**: wire types live only in `chat-core` (Rust), shared by the server, native and WASM. The protocol layer doesn't generate TypeScript bindings, because the UI talks to the Rust core and never to the wire (decision 025).
-- **Handshake**: `hello {versions, ticket}` → `welcome {version, session, …}`. If the versions don't overlap, the server sends `error {code: "unsupported_version", supported}` and closes.
-- **Errors**: one structure everywhere, `{code, message, retryable}`, where `code` is a stable snake_case string. Request errors come back in the response. Session-level errors close the connection.
-- **Idempotency**: every request carries a client-generated UUIDv7 `request_id`. Mutating requests are deduplicated per account for at least 24 hours. The same ID with a different payload is rejected with `idempotency_conflict`.
+- **Encoding**: JSON via Serde, as protocol **version 2**. JSON stays readable for debugging and for third-party clients (decision 010). A binary encoding can come later through version negotiation.
+- **Shared types**: wire types live only in `chat-core` (Rust), shared by the server, native and WASM. No TypeScript bindings for the wire, because the UI talks to the Rust core (decision 025).
+- **Handshake**: `hello {versions, ticket}` → `welcome {version, session, limits, …}` → snapshot. No overlapping version gives `unsupported_version` and a close.
+- **Errors**: one structure everywhere, `{code, message, retryable}`, with stable snake_case codes.
+- **Size**: 256 KiB maximum per frame. History pages and snapshots are split by encoded size; snapshots arrive as `snapshot_begin` / chunks / `snapshot_end` and are applied atomically.
 - **Sync model**, with no permanent event log (decision 020):
-  - **Messages** use the existing per-conversation `seq`. Clients catch up with `history` by seq.
-  - **Other state** (memberships, conversations, roles, read state) is fully re-sent in a `snapshot` on every connect. That is cheap at Phase 1 scale (decision 012: about 500 members per community).
-  - **Live updates** are `event`s. Each changed item carries a `version`, and the client ignores an event older than the version it already holds.
-  - **Snapshot race**: the server subscribes to live events *before* reading the snapshot, buffers them, sends the snapshot, then sends the buffered events. The version check drops duplicates.
-  - **Gap handling**: if a connection falls behind (its buffer overflows), the server sends `resync_required`. After a reconnect or a `resync_required`, the client takes a fresh snapshot and fetches missing messages for the conversations it has cached.
-- **Transport independence**: the same logical requests, responses and events run over WebTransport and WSS. Framing is defined per transport in DESIGN.md. Choosing the transport is spec 004's job.
+  - **Messages** use the existing per-conversation `seq`; clients catch up with `history` by seq.
+  - **Other state** is fully re-sent in a snapshot on every connect (Phase 1 scale, decision 012).
+  - **Versions**: each non-message entity carries a version allocated under its row lock, so versions of one entity follow commit order. Removals are soft deletes with a version; clients keep tombstones until the next snapshot.
+  - **Snapshot race**: subscribe first, then build the snapshot; buffered events are filtered by PostgreSQL transaction visibility (`pg_current_snapshot()` vs. each event's `xid`), not by the global sequence.
+  - **Gaps**: a full outbound queue (1,024 events or 4 MiB) triggers a server-driven resnapshot; a defined state machine covers requests and events during recovery.
+- **Authorization at delivery**: events are checked against the connection's current access set when sent; access changes jump the queue; snapshots are rebuilt if access changes mid-build; dedup replays re-check access.
+- **Idempotency**: client UUIDv7 `request_id` on every request; mutating requests are deduplicated per account for 24 hours in a `request_dedup` table written in the same transaction, owned by the request layer. Clients auto-retry for at most 1 hour, then show "Not sent".
+- **Transport independence**: same logical messages over WebTransport and WSS; framing per transport in DESIGN.md. Choosing the transport is spec 004's job.
 
 Out of scope: binary encoding, a persistent per-account change log, offline edits, multi-process event fan-out, E2EE payloads (keep `body` an opaque-capable field, decision 014).
 
@@ -37,18 +39,23 @@ Out of scope: binary encoding, a persistent per-account change log, offline edit
 
 - [ ] Add decision 027 to docs/decisions.md (done in this spec PR)
 - [ ] Replace v1 types in `chat-core` with the v2 envelope, errors and message catalog
-- [ ] Server: handshake with connect ticket (002), snapshot, history, send, event fan-out with versions and buffers, `resync_required`
-- [ ] Idempotency store for mutating requests
-- [ ] Client core: snapshot and event apply with version checks, cached message cursors, reconnect with backoff
+- [ ] Schema: `version`/`deleted_at` on synced entities, `entity_version_seq`, `request_dedup`; drop v1's per-message request-id column
+- [ ] Server: handshake (002 ticket), chunked snapshot with xid watermark, byte-aware history, event fan-out with access set and backpressure, resync state machine
+- [ ] Request layer owns transactions; `messaging` functions accept an open transaction
+- [ ] Client core: staged snapshot apply, versions and tombstones, seq gap filling, reconnect with backoff, 1-hour retry window and "Not sent" state
 - [ ] Migrate the existing `#general` flow to v2 and remove v1
-- [ ] Update "Local messaging protocol" in docs/architecture.md to describe v2
+- [ ] Update docs/architecture.md: describe v2 and record the dedup/append transactional dependency (decision 013)
 
 ## Test
 
 - [ ] Handshake: no overlapping version gives `unsupported_version`; a bad ticket gives `invalid_ticket` and the connection closes
-- [ ] A send retried with the same `request_id` returns the original `ack` and stores one message; the same ID with a different body gives `idempotency_conflict`
+- [ ] A send retried with the same `request_id` returns the original `ack` and stores one message; two concurrent sends with the same id store one message; the same id with a different body, type or target gives `idempotency_conflict`
 - [ ] A change committed while a snapshot is being built is applied exactly once, and the client ends at the server's state
-- [ ] Drop the connection mid-stream, restart the server, and send duplicate or reordered requests; the client's messages and other state match the database afterwards
-- [ ] A slow consumer gets `resync_required` instead of silently losing events
-- [ ] History paging returns contiguous seq ranges with no gaps or duplicates
+- [ ] An entity deleted during snapshot construction does not reappear; reordered upsert/removal events for one entity end in the removal
+- [ ] A history page of 100 maximum-size messages is split under 256 KiB with contiguous seq ranges; a snapshot larger than one chunk arrives in several chunks; an interrupted snapshot leaves the previous client state unchanged
+- [ ] A slow consumer gets `resync_required` and a fresh snapshot instead of silently losing events; a second overflow within 60 s closes with `slow_consumer`
+- [ ] Requests sent during a resnapshot are answered, and the client ends consistent
+- [ ] After losing access: queued events for that conversation are not delivered, a snapshot built during the change is rebuilt, and a dedup replay returns `forbidden`
+- [ ] A send unacknowledged for over 1 hour is not auto-retried and shows "Not sent"
+- [ ] Drop the connection mid-stream, restart the server, and send duplicate or reordered requests; the client state matches the database afterwards
 - [ ] The same suite passes over WSS and WebTransport (once 004 lands)

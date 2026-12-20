@@ -1,83 +1,74 @@
-# 003 Design: Protocol v2
+# 003 Design: Protocol v2 Wire Format
 
-Parent: [README](./README.md) · Decision 027
+Parent: [README](./README.md) · Decision 027 · Consistency rules: [SYNC.md](./SYNC.md)
 
 ## Envelope and framing
 
 Every message is a JSON object with a `type` field (Serde internally tagged, snake_case).
 
 - **WSS** (`/chat`): one text frame carries one message. Responses are matched to requests by `request_id`, and events are interleaved on the same socket.
-- **WebTransport** (spec 004): one long-lived bidirectional *control stream* carries `hello`/`welcome`, events and session errors. Each request uses its own short-lived bidirectional stream: one request in, one response out, then the stream closes. Messages on a stream are length-prefixed (u32 big-endian byte length, then UTF-8 JSON).
-- **Size limit**: 256 KiB per message on every transport. Larger messages are refused with `message_too_large`, and session-level violations close the connection.
+- **WebTransport** (spec 004): one long-lived bidirectional *control stream* carries `hello`/`welcome`, snapshots, events and session errors. Each request uses its own short-lived bidirectional stream: one request in, one response out, then the stream closes. Messages on a stream are length-prefixed (u32 big-endian byte length, then UTF-8 JSON).
+
+## Size limits
+
+| Limit | Value | Applies to |
+| --- | --- | --- |
+| `max_frame_bytes` | 256 KiB | Any single encoded message, both directions, both transports |
+| `target_chunk_bytes` | 192 KiB | Server-built history pages and snapshot chunks (leaves headroom for the envelope) |
+| Message body | 4,096 bytes | `send_message.body` (unchanged from v1) |
+
+- A client message over `max_frame_bytes` is refused with `message_too_large`; a malformed frame or a declared length over the limit closes the connection with `bad_request`.
+- The server never emits a message over `max_frame_bytes`. History and snapshots are split by encoded size (below), so no single entity list can push a response over the limit.
+- All three values are sent in `welcome.limits`.
 
 ## Handshake
 
 ```
 client → hello   { versions: [2], ticket, client: {name, version} }
 server → welcome { version: 2, session_id, account_id, server: {name, version},
-                   limits: {max_message_bytes, history_page_max} }
-server → snapshot { ... }   // always right after welcome
+                   limits: {max_frame_bytes, target_chunk_bytes,
+                            max_body_bytes, history_page_max} }
+server → snapshot_begin … snapshot_end   // always right after welcome
 ```
 
-The server waits 10 s for a `hello`, then closes. A request sent before `welcome` returns `not_ready`.
+The server waits 10 s for a `hello`, then closes. A request sent before `welcome` returns `not_ready`. Requests sent after `welcome` are accepted even while a snapshot is still being delivered (see SYNC.md, Resync state machine). Session validation and ordering of the handshake are in spec 002 DESIGN, Revocation.
 
 ## Requests (client → server; each has `request_id`)
 
-| type | payload | response |
-| --- | --- | --- |
-| `history` | `conversation_id`, either `before_seq` or `after_seq`, `limit` (≤100) | `history_page {messages[], has_more}` |
-| `send_message` | `conversation_id`, `body` | `ack {message_id, seq}` |
-| `resnapshot` | — | `snapshot` |
-| `ping` | — | `pong` |
+| type | payload | response | mutating |
+| --- | --- | --- | --- |
+| `history` | `conversation_id`, either `before_seq` or `after_seq`, `limit` (≤100) | `history_page {messages[], has_more, next_seq}` | no |
+| `send_message` | `conversation_id`, `body` | `ack {message_id, seq}` | yes |
+| `resnapshot` | — | `resnapshot_started`, then a snapshot on the event channel | no |
+| `ping` | — | `pong` | no |
 
-Specs 005–007 add their own requests (invitations, conversation management, threads, mark-read) following these rules. Each new type is listed in its own spec.
+- **History paging**: the server adds messages in seq order until adding the next one would make the encoded page exceed `target_chunk_bytes` or reach `limit`. A page always holds at least one message if any exist. `has_more` is true if messages remain in the requested direction; `next_seq` is the seq to pass as the next cursor. Pages are contiguous: no gaps or duplicates between consecutive pages.
+- Specs 005–007 add their own requests (invitations, conversation management, threads, mark-read). Each new type states whether it is mutating; mutating requests use the idempotency rules in SYNC.md.
 
 Responses are `{type, request_id, ...}` or `{type: "error", request_id, code, message, retryable}`.
 
-## Snapshot
+## Snapshot (chunked)
 
 ```
-snapshot {
-  account: {...},
-  communities: [{ id, name, version, my_roles[] }],
-  conversations: [{ id, kind, community_id?, parent_id?, name?, version,
-                    last_seq, read_seq }],
-  members: [...]        // users visible to this account, with version
-}
+snapshot_begin { snapshot_id, account: {...} }
+snapshot_chunk { snapshot_id, index, communities?: [...],
+                 conversations?: [...], members?: [...] }      // 0..n chunks
+snapshot_end   { snapshot_id, chunk_count }
 ```
 
-- The server builds it in one PostgreSQL `REPEATABLE READ` read-only transaction, so it's internally consistent.
-- `last_seq` lets the client tell whether a conversation it has cached is behind. `read_seq` comes from spec 007, and unread state is calculated in the client core.
+- `communities[]`: `{id, name, version, my_roles[]}`. `conversations[]`: `{id, kind, community_id?, parent_id?, name?, version, last_seq, read_seq}`. `members[]`: users visible to this account, each with `version`.
+- The server builds the content in one PostgreSQL `REPEATABLE READ` read-only transaction, then splits the entity lists into chunks of at most `target_chunk_bytes`. One entity never spans chunks.
+- Snapshot messages are sent on the control stream (WebTransport) or the socket (WSS). No events are sent between `snapshot_begin` and `snapshot_end`.
+- **Client**: stage chunks and apply nothing until `snapshot_end` arrives with a matching `chunk_count`. Then replace all non-message state in one atomic step. If the connection drops, a different `snapshot_id` begins, or the count mismatches, discard the staged chunks (a count mismatch is a protocol error: reconnect).
+- `last_seq` lets the client tell whether a cached conversation is behind. `read_seq` comes from spec 007; unread state is calculated in the client core.
 
-## Events (server → client, on the control stream)
+## Events (server → client)
 
-`event { kind, entity_id, version, data }`. Kinds include `message_created`, `conversation_upserted`, `conversation_removed`, `member_upserted` and `membership_removed`. Later specs add more kinds under the same rules.
+`event { kind, entity_id, version, data }`. Kinds include `message_created`, `conversation_upserted`, `conversation_removed`, `member_upserted`, `membership_removed`, plus `resync_required`. Later specs add more kinds under the rules in SYNC.md.
 
-- **Message events** carry `conversation_id`, `seq` and the message. The client applies a message only if its `seq` is exactly `cached_last_seq + 1`. If it's further ahead, the client first fetches the gap with `history after_seq`. If the client doesn't hold the conversation, it only updates `last_seq`.
-- **Other entities** carry `version`: a bigint from one global PostgreSQL sequence `entity_version_seq`, assigned whenever an entity is inserted, updated or deleted. The client keeps the highest version per entity and ignores lower or equal ones. Removal events remove the entity locally.
-- **Commit order**: the server publishes an event to the in-process bus only after the transaction commits, the same as v1 today.
-
-## Snapshot/event race
-
-When a connection opens: (1) subscribe to the bus for this account's audience and buffer events; (2) build and send the snapshot; (3) send the buffered events, then live events. An event the snapshot already reflects has a version ≤ the client's, so it's dropped. A message event duplicates `last_seq`, so the seq rule drops it.
-
-## Backpressure and gaps
-
-- Each connection has a bounded outbound queue of 1,024 events. If it overflows, the server drops the queued events and sends `resync_required`, and the client replies with `resnapshot`. If that happens twice in 60 s, the server closes with `slow_consumer`.
-- **On reconnect** (exponential backoff 0.5 s → 30 s with jitter): get a new connect ticket, `hello`, receive the snapshot. For every cached conversation where `snapshot.last_seq > cached_last_seq`, fetch `after_seq`. If the gap is over 500 messages, drop that conversation's cache and load the latest page.
-- Sends the server hasn't acknowledged are retried with the same `request_id` after reconnecting. The client keeps them in memory only (Phase 1 is offline-tolerant, not offline-first).
-
-## Idempotency store
-
-- Table `request_dedup (account_id, request_id, payload_hash, response_json, created_at)`, with primary key `(account_id, request_id)`.
-- It's written in the same transaction as the change. Rows older than 24 h are deleted on a timer.
-- A replay with the same payload hash returns the stored response. A different hash returns `idempotency_conflict`.
-- This replaces v1's per-message request-ID check, so message storage doesn't depend on the dedup table (decision 013 boundary): the dedup row is written by the request layer in the same transaction.
+- `message_created` carries `conversation_id`, `seq` and the message, and syncs by seq.
+- Every other kind carries the entity `version` (SYNC.md, Versions).
 
 ## Error codes (initial)
 
-`unsupported_version`, `invalid_ticket`, `session_revoked`, `not_ready`, `bad_request`, `message_too_large`, `not_found`, `forbidden`, `idempotency_conflict`, `rate_limited` (retryable), `internal` (retryable), `slow_consumer`. Unknown codes are treated as non-retryable.
-
-## Authorization
-
-Every request and every event is checked against the account's current permissions on the server (decision 014). A membership or permission change produces removal events and stops further events for the affected conversation. Permission rules themselves are spec 005's job.
+`unsupported_version`, `invalid_ticket`, `session_revoked`, `session_expired`, `not_ready`, `bad_request`, `message_too_large`, `not_found`, `forbidden`, `idempotency_conflict`, `rate_limited` (retryable), `internal` (retryable), `slow_consumer`. Session-level codes (`invalid_ticket`, `session_revoked`, `session_expired`, `slow_consumer`, `unsupported_version`) close the connection. Unknown codes are treated as non-retryable.

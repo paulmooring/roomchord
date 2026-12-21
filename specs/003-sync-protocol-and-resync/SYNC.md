@@ -68,7 +68,17 @@ Items that fail are not written: events are dropped silently, a history or dedup
 1. Take every database row lock the change needs (spec 005 defines them, starting with the community row `FOR UPDATE`, which serializes changes per community), then compute the affected account set inside the transaction.
 2. Under the registry mutex, get or create an entry for **every** affected account, connected or not (a disconnected account's entry stays uninitialized). Release the mutex. Because entries are never removed, the entries obtained here are the ones every later connect for those accounts will lock.
 3. Take those entries' write locks in **ascending `account_id` order**. After step 3 the transaction takes no further database locks; only `COMMIT` remains. Lock order is therefore always: database row locks, then registry mutex (released), then entry write locks by `account_id`. Nothing takes the registry mutex while holding an entry lock.
-4. Commit, recompute each initialized entry from PostgreSQL (uninitialized ones stay uninitialized and are computed by their next connection), then release the locks. On rollback, timeout or cancellation the locks are simply released (guards are dropped); entries need no cleanup.
+4. While holding every write lock and **before sending `COMMIT`**, mark each affected entry **stale** and record on it the change's reconciliation keys (the row locks from step 1, for example the community id). From this point the entry stays stale until an authoritative refresh clears it; nothing else clears it.
+5. Commit, recompute each initialized entry from PostgreSQL (uninitialized ones stay uninitialized and are computed by their next connection), clear `stale` on each, then release the locks.
+
+If the change ends any other way after step 4 (rollback, commit error, timeout, or the handler future being dropped, including mid-`COMMIT` with an unknown outcome), the entries **stay stale** when the guards drop. A change that ends before step 4 marked nothing and needs no cleanup.
+
+*Stale state and reconciliation.* A stale entry fails closed:
+
+- Writers check `stale` under the read lock. If set, they release the read lock without writing a private item and wait for the entry's refresh notification, then re-check. Held items still count toward the outbound queue limits, so a long stall ends in `resync_required` or `slow_consumer`, never in an unauthorized write. Removal events (`conversation_removed`, `membership_removed`) are still delivered.
+- Recovery does not depend on the cancelled future. The guard that holds the write locks owns a drop handler that, if the change did not reach the end of step 5, hands the affected entries to a **registry-owned reconciliation task** (spawned, not part of the request). That task, for each recorded key, first takes the same database row lock from step 1 (`SELECT … FOR UPDATE` on the community row) in a new transaction. This waits until the original transaction has actually committed or aborted, so the outcome is final. It then takes the entry's write lock, recomputes from PostgreSQL if initialized, clears `stale`, releases the write lock, and ends its transaction.
+- Connecting to a stale entry runs the same reconciliation (without holding the entry lock while it takes the database row lock, preserving lock order) before initialization, so a new connection never reads permissions while the outcome is unknown. Reconciliation is idempotent; concurrent runs for one entry are harmless.
+- If reconciliation fails (database unavailable), the entry stays stale: it retries for 5 s, then closes the account's connections with retryable `internal`, and later connects for that account fail with retryable `internal` until a reconciliation succeeds.
 
 *Writers* take the entry's **read lock** for the check plus hand-off of each item. Any write that starts after a change committed therefore sees the new access set; a write that finished before it was authorized at that moment.
 
@@ -79,7 +89,7 @@ Items that fail are not written: events are dropped silently, a history or dedup
 - Aborting a writer task is a request, not proof that its lock is released: the change proceeds only once it has actually acquired the write lock. Closing an aborted or timed-out connection must not depend on delivering the `slow_consumer` frame; it is sent best effort and the transport is then closed regardless.
 - The 4 s figure (3 s wait plus 1 s after abort) applies per contended entry. A change affecting many accounts acquires locks sequentially, so its worst case is not bounded by 4 s in total; it is bounded by 4 s per entry whose writer is stalled.
 
-*Failure.* Recomputing an access set reads PostgreSQL. If that read fails, the affected entry is marked **stale**: writers of private items for that account block (fail closed), the registry retries for 5 s, then closes the account's connections with retryable `internal`.
+*Failure.* If the recompute in step 5 fails, the entry is already stale (step 4) and is handed to the reconciliation task above; private writes stay blocked until it succeeds or the connections are closed.
 
 *Out-of-process changes.* Phase 1 has no such path (the operator CLI does not edit memberships or permissions). Any later one must `NOTIFY access_changed` in its transaction; on receipt, and whenever the listener reconnects, the server marks the affected (or, after reconnect, all) entries stale and recomputes them. That path is fail-closed but not a hard barrier, and the spec adding it must say so.
 

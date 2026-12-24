@@ -374,3 +374,6 @@ mod tests {
         ));
     }
 }
+
+mod snapshot;
+pub use snapshot::{SnapshotError, SnapshotReducer, SnapshotState};

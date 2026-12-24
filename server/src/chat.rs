@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+mod snapshot;
 mod v2;
 
 use crate::revocation::LiveGuard;
@@ -35,6 +36,7 @@ pub struct Chat {
     pool: PgPool,
     origin: HeaderValue,
     changed: watch::Sender<()>,
+    events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
     auth: Auth,
     revocation: Revocation,
     access: Arc<Mutex<HashMap<Uuid, v2::AccessEntry>>>,
@@ -52,6 +54,7 @@ impl Chat {
             pool,
             origin,
             changed: watch::channel(()).0,
+            events: tokio::sync::broadcast::channel(1024).0,
             auth,
             revocation,
             access: Default::default(),

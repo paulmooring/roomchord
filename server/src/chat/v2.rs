@@ -235,9 +235,9 @@ async fn welcomed(
     )
     .await?;
     stage(chat, "subscribe");
-    let _subscription = chat.changed.subscribe();
+    let mut subscription = chat.events.subscribe();
     let epoch = chat.access.lock().unwrap()[&session.account_id].epoch;
-    start_snapshot(chat, epoch).await?;
+    let visibility = start_snapshot(chat, socket, session.account_id, epoch).await?;
     let mut touch = tokio::time::interval(Duration::from_secs(3600));
     touch.tick().await;
     loop {
@@ -245,6 +245,15 @@ async fn welcomed(
             _ = touch.tick() => {
                 if chat.auth.validate_session_id(session.id).await?.is_none() {
                     return invalid_session(chat, session.id).await.map(Some);
+                }
+            }
+            event = subscription.recv() => {
+                match event {
+                    Ok(event) if event.audience.contains(&session.account_id) && !visibility.visible(event.xid) => {
+                        write(socket, &serde_json::from_value(event.message)?).await?;
+                    }
+                    Ok(_) => {}
+                    Err(_) => return Ok(Some(ErrorCode::SlowConsumer)),
                 }
             }
             inbound = receive(socket) => match inbound {
@@ -264,19 +273,24 @@ async fn welcomed(
     }
 }
 
-// Slice 2 will replace this transaction seam with the actual snapshot reader.
-async fn start_snapshot(chat: &Chat, _epoch: u64) -> Result<()> {
-    let mut transaction = chat.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
+async fn start_snapshot(
+    chat: &Chat,
+    socket: &mut WebSocket,
+    account_id: Uuid,
+    _epoch: u64,
+) -> Result<snapshot::Visibility> {
+    let (mut transaction, visibility) = snapshot::begin(&chat.pool).await?;
     stage(chat, "snapshot");
     #[cfg(test)]
     if let Some(gate) = &chat.snapshot_gate {
         let _permit = gate.acquire().await?;
     }
+    let frames = snapshot::build(&mut transaction, account_id).await?;
     transaction.commit().await?;
-    Ok(())
+    for frame in frames {
+        write(socket, &frame).await?;
+    }
+    Ok(visibility)
 }
 
 #[cfg(test)]
@@ -405,6 +419,70 @@ mod tests {
     }
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
+    async fn snapshot_filters_buffered_and_delayed_events(pool: PgPool) -> Result<()> {
+        let account = Uuid::now_v7();
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Before')")
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8; 32]).execute(&pool).await?;
+        let mut chat = chat(pool.clone());
+        let (stages_tx, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(stages_tx);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        chat.snapshot_gate = Some(gate.clone());
+        async fn change(pool: &PgPool, account: Uuid, name: &str) -> Result<snapshot::BusEvent> {
+            let mut tx = pool.begin().await?;
+            let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+                .fetch_one(&mut *tx)
+                .await?;
+            let version: i64 = sqlx::query_scalar(
+                "UPDATE accounts SET display_name = $2 WHERE id = $1 RETURNING version",
+            )
+            .bind(account)
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(snapshot::BusEvent {
+                xid: xid.parse()?,
+                audience: vec![account],
+                message: json!({
+                    "type":"event","kind":"user_upserted","entity":{"type":"user","key":account},
+                    "version":version,"data":{"account_id":account,"display_name":name,"version":version}
+                }),
+            })
+        }
+        let delayed = change(&pool, account, "Visible").await?;
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        assert_eq!(response(&mut client).await["type"], "welcome");
+        while stages.recv().await != Some("snapshot") {}
+        let buffered = change(&pool, account, "Buffered").await?;
+        chat.events.send(buffered)?;
+        gate.add_permits(1);
+        assert_eq!(response(&mut client).await["type"], "snapshot_begin");
+        assert_eq!(
+            response(&mut client).await["users"][0]["display_name"],
+            "Visible"
+        );
+        assert_eq!(response(&mut client).await["type"], "snapshot_end");
+        assert_eq!(
+            response(&mut client).await["data"]["display_name"],
+            "Buffered"
+        );
+        chat.events.send(delayed)?;
+        let live = change(&pool, account, "Live").await?;
+        chat.events.send(live)?;
+        assert_eq!(response(&mut client).await["data"]["display_name"], "Live");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
     async fn handshake_order_and_revocation(pool: PgPool) {
         let account = Uuid::now_v7();
         let session = Uuid::now_v7();
@@ -440,6 +518,9 @@ mod tests {
         ] {
             assert_eq!(stages.recv().await, Some(stage));
         }
+        assert_eq!(response(&mut client).await["type"], "snapshot_begin");
+        assert_eq!(response(&mut client).await["type"], "snapshot_chunk");
+        assert_eq!(response(&mut client).await["type"], "snapshot_end");
         let id = Uuid::now_v7();
         send(&mut client, json!({"type":"ping","request_id":id})).await;
         assert_eq!(

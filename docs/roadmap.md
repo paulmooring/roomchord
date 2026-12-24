@@ -68,3 +68,9 @@ The probe uses a plain WebSocket on loopback and shares its cursor and event han
 The application now has a local `#general` channel, operator-provisioned device sessions, authorized send and history, and a SolidJS client backed by Rust/WASM. The v1 WebSocket adapter carries application request IDs and resume cursors. The PostgreSQL integration check exercised concurrent identical sends, rejection of conflicting reuse, sequence order, and history after a cursor. A two-client Chrome smoke test verified invalid-token rejection, live delivery, duplicate acknowledgement without duplicate messages, reconnect after a server restart, and history recovery from a cursor.
 
 The application WebTransport adapter, native client packaging, production WSS, and end-user account registration remain separate implementation work.
+
+### 2026-12-23 · Spec 003 slice 2
+
+On macOS arm64 with Rust 1.100.1, workspace check, Clippy with warnings denied, formatting, and the non-ignored workspace tests passed. Coverage includes snapshot chunk sizing, version and sequence merging, and transaction visibility boundaries. The PostgreSQL integration tests for isolation, subscription timing, version allocation and tombstone purge are present but could not be executed locally.
+
+Snapshots project existing `#general` channel membership as community membership with empty role lists, and use an empty username for legacy accounts whose username is NULL. Snapshots are built in memory. The v2 bus is exercised through a same-process test publisher; production mutation publication and the access hand-off barrier are later slices.

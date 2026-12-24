@@ -74,3 +74,7 @@ The application WebTransport adapter, native client packaging, production WSS, a
 On macOS arm64 with Rust 1.100.1, workspace check, Clippy with warnings denied, formatting, and the non-ignored workspace tests passed. Coverage includes snapshot chunk sizing, version and sequence merging, and transaction visibility boundaries. The PostgreSQL integration tests for isolation, subscription timing, version allocation and tombstone purge are present but could not be executed locally.
 
 Snapshots project existing `#general` channel membership as community membership with empty role lists, and use an empty username for legacy accounts whose username is NULL. Snapshots are built in memory. The v2 bus is exercised through a same-process test publisher; production mutation publication and the access hand-off barrier are later slices.
+
+### 2026-12-24 · Spec 003 slices 1–2 follow-up
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed. The auth HTTP error envelope is covered by a running test, including retry delay. SQL-backed tests cover a user deleted during snapshot construction, a delayed upsert after a snapshot that reflects deletion, and upgrading populated legacy messages to stored timestamps. PostgreSQL and Docker were unavailable locally, so those database tests remain ignored and unexecuted. Legacy message timestamps use the migration transaction time; history serializes stored timestamps in UTC.

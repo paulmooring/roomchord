@@ -269,12 +269,64 @@ async fn welcomed(
                     let id = request_id(&value);
                     let response = match serde_json::from_value::<ClientMessage>(value) {
                         Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => ServerMessage::Pong { request_id },
+                        Ok(ClientMessage::History { request_id, conversation_id, before_seq, after_seq, limit })
+                            if request_id.get_version_num() == 7 && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
+                                && (before_seq.is_none() || after_seq.is_none()) =>
+                        {
+                            history_page(chat, session.account_id, request_id, conversation_id, before_seq, after_seq, limit).await?
+                        }
                         _ => error(ErrorCode::BadRequest, id),
                     };
                     write(socket, &response).await?;
                 }
             }
         }
+    }
+}
+
+async fn history_page(
+    chat: &Chat,
+    account: Uuid,
+    request_id: Uuid,
+    conversation: Uuid,
+    before: Option<i64>,
+    after: Option<i64>,
+    limit: usize,
+) -> Result<ServerMessage> {
+    if !store::access_for_account(&chat.pool, account)
+        .await?
+        .is_some_and(|access| access.channel_id == conversation)
+    {
+        return Ok(error(ErrorCode::Forbidden, Some(request_id)));
+    }
+    let mut rows = messages::history_v2(&chat.pool, conversation, before, after, limit).await?;
+    let total = rows.len();
+    rows.truncate(limit);
+    loop {
+        let has_more = rows.len() < total;
+        let next_seq = has_more
+            .then(|| rows.last().map(|message| message.seq))
+            .flatten();
+        if after.is_none() {
+            rows.reverse();
+        }
+        let page = ServerMessage::HistoryPage {
+            request_id,
+            messages: rows,
+            has_more,
+            next_seq,
+        };
+        if serde_json::to_vec(&page)?.len() <= v2::TARGET_CHUNK_BYTES {
+            return Ok(page);
+        }
+        let ServerMessage::HistoryPage { messages, .. } = page else {
+            unreachable!()
+        };
+        rows = messages;
+        if after.is_none() {
+            rows.reverse();
+        }
+        rows.pop();
     }
 }
 
@@ -491,6 +543,150 @@ mod tests {
         let live = change(&pool, account, "Live").await?;
         chat.events.send(live)?;
         assert_eq!(response(&mut client).await["data"]["display_name"], "Live");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn snapshot_filters_deleted_users(pool: PgPool) -> Result<()> {
+        let account = Uuid::now_v7();
+        let during = Uuid::now_v7();
+        let before = Uuid::now_v7();
+        let session = Uuid::now_v7();
+        let community = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
+            .bind(community)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
+            .bind(channel)
+            .bind(community)
+            .execute(&pool)
+            .await?;
+        for id in [account, during, before] {
+            sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Original')")
+                .bind(id)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+                .bind(channel)
+                .bind(id)
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8; 32]).execute(&pool).await?;
+
+        async fn mutate(
+            pool: &PgPool,
+            audience: Uuid,
+            id: Uuid,
+            delete: bool,
+        ) -> Result<snapshot::BusEvent> {
+            let mut tx = pool.begin().await?;
+            let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+                .fetch_one(&mut *tx)
+                .await?;
+            let version: i64 = sqlx::query_scalar(if delete {
+                "UPDATE accounts SET deleted_at = now() WHERE id = $1 RETURNING version"
+            } else {
+                "UPDATE accounts SET display_name = 'Updated' WHERE id = $1 RETURNING version"
+            })
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            let mut message = json!({
+                "type":"event","kind":if delete {"user_removed"} else {"user_upserted"},
+                "entity":{"type":"user","key":id},"version":version,"data":{}
+            });
+            if !delete {
+                message["data"] =
+                    json!({"account_id":id,"display_name":"Updated","version":version});
+            }
+            Ok(snapshot::BusEvent {
+                xid: xid.parse()?,
+                audience: vec![audience],
+                message,
+            })
+        }
+
+        let delayed = mutate(&pool, account, before, false).await?;
+        mutate(&pool, account, before, true).await?;
+        let mut chat = chat(pool.clone());
+        let (stages_tx, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(stages_tx);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        chat.snapshot_gate = Some(gate.clone());
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        assert_eq!(response(&mut client).await["type"], "welcome");
+        while stages.recv().await != Some("snapshot") {}
+
+        let older = mutate(&pool, account, during, false).await?;
+        let removal = mutate(&pool, account, during, true).await?;
+        // Publish in reverse commit order while the snapshot is blocked.
+        chat.events.send(removal)?;
+        chat.events.send(older)?;
+        gate.add_permits(1);
+
+        let mut reducer = v2::SnapshotReducer::default();
+        loop {
+            let frame = response(&mut client).await;
+            let end = frame["type"] == "snapshot_end";
+            reducer.receive(serde_json::from_value(frame)?).unwrap();
+            if end {
+                break;
+            }
+        }
+        assert!(
+            reducer
+                .state
+                .entities()
+                .any(|(kind, data)| kind == "user" && data["account_id"] == during.to_string())
+        );
+        assert!(
+            !reducer
+                .state
+                .entities()
+                .any(|(kind, data)| kind == "user" && data["account_id"] == before.to_string())
+        );
+        for kind in ["user_removed", "user_upserted"] {
+            let frame = response(&mut client).await;
+            assert_eq!(frame["kind"], kind);
+            reducer.receive(serde_json::from_value(frame)?).unwrap();
+        }
+
+        // A live event on the same bus is a deterministic delivery fence for
+        // the delayed upsert whose transaction is already snapshot-visible.
+        chat.events.send(delayed)?;
+        chat.events
+            .send(mutate(&pool, account, account, false).await?)?;
+        let frame = response(&mut client).await;
+        assert_eq!(frame["entity"]["key"], account.to_string());
+        reducer.receive(serde_json::from_value(frame)?).unwrap();
+
+        let mut actual: Vec<(Uuid, String, i64)> = reducer
+            .state
+            .entities()
+            .filter(|(kind, _)| *kind == "user")
+            .map(|(_, data)| {
+                (
+                    serde_json::from_value(data["account_id"].clone()).unwrap(),
+                    data["display_name"].as_str().unwrap().to_owned(),
+                    data["version"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        actual.sort();
+        let expected: Vec<(Uuid, String, i64)> = sqlx::query_as(
+            "SELECT id, display_name, version FROM accounts WHERE deleted_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(actual, expected);
         Ok(())
     }
 

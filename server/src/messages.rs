@@ -25,6 +25,53 @@ pub async fn history(pool: &PgPool, channel: Uuid, after: i64) -> sqlx::Result<V
         .collect())
 }
 
+/// Read messages in the requested traversal direction with one lookahead row.
+pub async fn history_v2(
+    pool: &PgPool,
+    channel: Uuid,
+    before: Option<i64>,
+    after: Option<i64>,
+    limit: usize,
+) -> sqlx::Result<Vec<chat_core::v2::Message>> {
+    let (query, cursor) = if let Some(after) = after {
+        (
+            r#"SELECT id, channel_id, sequence, account_id, body,
+                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+          FROM messages WHERE channel_id = $1 AND sequence > $2 ORDER BY sequence LIMIT $3"#,
+            Some(after),
+        )
+    } else {
+        (
+            r#"SELECT id, channel_id, sequence, account_id, body,
+                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+          FROM messages WHERE channel_id = $1 AND ($2::bigint IS NULL OR sequence < $2)
+          ORDER BY sequence DESC LIMIT $3"#,
+            before,
+        )
+    };
+    let rows: Vec<(Uuid, Uuid, i64, Uuid, String, String)> = sqlx::query_as(query)
+        .bind(channel)
+        .bind(cursor)
+        .bind((limit + 1) as i64)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(message_id, conversation_id, seq, author_account_id, body, created_at)| {
+                chat_core::v2::Message {
+                    message_id,
+                    conversation_id,
+                    seq,
+                    author_account_id,
+                    body,
+                    created_at,
+                }
+            },
+        )
+        .collect())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendOutcome {
     Inserted,
@@ -126,6 +173,66 @@ mod tests {
         store::access_for_account(pool, account)
             .await?
             .context("missing channel access")
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn legacy_message_timestamp_upgrade(pool: PgPool) -> Result<()> {
+        sqlx::raw_sql(include_str!("../migrations/0001_messaging.sql"))
+            .execute(&pool)
+            .await?;
+        let channel = Uuid::now_v7();
+        let account = Uuid::now_v7();
+        let message = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO messages (id, channel_id, sequence, account_id, request_id, author, body)
+                     VALUES ($1, $2, 1, $3, $4, 'Ada', 'Legacy')",
+        )
+        .bind(message)
+        .bind(channel)
+        .bind(account)
+        .bind(Uuid::now_v7())
+        .execute(&pool)
+        .await?;
+        sqlx::raw_sql(include_str!("../migrations/0002_accounts_auth.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(include_str!("../migrations/0003_entity_versions.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(include_str!("../migrations/0004_message_created_at.sql"))
+            .execute(&pool)
+            .await?;
+
+        let created: bool = sqlx::query_scalar(
+            "SELECT created_at IS NOT NULL AND created_at <= now() FROM messages WHERE id = $1",
+        )
+        .bind(message)
+        .fetch_one(&pool)
+        .await?;
+        assert!(created);
+        let legacy = history_v2(&pool, channel, None, None, 1).await?;
+        assert_eq!(legacy[0].message_id, message);
+        assert_eq!(legacy[0].seq, 1);
+        assert_eq!(legacy[0].body, "Legacy");
+
+        sqlx::query("INSERT INTO message_sequences (channel_id, last_sequence) VALUES ($1, 1)")
+            .bind(channel)
+            .execute(&pool)
+            .await?;
+        super::send(&pool, channel, account, "Ada", Uuid::now_v7(), "New").await?;
+        // Use a non-UTC offset to verify the serialized timestamp comes from
+        // the stored instant, independent of the sequence and session timezone.
+        sqlx::query(
+            "UPDATE messages SET created_at = '2026-01-02 03:04:05.123456+02' WHERE body = 'New'",
+        )
+        .execute(&pool)
+        .await?;
+        let rows = history_v2(&pool, channel, None, Some(0), 2).await?;
+        let new = rows.iter().find(|row| row.body == "New").unwrap();
+        assert_eq!(new.created_at, "2026-01-02T01:04:05.123456Z");
+        assert_eq!(new.author_account_id, account);
+        Ok(())
     }
 
     #[sqlx::test(migrator = "MIGRATOR")]

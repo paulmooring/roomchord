@@ -216,6 +216,7 @@ pub enum EventKind {
     RoleRemoved,
     ReadStateUpserted,
     UserUpserted,
+    UserRemoved,
     ResyncRequired,
     #[serde(other)]
     Unknown,

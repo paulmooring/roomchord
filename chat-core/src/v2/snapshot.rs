@@ -97,6 +97,7 @@ impl SnapshotState {
             EventKind::RoleRemoved => ("role", true),
             EventKind::ReadStateUpserted => ("read_state", false),
             EventKind::UserUpserted => ("user", false),
+            EventKind::UserRemoved => ("user", true),
             EventKind::MessageCreated => {
                 let data = data.ok_or(SnapshotError)?;
                 self.observe_seq(

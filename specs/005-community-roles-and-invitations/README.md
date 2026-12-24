@@ -16,7 +16,7 @@ parent: '001'
 
 ## Overview
 
-Phase 1 supports one community per instance with the default roles from decision 003 (Owner, Admin, Mod, User) and invitation-based membership from decision 004. The data model should not assume a single community, so more can be added later without migration pain.
+Phase 1 supports one community per instance with the default roles from decision 003 (Owner, Mod (admin + moderator), User) and invitation-based membership from decision 004. The data model should not assume a single community, so more can be added later without migration pain.
 
 ## Design (decisions to make)
 

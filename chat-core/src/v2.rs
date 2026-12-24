@@ -381,3 +381,6 @@ pub use snapshot::{SnapshotError, SnapshotReducer, SnapshotState};
 
 mod retry;
 pub use retry::{Delivery, PendingRequests, RetryClock};
+
+mod browser;
+pub use browser::BrowserClient;

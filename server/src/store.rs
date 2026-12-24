@@ -9,7 +9,6 @@ pub struct Access {
     pub account_id: Uuid,
     pub channel_id: Uuid,
     pub author: String,
-    pub channel: String,
 }
 
 pub async fn access_for_account<'e>(

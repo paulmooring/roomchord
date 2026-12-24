@@ -15,6 +15,7 @@ use crate::store;
 pub(super) struct AccessState {
     pub channel_id: Option<Uuid>,
     pub epoch: u64,
+    members: Vec<Uuid>,
     initialized: bool,
     generation: u64,
     stale_scope: Option<Uuid>,
@@ -70,9 +71,10 @@ impl AccessEntry {
         mark_stale(pool, Uuid::now_v7(), account, self, &mut state);
     }
 
-    fn refresh(&self, state: &mut AccessState, channel: Option<Uuid>) {
-        if state.channel_id != channel {
+    fn refresh(&self, state: &mut AccessState, channel: Option<Uuid>, members: Vec<Uuid>) {
+        if state.channel_id != channel || state.members != members {
             state.channel_id = channel;
+            state.members = members;
             state.epoch += 1;
         }
         state.initialized = true;
@@ -127,7 +129,8 @@ impl AccessRegistry {
                 let channel = store::access_for_account(&mut *connection, account)
                     .await?
                     .map(|a| a.channel_id);
-                entry.refresh(&mut state, channel);
+                let members = members(&mut *connection, channel).await?;
+                entry.refresh(&mut state, channel, members);
             }
             return Ok(entry.clone());
         }
@@ -156,7 +159,11 @@ impl AccessRegistry {
                         .bind(channel).bind(account).execute(&mut *tx).await?;
                 }
             }
-            let entries: Vec<_> = accounts.iter().map(|id| self.get_or_create(*id)).collect();
+            let mut affected = accounts.clone();
+            affected.extend(members(&mut *tx, Some(channel)).await?);
+            affected.sort_unstable();
+            affected.dedup();
+            let entries: Vec<_> = affected.iter().map(|id| self.get_or_create(*id)).collect();
             let mut guards = Vec::new();
             let mut stale = None;
             for entry in &entries {
@@ -175,7 +182,7 @@ impl AccessRegistry {
             }
             // Launch recovery before COMMIT can be cancelled. Its separate
             // transaction waits on the scope row until the outcome is final.
-            for ((entry, state), account) in entries.iter().zip(&mut guards).zip(&accounts) {
+            for ((entry, state), account) in entries.iter().zip(&mut guards).zip(&affected) {
                 mark_stale(pool, scope, *account, entry, state);
             }
             tx.commit().await?;
@@ -206,6 +213,14 @@ fn mark_stale(
             tracing::warn!(%error, "access reconciliation failed");
         }
     });
+}
+
+async fn members<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    channel: Option<Uuid>,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT m.account_id FROM channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
+        .bind(channel).fetch_all(executor).await
 }
 
 async fn scope_transaction(pool: &PgPool, scope: Uuid) -> Result<Transaction<'static, Postgres>> {
@@ -242,8 +257,9 @@ async fn reconcile(
                         let channel = store::access_for_account(&mut *tx, account)
                             .await?
                             .map(|a| a.channel_id);
+                        let members = members(&mut *tx, channel).await?;
                         tx.commit().await?;
-                        entry.refresh(&mut state, channel);
+                        entry.refresh(&mut state, channel, members);
                     } else {
                         tx.commit().await?;
                         state.stale_scope = None;
@@ -274,7 +290,7 @@ mod tests {
         let entry = registry.get_or_create(account);
         assert!(Arc::ptr_eq(&entry, &registry.get_or_create(account)));
         let mut state = entry.write().await.unwrap();
-        entry.refresh(&mut state, Some(Uuid::now_v7()));
+        entry.refresh(&mut state, Some(Uuid::now_v7()), vec![]);
         state.stale_scope = Some(Uuid::now_v7());
         state.generation += 1;
         drop(state);
@@ -323,6 +339,48 @@ mod tests {
                 .unwrap();
         }
         (scope, channel, accounts)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn first_connect_and_reconnect_wait_for_permission_outcome(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let account = accounts[0];
+        let registry = AccessRegistry::default();
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.get_or_create(account);
+        assert!(!entry.state.read().await.initialized);
+        for gain in [false, true] {
+            let mut tx = scope_transaction(&pool, scope).await.unwrap();
+            sqlx::query("UPDATE channel_members SET deleted_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE channel_id = $1 AND account_id = $2")
+                .bind(channel).bind(account).bind(gain).execute(&mut *tx).await.unwrap();
+            let mut state = entry.write().await.unwrap();
+            mark_stale(&pool, scope, account, &entry, &mut state);
+            drop(state);
+            let mut connecting = tokio::spawn({
+                let registry = registry.clone();
+                let pool = pool.clone();
+                async move { registry.initialize(&pool, account).await.unwrap() }
+            });
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut connecting)
+                    .await
+                    .is_err()
+            );
+            tx.commit().await.unwrap();
+            let connected = tokio::time::timeout(Duration::from_secs(5), connecting)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(Arc::ptr_eq(&entry, &connected));
+            assert_eq!(
+                connected.read().await.unwrap().channel_id,
+                gain.then_some(channel)
+            );
+        }
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

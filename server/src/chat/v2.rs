@@ -11,6 +11,82 @@ use tokio::time::{Instant, timeout_at};
 pub(super) const ADAPTER_CAP: usize = 2 * v2::MAX_FRAME_BYTES;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
+// A cancelled send may leave bytes buffered inside tungstenite. Once a send
+// starts, teardown is forbidden until that send has successfully flushed.
+struct Transport<'a> {
+    socket: &'a mut WebSocket,
+    pending: bool,
+}
+
+impl Transport<'_> {
+    async fn send(&mut self, message: Message) -> Result<()> {
+        tracked_send(&mut self.pending, self.socket.send(message)).await?;
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Option<Result<Message, axum::Error>> {
+        self.socket.recv().await
+    }
+}
+
+async fn tracked_send<E>(
+    pending: &mut bool,
+    send: impl std::future::Future<Output = std::result::Result<(), E>>,
+) -> std::result::Result<(), E> {
+    *pending = true;
+    send.await?;
+    *pending = false;
+    Ok(())
+}
+
+async fn teardown_if_clean(
+    pending: bool,
+    teardown: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    if !pending {
+        let _ = timeout(WRITE_TIMEOUT, teardown).await;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn cancelled_transport_does_not_flush_pending_private_bytes() {
+    use futures_util::SinkExt;
+    use tokio::io::AsyncReadExt;
+    use tokio_tungstenite::{
+        WebSocketStream,
+        tungstenite::{Message as Frame, protocol::Role},
+    };
+
+    let (wire, mut peer) = tokio::io::duplex(16);
+    let mut socket = WebSocketStream::from_raw_socket(wire, Role::Server, None).await;
+    let mut pending = false;
+    let result = timeout(
+        WRITE_TIMEOUT,
+        tracked_send(
+            &mut pending,
+            socket.send(Frame::Text("private".repeat(100).into())),
+        ),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(pending);
+    // Drain only the bytes already handed to the underlying transport.
+    let mut before = [0; 16];
+    peer.read_exact(&mut before).await.unwrap();
+    teardown_if_clean(pending, async {
+        socket.send(Frame::Close(None)).await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    drop(socket);
+    let mut after = Vec::new();
+    peer.read_to_end(&mut after).await.unwrap();
+    assert!(after.is_empty());
+}
+
 fn stage(_chat: &Chat, name: &'static str) {
     tracing::debug!(stage = name, "v2 handshake");
     #[cfg(test)]
@@ -20,7 +96,7 @@ fn stage(_chat: &Chat, name: &'static str) {
 }
 
 enum Inbound {
-    Json(Value, usize),
+    Json(Value),
     Error(ErrorCode, bool, Option<Uuid>),
     Closed,
 }
@@ -31,14 +107,14 @@ fn decode(text: &str) -> Inbound {
             if text.len() > v2::MAX_FRAME_BYTES {
                 Inbound::Error(ErrorCode::MessageTooLarge, false, request_id(&value))
             } else {
-                Inbound::Json(value, text.len())
+                Inbound::Json(value)
             }
         }
         _ => Inbound::Error(ErrorCode::BadRequest, true, None),
     }
 }
 
-async fn receive(socket: &mut WebSocket) -> Inbound {
+async fn receive(socket: &mut Transport<'_>) -> Inbound {
     loop {
         match socket.recv().await {
             Some(Ok(Message::Text(text))) => return decode(text.as_str()),
@@ -56,7 +132,7 @@ fn error(code: ErrorCode, request_id: Option<Uuid>) -> ServerMessage {
     }
 }
 
-async fn write(socket: &mut WebSocket, message: &ServerMessage) -> Result<()> {
+async fn write(socket: &mut Transport<'_>, message: &ServerMessage) -> Result<()> {
     let json = serde_json::to_string(message)?;
     ensure!(
         json.len() <= v2::MAX_FRAME_BYTES,
@@ -66,15 +142,12 @@ async fn write(socket: &mut WebSocket, message: &ServerMessage) -> Result<()> {
     Ok(())
 }
 
-async fn close(socket: &mut WebSocket, code: ErrorCode) -> Result<()> {
-    // Both best-effort frames share one teardown deadline. Returning drops
-    // the transport even when the peer cannot receive either frame.
-    let _ = timeout(WRITE_TIMEOUT, async {
-        let _ = write(socket, &error(code, None)).await;
-        let _ = socket.send(Message::Close(None)).await;
+async fn close(socket: &mut Transport<'_>, code: ErrorCode) -> Result<()> {
+    teardown_if_clean(socket.pending, async {
+        write(socket, &error(code, None)).await?;
+        socket.send(Message::Close(None)).await
     })
-    .await;
-    Ok(())
+    .await
 }
 
 fn request_id(value: &Value) -> Option<Uuid> {
@@ -85,24 +158,24 @@ fn request_id(value: &Value) -> Option<Uuid> {
 }
 
 pub(super) async fn dispatch(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
+    let mut transport = Transport {
+        socket,
+        pending: false,
+    };
+    dispatch_transport(chat, &mut transport).await
+}
+
+async fn dispatch_transport(chat: &Chat, socket: &mut Transport<'_>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(v2::HELLO_TIMEOUT_SECS);
-    let mut v2_selected = false;
+
     loop {
         match timeout_at(deadline, receive(socket)).await {
             Err(_) | Ok(Inbound::Closed) => return Ok(()),
             Ok(Inbound::Error(code, true, _)) => return close(socket, code).await,
             Ok(Inbound::Error(code, false, id)) => {
-                v2_selected = true;
                 write(socket, &error(code, id)).await?;
             }
-            Ok(Inbound::Json(value, encoded_len)) => {
-                if !v2_selected && value["type"] == "open" {
-                    if encoded_len > 32 * 1024 {
-                        return super::reject(socket, "Oversized v1 request.").await;
-                    }
-                    return super::serve(chat, socket, serde_json::from_value(value)?).await;
-                }
-                v2_selected = true;
+            Ok(Inbound::Json(value)) => {
                 if value["type"] == "hello" {
                     let Ok(ClientMessage::Hello {
                         versions, ticket, ..
@@ -146,7 +219,7 @@ async fn revoked(live: &mut LiveGuard) -> ErrorCode {
 
 async fn handshake(
     chat: &Chat,
-    socket: &mut WebSocket,
+    socket: &mut Transport<'_>,
     versions: Vec<u32>,
     ticket: String,
 ) -> Result<()> {
@@ -186,7 +259,7 @@ async fn handshake(
 
 async fn established(
     chat: &Chat,
-    socket: &mut WebSocket,
+    socket: &mut Transport<'_>,
     meta: crate::auth::TicketMeta,
 ) -> Result<Option<ErrorCode>> {
     #[cfg(test)]
@@ -213,7 +286,7 @@ async fn established(
 
 async fn welcomed(
     chat: &Chat,
-    socket: &mut WebSocket,
+    socket: &mut Transport<'_>,
     session: crate::auth::Session,
 ) -> Result<Option<ErrorCode>> {
     stage(chat, "access");
@@ -232,7 +305,7 @@ async fn welcomed(
 
 async fn run_session(
     chat: &Chat,
-    socket: &mut WebSocket,
+    socket: &mut Transport<'_>,
     session: crate::auth::Session,
     entry: &access::AccessEntry,
 ) -> Result<Option<ErrorCode>> {
@@ -267,7 +340,6 @@ async fn run_session(
         let mut active_snapshot = None;
         loop {
             tokio::select! {
-                biased;
                 _ = changes.changed() => {
                     let state = entry.read().await?;
                     if state.epoch != epoch {
@@ -293,10 +365,10 @@ async fn run_session(
                     Inbound::Closed => return Ok(None),
                     Inbound::Error(code, true, _) => return Ok(Some(code)),
                     Inbound::Error(code, false, id) => write(socket, &error(code, id)).await?,
-                    Inbound::Json(value, _) => {
+                    Inbound::Json(value) => {
                         let id = request_id(&value);
                         let request = serde_json::from_value::<ClientMessage>(value);
-                        if matches!(&request, Ok(ClientMessage::SendMessage { .. } | ClientMessage::Resnapshot { .. } | ClientMessage::RequestStatus { .. }))
+                        if matches!(&request, Ok(ClientMessage::SendMessage { .. }))
                             && id.is_some_and(|id| id.get_version_num() == 7)
                             && !chat.backpressure.lock().unwrap().allow(session.account_id)
                         {
@@ -312,15 +384,22 @@ async fn run_session(
                         let mut status_targets = Vec::new();
                         let mut response = match request {
                             Ok(ClientMessage::Resnapshot { request_id }) if request_id.get_version_num() == 7 => {
-                                let rebuild = coordinator.record_resnapshot_started();
-                                if rebuild {
-                                    subscription = chat.events.subscribe();
+                                match coordinator.record_resnapshot_started() {
+                                    Ok(()) => {
+                                        subscription = chat.events.subscribe();
+                                        if let Some(snapshot_id) = active_snapshot {
+                                            write(socket, &ServerMessage::SnapshotAborted { snapshot_id }).await?;
+                                        }
+                                        write(socket, &ServerMessage::ResnapshotStarted { request_id }).await?;
+                                        continue 'resync;
+                                    }
+                                    Err(delay) => {
+                                        let mut err = ProtocolError::new(ErrorCode::RateLimited, "Resnapshot rate exceeded");
+                                        err.retry_after_ms = Some(delay);
+                                        write(socket, &ServerMessage::Error { request_id: Some(request_id), error: err }).await?;
+                                        continue;
+                                    }
                                 }
-                                write(socket, &ServerMessage::ResnapshotStarted { request_id }).await?;
-                                if rebuild {
-                                    continue 'resync;
-                                }
-                                continue;
                             }
                             Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => ServerMessage::Pong { request_id },
                             Ok(ClientMessage::History { request_id, conversation_id, before_seq, after_seq, limit })
@@ -365,6 +444,11 @@ async fn run_session(
                             }
                             _ => error(ErrorCode::BadRequest, id),
                         };
+                        #[cfg(test)]
+                        if let Some(gate) = &chat.response_gate {
+                            stage(chat, "response_ready");
+                            gate.acquire().await?.forget();
+                        }
                         let state = entry.read().await?;
                         if matches!(response, ServerMessage::HistoryPage { .. } | ServerMessage::Ack { .. })
                             && state.channel_id != target
@@ -451,6 +535,18 @@ async fn run_session(
                         continue 'resync;
                     }
                     let frame = frames.pop_front().unwrap();
+                    if let ServerMessage::SnapshotChunk { lists, .. } = &frame
+                        && !current_audience(chat, session.account_id, state.channel_id).await?.allows_lists(lists) {
+                            drop(state);
+                            rebuilds += 1;
+                            if rebuilds >= 3 { return Ok(Some(ErrorCode::Internal)); }
+                            coordinator.enter_snapshot();
+                            subscription = chat.events.subscribe();
+                            if let Some(snapshot_id) = active_snapshot {
+                                write(socket, &ServerMessage::SnapshotAborted { snapshot_id }).await?;
+                            }
+                            continue 'resync;
+                    }
                     if let ServerMessage::SnapshotBegin { snapshot_id, .. } = &frame {
                         active_snapshot = Some(*snapshot_id);
                     }
@@ -466,13 +562,12 @@ async fn run_session(
                     let item = coordinator.pop().unwrap();
                     let state = entry.read().await?;
                     let event: Value = serde_json::from_slice(&item.encoded)?;
-                    let own_user = event["entity"]["type"] == "user"
-                        && event["entity"]["key"].as_str().and_then(|id| id.parse::<Uuid>().ok()) == Some(session.account_id);
-                    let allowed = own_user || state.channel_id.is_some_and(|channel| {
-                        event["entity"]["type"] != "conversation"
-                            || event["entity"]["key"].as_str().and_then(|id| id.parse::<Uuid>().ok()) == Some(channel)
-                    });
-                    if state.epoch == epoch && allowed && !visibility.as_ref().unwrap().visible(item.xid) {
+                    if state.epoch == epoch && !visibility.as_ref().unwrap().visible(item.xid)
+                        && current_audience(chat, session.account_id, state.channel_id).await?.allows(
+                            &event["entity"]["type"], &event["entity"]["key"], &event["data"],
+                            event["kind"].as_str().is_some_and(|kind| kind.ends_with("_removed")),
+                        )
+                    {
                         ensure!(item.encoded.len() <= v2::MAX_FRAME_BYTES, "oversized server message");
                         timeout(WRITE_TIMEOUT, socket.send(Message::Text(item.encoded.try_into()?))).await??;
                     }
@@ -482,7 +577,99 @@ async fn run_session(
     }
 }
 
-async fn signal_resync(socket: &mut WebSocket, active_snapshot: Option<Uuid>) -> Result<()> {
+// The current local projection consists of one channel and its community.
+struct CurrentAudience {
+    account: Uuid,
+    channel: Option<Uuid>,
+    community: Option<Uuid>,
+    members: Vec<Uuid>,
+    deleted_members: Vec<Uuid>,
+}
+
+async fn current_audience(
+    chat: &Chat,
+    account: Uuid,
+    channel: Option<Uuid>,
+) -> Result<CurrentAudience> {
+    let community = sqlx::query_scalar(
+        "SELECT community_id FROM channels WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(channel)
+    .fetch_optional(&chat.pool)
+    .await?;
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT a.id, a.deleted_at IS NULL FROM channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL"
+    ).bind(channel).fetch_all(&chat.pool).await?;
+    let (members, deleted_members): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|(_, active)| *active);
+    Ok(CurrentAudience {
+        account,
+        channel,
+        community,
+        members: members.into_iter().map(|(id, _)| id).collect(),
+        deleted_members: deleted_members.into_iter().map(|(id, _)| id).collect(),
+    })
+}
+
+impl CurrentAudience {
+    fn user(&self, id: Uuid, removed: bool) -> bool {
+        id == self.account
+            || self.members.contains(&id)
+            || (removed && self.deleted_members.contains(&id))
+    }
+
+    fn allows(&self, kind: &Value, key: &Value, data: &Value, removed: bool) -> bool {
+        let id = |value: &Value| serde_json::from_value::<Uuid>(value.clone()).ok();
+        let channel = |value: &Value| self.channel.is_some() && id(value) == self.channel;
+        let community = |value: &Value| self.community.is_some() && id(value) == self.community;
+        match kind.as_str() {
+            Some("user") => id(key).is_some_and(|id| self.user(id, removed)),
+            Some("conversation") => channel(key),
+            Some("community") => community(key),
+            Some("membership") => {
+                community(&key["community_id"])
+                    && id(&key["account_id"]).is_some_and(|id| self.user(id, removed))
+            }
+            Some("participant") => {
+                channel(&key["conversation_id"])
+                    && id(&key["account_id"]).is_some_and(|id| self.user(id, removed))
+            }
+            // Role removals will need scope metadata when role storage is
+            // introduced. An event lacking that metadata fails closed.
+            Some("role") => community(&data["community_id"]) && id(key).is_some(),
+            Some("read_state") => {
+                channel(&key["conversation_id"]) && id(&key["account_id"]) == Some(self.account)
+            }
+            _ => false,
+        }
+    }
+
+    fn allows_lists(&self, lists: &v2::SnapshotLists) -> bool {
+        lists
+            .communities
+            .iter()
+            .all(|item| Some(item.id) == self.community)
+            && lists
+                .conversations
+                .iter()
+                .all(|item| Some(item.id) == self.channel)
+            && lists
+                .users
+                .iter()
+                .all(|item| self.user(item.account_id, false))
+            && lists.memberships.iter().all(|item| {
+                Some(item.community_id) == self.community && self.user(item.account_id, false)
+            })
+            && lists.participants.iter().all(|item| {
+                Some(item.conversation_id) == self.channel && self.user(item.account_id, false)
+            })
+            && lists.roles.iter().all(|item| Some(item.community_id) == self.community)
+            // Snapshot construction selects only the requesting account's read state.
+            && lists.read_states.iter().all(|item| Some(item.conversation_id) == self.channel)
+    }
+}
+
+async fn signal_resync(socket: &mut Transport<'_>, active_snapshot: Option<Uuid>) -> Result<()> {
     write(
         socket,
         &ServerMessage::Event {
@@ -632,7 +819,7 @@ async fn start_snapshot(
     stage(chat, "snapshot");
     #[cfg(test)]
     if let Some(gate) = &chat.snapshot_gate {
-        let _permit = gate.acquire().await?;
+        gate.acquire().await?.forget();
     }
     let frames = snapshot::build(&mut transaction, account_id).await?;
     transaction.commit().await?;
@@ -925,28 +1112,17 @@ mod tests {
         loop {
             let frame = response(&mut client).await;
             let end = frame["type"] == "snapshot_end";
+            if frame["type"] == "snapshot_aborted" {
+                gate.add_permits(1);
+            }
             reducer.receive(serde_json::from_value(frame)?).unwrap();
             if end {
                 break;
             }
         }
-        assert!(
-            reducer
-                .state
-                .entities()
-                .any(|(kind, data)| kind == "user" && data["account_id"] == during.to_string())
-        );
-        assert!(
-            !reducer
-                .state
-                .entities()
-                .any(|(kind, data)| kind == "user" && data["account_id"] == before.to_string())
-        );
-        for kind in ["user_removed", "user_upserted"] {
-            let frame = response(&mut client).await;
-            assert_eq!(frame["kind"], kind);
-            reducer.receive(serde_json::from_value(frame)?).unwrap();
-        }
+        assert!(!reducer.state.entities().any(|(kind, data)| kind == "user"
+            && (data["account_id"] == during.to_string()
+                || data["account_id"] == before.to_string())));
 
         // A live event on the same bus is a deterministic delivery fence for
         // the delayed upsert whose transaction is already snapshot-visible.
@@ -1267,14 +1443,15 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn backpressure_resnapshot_coalescing(pool: PgPool) {
         let (_, _, mut client, gate, mut stages) = backpressure_fixture(pool).await;
-        for _ in 0..2 {
-            let id = Uuid::now_v7();
-            send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
-            assert_eq!(
-                response(&mut client).await,
-                json!({"type":"resnapshot_started","request_id":id})
-            );
-        }
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
+        assert_eq!(response(&mut client).await["type"], "resnapshot_started");
+        wait_stage(&mut stages, "snapshot").await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
+        let frame = response(&mut client).await;
+        assert_eq!(frame["code"], "rate_limited");
+        assert!(frame["retry_after_ms"].as_u64().unwrap() > 0);
         finish_snapshot(&mut client, &gate).await;
         assert!(stages.try_recv().is_err());
     }
@@ -1294,10 +1471,9 @@ mod tests {
         finish_snapshot(&mut client, &gate).await;
         let id = Uuid::now_v7();
         send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
-        assert_eq!(
-            response(&mut client).await,
-            json!({"type":"resnapshot_started","request_id":id})
-        );
+        let frame = response(&mut client).await;
+        assert_eq!(frame["code"], "rate_limited");
+        assert!(frame["retry_after_ms"].as_u64().unwrap() > 0);
         let id = Uuid::now_v7();
         send(&mut client, json!({"type":"ping","request_id":id})).await;
         assert_eq!(
@@ -1364,11 +1540,11 @@ mod tests {
         for (i, id) in ids.into_iter().enumerate() {
             let frame = response(&mut client).await;
             assert_eq!(frame["request_id"], id.to_string());
-            if i < 30 {
+            if i == 0 {
                 assert_eq!(frame["type"], "resnapshot_started");
             } else {
                 assert_eq!(frame["code"], "rate_limited");
-                assert_eq!(frame["retry_after_ms"], 100);
+                assert!(frame["retry_after_ms"].as_u64().unwrap() > 0);
             }
         }
     }
@@ -1518,6 +1694,65 @@ mod tests {
         );
     }
 
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn queued_private_responses_recheck_after_revocation(pool: PgPool) {
+        let (mut chat, account, channel) = history_fixture(pool).await;
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1,$2,$3,'Test',now()+interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8;32]).execute(&chat.pool).await.unwrap();
+        let id = Uuid::now_v7();
+        chat.requests
+            .send_message(account, id, channel, "private".into())
+            .await
+            .unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (stages, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(stages);
+        chat.response_gate = Some(gate.clone());
+        for request in [
+            json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":10}),
+            json!({"type":"send_message","request_id":id,"conversation_id":channel,"body":"private"}),
+            json!({"type":"request_status","request_id":Uuid::now_v7(),"request_ids":[id]}),
+        ] {
+            let mut client = connect(chat.clone()).await;
+            let (ticket, _) = chat.auth.issue_ticket(session, account);
+            send(&mut client, hello(&ticket, 2)).await;
+            assert_eq!(response(&mut client).await["type"], "welcome");
+            loop {
+                let frame = response(&mut client).await;
+                if frame["type"] == "snapshot_end" {
+                    break;
+                }
+            }
+            send(&mut client, request.clone()).await;
+            wait_stage(&mut observed, "response_ready").await;
+            change_access(&chat, account, channel, false).await;
+            gate.add_permits(1);
+            let frame = response(&mut client).await;
+            if request["type"] == "request_status" {
+                assert_eq!(frame["results"][0]["status"], "forbidden");
+                assert!(frame["results"][0].get("response").is_none());
+            } else {
+                assert_eq!(frame["code"], "forbidden");
+            }
+            drop(client);
+            change_access(&chat, account, channel, true).await;
+        }
+        change_access(&chat, account, channel, false).await;
+        let mut client = connect(chat.clone()).await;
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        send(&mut client, hello(&ticket, 2)).await;
+        assert_eq!(response(&mut client).await["type"], "welcome");
+        loop {
+            let frame = response(&mut client).await;
+            assert!(frame.get("conversations").is_none());
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+        }
+    }
+
     fn cached_message(conversation: Uuid, seq: i64, body: String) -> v2::Message {
         v2::Message {
             message_id: Uuid::now_v7(),
@@ -1527,6 +1762,45 @@ mod tests {
             body,
             created_at: "2026-12-24T00:00:00.000000Z".into(),
         }
+    }
+
+    #[test]
+    fn entity_audience_is_scoped_to_current_membership() {
+        let account = Uuid::now_v7();
+        let member = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        let community = Uuid::now_v7();
+        let foreign = Uuid::now_v7();
+        let audience = CurrentAudience {
+            account,
+            channel: Some(channel),
+            community: Some(community),
+            members: vec![account, member],
+            deleted_members: vec![],
+        };
+        for (kind, allowed, denied) in [
+            ("user", member, foreign),
+            ("conversation", channel, foreign),
+            ("community", community, foreign),
+        ] {
+            assert!(audience.allows(&json!(kind), &json!(allowed), &Value::Null, false));
+            assert!(!audience.allows(&json!(kind), &json!(denied), &Value::Null, false));
+        }
+        assert!(!audience.allows(
+            &json!("membership"),
+            &json!({"community_id":community,"account_id":foreign}),
+            &Value::Null,
+            false
+        ));
+        let lists = v2::SnapshotLists {
+            users: vec![v2::User {
+                account_id: foreign,
+                display_name: "private".into(),
+                version: 1,
+            }],
+            ..Default::default()
+        };
+        assert!(!audience.allows_lists(&lists));
     }
 
     #[test]

@@ -1,24 +1,24 @@
 import { render } from "@solidjs/web";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import init, { Client } from "./generated/chat_core.js";
+import init, { BrowserClient } from "./generated/chat_core.js";
 import "./style.css";
 
 type View = {
   channel: string;
   messages: { id: string; author: string; body: string }[];
   ready: boolean;
-  sending: boolean;
+  deliveries: { id: string; body: string; status: string }[];
   error: string;
-  fatal: boolean;
 };
 
-function Chat(props: { token: string; signOut: () => void }) {
-  const core = new Client(props.token);
+function Chat(props: { signOut: () => void }) {
+  const core = new BrowserClient();
   const [view, setView] = createSignal<View>(JSON.parse(core.view()));
   const [draft, setDraft] = createSignal("");
   let socket: WebSocket | undefined;
   let retry: number | undefined;
   let stopped = false;
+  let retryDelay = 500;
 
   function refresh(): View {
     const next: View = JSON.parse(core.view());
@@ -26,41 +26,80 @@ function Chat(props: { token: string; signOut: () => void }) {
     return next;
   }
 
-  function connect() {
-    const url = new URL("/chat", location.href);
-    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const connection = new WebSocket(url);
-    socket = connection;
-    connection.onopen = () => connection.send(core.open());
-    connection.onmessage = ({ data }) => {
-      if (typeof data !== "string") return connection.close();
-      const response = core.receive(data);
-      const next = refresh();
-      if (next.fatal || core.take_reconnect()) connection.close();
-      else if (response) connection.send(response);
-    };
-    connection.onclose = () => {
+  function handOff(connection: WebSocket, frame: string) {
+    connection.send(frame);
+    core.handed_off(frame, performance.now(), Date.now());
+  }
+
+  async function connect() {
+    try {
+      const ticket = await fetch("/api/v1/auth/connect-ticket", {
+        method: "POST", headers: { "x-roomchord-client": "web" },
+      });
+      if (!ticket.ok) {
+        if (ticket.status === 401) { props.signOut(); return; }
+        throw new Error("Could not obtain connect ticket");
+      }
+      const payload = await ticket.json();
       if (stopped) return;
-      core.disconnected();
-      if (!refresh().fatal) retry = window.setTimeout(connect, 500);
-    };
+      const url = new URL("/chat", location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const connection = new WebSocket(url);
+      socket = connection;
+      connection.onopen = () => connection.send(core.open(payload.ticket));
+      connection.onmessage = ({ data }) => {
+        if (typeof data !== "string") return connection.close();
+        const responses = JSON.parse(core.receive(data, performance.now(), Date.now()));
+        if (core.take_reconnect()) connection.close();
+        else for (const response of responses) handOff(connection, JSON.stringify(response));
+        if (refresh().ready) retryDelay = 500;
+      };
+      connection.onclose = () => {
+        if (stopped) return;
+        core.disconnected();
+        refresh();
+        scheduleReconnect();
+      };
+    } catch {
+      if (!stopped) scheduleReconnect();
+    }
+  }
+
+  function scheduleReconnect() {
+    retry = window.setTimeout(connect, retryDelay * (0.8 + Math.random() * 0.4));
+    retryDelay = Math.min(30000, retryDelay * 2);
+  }
+
+  function sendAgain(id: string) {
+    if (socket?.readyState !== WebSocket.OPEN || !window.confirm("Sending again may create a duplicate message. Continue?")) return;
+    const request = core.send_again(id, performance.now(), Date.now());
+    if (request) handOff(socket, request);
+    refresh();
   }
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (socket?.readyState !== WebSocket.OPEN) return;
-    const request = core.send(crypto.randomUUID(), draft());
-    refresh();
+    const request = core.send(draft(), performance.now(), Date.now());
     if (request) {
       setDraft("");
-      socket.send(request);
+      handOff(socket, request);
+      refresh();
     }
   }
 
   connect();
+  const timer = window.setInterval(() => {
+    const requests = JSON.parse(core.tick(performance.now(), Date.now()));
+    if (socket?.readyState === WebSocket.OPEN) {
+      for (const request of requests) handOff(socket, JSON.stringify(request));
+    }
+    refresh();
+  }, 1000);
   onCleanup(() => {
     stopped = true;
     clearTimeout(retry);
+    clearInterval(timer);
     if (socket) {
       socket.onopen = null;
       socket.onmessage = null;
@@ -84,11 +123,20 @@ function Chat(props: { token: string; signOut: () => void }) {
           )}
         </For>
       </ol>
+      <ul aria-label="Delivery status">
+        <For each={view().deliveries}>{(delivery) =>
+          <li>{delivery.body} — {delivery.status}
+            <Show when={delivery.status === "Delivery unknown"}>
+              <button type="button" disabled={!view().ready} onClick={() => sendAgain(delivery.id)}>Send again</button>
+            </Show>
+          </li>
+        }</For>
+      </ul>
       <form onSubmit={submit}>
         <label for="message">Message</label>
         <textarea id="message" value={draft()} onInput={(event) => setDraft(event.currentTarget.value)} />
-        <button type="submit" disabled={!view().ready || view().sending || !draft().trim()}>
-          {view().sending ? "Sending…" : "Send"}
+        <button type="submit" disabled={!view().ready || !draft().trim()}>
+          Send
         </button>
       </form>
     </>
@@ -96,20 +144,34 @@ function Chat(props: { token: string; signOut: () => void }) {
 }
 
 function App() {
-  const [token, setToken] = createSignal("");
+  const [signedIn, setSignedIn] = createSignal(false);
+  const [error, setError] = createSignal("");
+  async function signOut() {
+    await fetch("/api/v1/auth/logout", { method: "POST", headers: { "x-roomchord-client": "web" } });
+    setSignedIn(false);
+  }
   return (
-    <Show keyed when={token()} fallback={
-      <form onSubmit={(event) => {
+    <Show when={signedIn()} fallback={
+      <form onSubmit={async (event) => {
         event.preventDefault();
-        setToken(String(new FormData(event.currentTarget).get("token") ?? "").trim());
+        const fields = new FormData(event.currentTarget);
+        const response = await fetch("/api/v1/auth/login", {
+          method: "POST", headers: { "x-roomchord-client": "web", "content-type": "application/json" },
+          body: JSON.stringify({ username: fields.get("username"), password: fields.get("password"), device_label: "Browser" }),
+        });
+        if (response.ok) setSignedIn(true);
+        else setError("Sign-in failed");
       }}>
         <h1>Local chat</h1>
-        <label for="token">Device token</label>
-        <input id="token" name="token" type="password" required autocomplete="off" />
+        <label for="username">Username</label>
+        <input id="username" name="username" required autocomplete="username" />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" />
         <button type="submit">Connect</button>
+        <p role="status">{error()}</p>
       </form>
     }>
-      {(deviceToken) => <Chat token={deviceToken} signOut={() => setToken("")} />}
+      <Chat signOut={signOut} />
     </Show>
   );
 }

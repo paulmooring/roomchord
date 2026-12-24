@@ -1,9 +1,12 @@
+#[cfg(test)]
 use chat_core::Message;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[cfg(test)]
 pub const PAGE_SIZE: usize = 32;
 
+#[cfg(test)]
 pub async fn history(pool: &PgPool, channel: Uuid, after: i64) -> sqlx::Result<Vec<Message>> {
     let rows: Vec<(Uuid, i64, String, String)> = sqlx::query_as(
         "SELECT id, sequence, author, body FROM messages
@@ -72,6 +75,7 @@ pub async fn history_v2(
         .collect())
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendOutcome {
     Inserted,
@@ -79,6 +83,7 @@ pub enum SendOutcome {
     Conflict,
 }
 
+#[cfg(test)]
 pub async fn send(
     pool: &PgPool,
     channel: Uuid,

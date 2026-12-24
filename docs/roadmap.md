@@ -93,4 +93,10 @@ The v2 request layer stores the original acknowledgement and target metadata tra
 
 On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (7 chat-core and 14 server tests). Eleven additional PostgreSQL access tests compile and remain ignored and unexecuted. PostgreSQL is unavailable locally. The registry retains stable entries, blocks private hand-off while a change is unresolved, and uses scope-locked generation-specific reconciliation. The same-process membership writer is exercised through test fixtures pending production permission handlers.
 
-The coordinated browser and storage cutover still requires the authenticated HTTPS browser flow and populated database upgrade validation. The existing v1 adapter is retained and its private writes use the access barrier.
+The browser and server cutover is implemented. The browser obtains a fresh cookie-authenticated connect ticket on each connection and uses the v2 Rust snapshot, history recovery and pending-send state. The server accepts only v2 sessions, so all live messages use the same event bus. The legacy message request ID column and old persistence helpers remain temporarily for populated-schema compatibility and upgrade tests. New requests deduplicate through the v2 request table. Authenticated HTTPS browser smoke testing and populated PostgreSQL upgrade validation remain pending.
+
+### 2026-12-24 · Spec 003 blocking review fixes
+
+The v2 transport now abandons pending writes when hand-off is cancelled, and membership changes and message mutations serialize on the community scope. Live and snapshot hand-offs check entity audiences under the access barrier. Unknown-commit recovery waits for resolution of the original transaction before invalidating history and requesting a replacement snapshot. Explicit resnapshot requests restart the snapshot at most once per ten seconds per connection, with a retry delay for excess requests.
+
+Workspace check, Clippy with warnings denied, formatting, and workspace tests passed (8 chat-core and 16 server tests). The WASM target and frontend production build passed. The 55 PostgreSQL tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally.

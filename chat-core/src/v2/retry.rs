@@ -55,6 +55,23 @@ pub struct PendingRequests {
 }
 
 impl PendingRequests {
+    pub fn delivery_view(&self) -> Vec<serde_json::Value> {
+        self.sends
+            .iter()
+            .map(|(id, pending)| {
+                serde_json::json!({
+                    "id": id, "body": pending.body,
+                    "status": match pending.delivery {
+                        Delivery::NotSent => "Not sent",
+                        Delivery::Pending => "Pending",
+                        Delivery::Unknown => "Delivery unknown",
+                        Delivery::Sent { .. } => "Sent",
+                    }
+                })
+            })
+            .collect()
+    }
+
     pub fn queue(&mut self, conversation_id: Uuid, body: String) -> Option<Uuid> {
         if !crate::valid_body(&body) {
             return None;
@@ -82,20 +99,27 @@ impl PendingRequests {
         }
     }
 
+    pub fn target(&self, id: Uuid) -> Option<Uuid> {
+        self.sends.get(&id).map(|pending| pending.conversation_id)
+    }
+
     pub fn delivery(&self, id: Uuid) -> Option<&Delivery> {
         self.sends.get(&id).map(|pending| &pending.delivery)
     }
 
-    pub fn tick(&mut self, now: RetryClock) {
-        for pending in self.sends.values_mut() {
+    pub fn tick(&mut self, now: RetryClock) -> Vec<Uuid> {
+        let mut expired = Vec::new();
+        for (&id, pending) in &mut self.sends {
             if pending.delivery == Delivery::Pending
                 && pending
                     .first_attempt
                     .is_some_and(|first| first.expired(now))
             {
                 pending.delivery = Delivery::Unknown;
+                expired.push(id);
             }
         }
+        expired
     }
 
     /// Called when connected, with fresh time. Status lookups never imply
@@ -132,6 +156,16 @@ impl PendingRequests {
                         message_id: *message_id,
                         seq: *seq,
                     };
+                }
+            }
+            ServerMessage::Error {
+                request_id: Some(id),
+                error,
+            } if !error.retryable => {
+                if let Some(pending) = self.sends.get_mut(id)
+                    && pending.delivery == Delivery::Pending
+                {
+                    pending.delivery = Delivery::Unknown;
                 }
             }
             ServerMessage::RequestStatus { results, .. } => {

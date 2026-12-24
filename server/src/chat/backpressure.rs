@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub(super) const QUEUE_MAX_EVENTS: usize = 1024;
 pub(super) const QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const OVERFLOW_WINDOW: Duration = Duration::from_secs(60);
-const RESNAPSHOT_INTERVAL: Duration = Duration::from_millis(100);
+const RESNAPSHOT_INTERVAL: Duration = Duration::from_secs(10);
 const REQUESTS_PER_SEC: f64 = 10.0;
 const BURST: f64 = 30.0;
 
@@ -92,17 +92,16 @@ impl Backpressure {
         self.overflow_strikes >= 2
     }
 
-    pub fn record_resnapshot_started(&mut self) -> bool {
-        if self.snapshotting()
-            || self
-                .last_resnapshot
-                .is_some_and(|last| last.elapsed() < RESNAPSHOT_INTERVAL)
-        {
-            return false;
+    pub fn record_resnapshot_started(&mut self) -> Result<(), u64> {
+        if let Some(last) = self.last_resnapshot {
+            let remaining = RESNAPSHOT_INTERVAL.saturating_sub(last.elapsed());
+            if !remaining.is_zero() {
+                return Err(remaining.as_nanos().div_ceil(1_000_000) as u64);
+            }
         }
         self.last_resnapshot = Some(Instant::now());
         self.enter_snapshot();
-        true
+        Ok(())
     }
 
     fn reset_strike_window(&mut self) {
@@ -203,15 +202,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn resnapshot_coalescing_and_rate() {
         let mut coordinator = Backpressure::new();
-        assert!(!coordinator.record_resnapshot_started());
+        assert_eq!(coordinator.record_resnapshot_started(), Ok(()));
+        assert_eq!(coordinator.record_resnapshot_started(), Err(10000));
         coordinator.finish_snapshot();
-        assert!(coordinator.record_resnapshot_started());
-        assert!(!coordinator.record_resnapshot_started());
-        coordinator.finish_snapshot();
-        tokio::time::advance(Duration::from_millis(99)).await;
-        assert!(!coordinator.record_resnapshot_started());
+        tokio::time::advance(Duration::from_millis(9999)).await;
+        assert_eq!(coordinator.record_resnapshot_started(), Err(1));
         tokio::time::advance(Duration::from_millis(1)).await;
-        assert!(coordinator.record_resnapshot_started());
+        assert_eq!(coordinator.record_resnapshot_started(), Ok(()));
     }
 
     #[tokio::test(start_paused = true)]

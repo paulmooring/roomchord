@@ -1,4 +1,10 @@
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+mod v2;
 
 use crate::revocation::LiveGuard;
 use anyhow::{Context, Result, ensure};
@@ -31,6 +37,13 @@ pub struct Chat {
     changed: watch::Sender<()>,
     auth: Auth,
     revocation: Revocation,
+    access: Arc<Mutex<HashMap<Uuid, v2::AccessEntry>>>,
+    #[cfg(test)]
+    stages: Option<tokio::sync::mpsc::UnboundedSender<&'static str>>,
+    #[cfg(test)]
+    registration_gate: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    snapshot_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Chat {
@@ -41,6 +54,13 @@ impl Chat {
             changed: watch::channel(()).0,
             auth,
             revocation,
+            access: Default::default(),
+            #[cfg(test)]
+            stages: None,
+            #[cfg(test)]
+            registration_gate: None,
+            #[cfg(test)]
+            snapshot_gate: None,
         }
     }
 }
@@ -57,19 +77,16 @@ pub async fn upgrade(
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade
-        .max_frame_size(32 * 1024)
-        .max_message_size(32 * 1024)
+        .max_frame_size(v2::ADAPTER_CAP)
+        .max_message_size(v2::ADAPTER_CAP)
         .on_upgrade(move |mut socket| async move {
-            if let Err(error) = serve(&chat, &mut socket).await {
+            if let Err(error) = v2::dispatch(&chat, &mut socket).await {
                 tracing::debug!(%error, "chat connection ended");
             }
         })
 }
 
-async fn serve(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
-    let Some(request) = timeout(IO_DEADLINE, read(socket)).await?? else {
-        return Ok(());
-    };
+async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<()> {
     let Request::Open {
         version,
         token: ticket,
@@ -267,6 +284,7 @@ async fn read(socket: &mut WebSocket) -> Result<Option<Request>> {
     while let Some(frame) = socket.recv().await {
         match frame? {
             Message::Text(text) => {
+                ensure!(text.len() <= 32 * 1024, "oversized v1 request");
                 return Ok(Some(
                     serde_json::from_str(text.as_str()).context("invalid request")?,
                 ));

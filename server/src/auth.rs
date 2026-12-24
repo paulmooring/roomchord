@@ -622,6 +622,17 @@ impl Auth {
         self.tickets.issue(session_id, account_id)
     }
 
+    #[cfg(test)]
+    pub fn expire_ticket(&self, ticket: &str) {
+        self.tickets
+            .tickets
+            .lock()
+            .unwrap()
+            .get_mut(&code_hash(ticket))
+            .unwrap()
+            .expires_at = Instant::now();
+    }
+
     pub fn peek_ticket(&self, ticket: &str) -> Option<TicketMeta> {
         self.tickets.peek(ticket)
     }

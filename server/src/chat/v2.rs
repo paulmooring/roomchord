@@ -1,0 +1,476 @@
+use super::*;
+use chat_core::v2::{self, ClientMessage, ErrorCode, Limits, Peer, ProtocolError, ServerMessage};
+use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
+
+// Allow a bounded oversize message to reach application validation. Larger
+// frames/messages are framing failures handled by the WebSocket adapter.
+pub(super) const ADAPTER_CAP: usize = 2 * v2::MAX_FRAME_BYTES;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(super) struct AccessEntry {
+    channel_id: Option<Uuid>,
+    epoch: u64,
+}
+
+fn stage(_chat: &Chat, name: &'static str) {
+    tracing::debug!(stage = name, "v2 handshake");
+    #[cfg(test)]
+    if let Some(sender) = &_chat.stages {
+        let _ = sender.send(name);
+    }
+}
+
+enum Inbound {
+    Json(Value, usize),
+    Error(ErrorCode, bool, Option<Uuid>),
+    Closed,
+}
+
+fn decode(text: &str) -> Inbound {
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) if value.is_object() => {
+            if text.len() > v2::MAX_FRAME_BYTES {
+                Inbound::Error(ErrorCode::MessageTooLarge, false, request_id(&value))
+            } else {
+                Inbound::Json(value, text.len())
+            }
+        }
+        _ => Inbound::Error(ErrorCode::BadRequest, true, None),
+    }
+}
+
+async fn receive(socket: &mut WebSocket) -> Inbound {
+    loop {
+        match socket.recv().await {
+            Some(Ok(Message::Text(text))) => return decode(text.as_str()),
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            None | Some(Ok(Message::Close(_))) => return Inbound::Closed,
+            _ => return Inbound::Error(ErrorCode::BadRequest, true, None),
+        }
+    }
+}
+
+fn error(code: ErrorCode, request_id: Option<Uuid>) -> ServerMessage {
+    ServerMessage::Error {
+        request_id,
+        error: ProtocolError::new(code, format!("{code:?}")),
+    }
+}
+
+async fn write(socket: &mut WebSocket, message: &ServerMessage) -> Result<()> {
+    let json = serde_json::to_string(message)?;
+    ensure!(
+        json.len() <= v2::MAX_FRAME_BYTES,
+        "oversized server message"
+    );
+    timeout(WRITE_TIMEOUT, socket.send(Message::Text(json.into()))).await??;
+    Ok(())
+}
+
+async fn close(socket: &mut WebSocket, code: ErrorCode) -> Result<()> {
+    let _ = write(socket, &error(code, None)).await;
+    let _ = timeout(WRITE_TIMEOUT, socket.send(Message::Close(None))).await;
+    Ok(())
+}
+
+fn request_id(value: &Value) -> Option<Uuid> {
+    value
+        .get("request_id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
+}
+
+pub(super) async fn dispatch(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(v2::HELLO_TIMEOUT_SECS);
+    let mut v2_selected = false;
+    loop {
+        match timeout_at(deadline, receive(socket)).await {
+            Err(_) | Ok(Inbound::Closed) => return Ok(()),
+            Ok(Inbound::Error(code, true, _)) => return close(socket, code).await,
+            Ok(Inbound::Error(code, false, id)) => {
+                v2_selected = true;
+                write(socket, &error(code, id)).await?;
+            }
+            Ok(Inbound::Json(value, encoded_len)) => {
+                if !v2_selected && value["type"] == "open" {
+                    if encoded_len > 32 * 1024 {
+                        return super::reject(socket, "Oversized v1 request.").await;
+                    }
+                    return super::serve(chat, socket, serde_json::from_value(value)?).await;
+                }
+                v2_selected = true;
+                if value["type"] == "hello" {
+                    let Ok(ClientMessage::Hello {
+                        versions, ticket, ..
+                    }) = serde_json::from_value(value)
+                    else {
+                        return close(socket, ErrorCode::BadRequest).await;
+                    };
+                    return handshake(chat, socket, versions, ticket).await;
+                }
+                write(socket, &error(ErrorCode::NotReady, request_id(&value))).await?;
+            }
+        }
+    }
+}
+
+async fn invalid_session(chat: &Chat, id: Uuid) -> Result<ErrorCode> {
+    let status: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT revoked_at IS NOT NULL, expires_at <= now() OR last_used_at <= now() - interval '30 days' FROM sessions WHERE id = $1"
+    ).bind(id).fetch_optional(&chat.pool).await?;
+    Ok(match status {
+        Some((true, _)) => ErrorCode::SessionRevoked,
+        Some((false, true)) => ErrorCode::SessionExpired,
+        _ => ErrorCode::InvalidTicket,
+    })
+}
+
+async fn revoked(live: &mut LiveGuard) -> ErrorCode {
+    loop {
+        if let Some(reason) = live.revoked.borrow().as_deref() {
+            return if reason == "session_expired" {
+                ErrorCode::SessionExpired
+            } else {
+                ErrorCode::SessionRevoked
+            };
+        }
+        if live.revoked.changed().await.is_err() {
+            return ErrorCode::SessionRevoked;
+        }
+    }
+}
+
+async fn handshake(
+    chat: &Chat,
+    socket: &mut WebSocket,
+    versions: Vec<u32>,
+    ticket: String,
+) -> Result<()> {
+    stage(chat, "negotiate");
+    if !versions.contains(&v2::VERSION) {
+        return close(socket, ErrorCode::UnsupportedVersion).await;
+    }
+    stage(chat, "redeem");
+    let Some(meta) = chat.auth.redeem_ticket(&ticket) else {
+        return close(socket, ErrorCode::InvalidTicket).await;
+    };
+    let mut live = chat.revocation.register(meta.session_id, meta.account_id);
+    stage(chat, "register");
+    let result = tokio::select! {
+        biased;
+        code = revoked(&mut live) => Ok(Some(code)),
+        result = established(chat, socket, meta) => result,
+    };
+    drop(live);
+    match result {
+        Ok(Some(code)) => close(socket, code).await,
+        Ok(None) => Ok(()),
+        Err(error) => {
+            tracing::debug!(%error, "v2 session failed");
+            close(socket, ErrorCode::Internal).await
+        }
+    }
+}
+
+async fn established(
+    chat: &Chat,
+    socket: &mut WebSocket,
+    meta: crate::auth::TicketMeta,
+) -> Result<Option<ErrorCode>> {
+    #[cfg(test)]
+    if let Some(gate) = &chat.registration_gate {
+        let _permit = gate.acquire().await?;
+    }
+    stage(chat, "validate");
+    let Some(session) = chat.auth.validate_session_id(meta.session_id).await? else {
+        return invalid_session(chat, meta.session_id).await.map(Some);
+    };
+    if session.account_id != meta.account_id {
+        return Ok(Some(ErrorCode::InvalidTicket));
+    }
+    let Some(seconds) = chat.auth.session_expires_in(session.id).await? else {
+        return invalid_session(chat, session.id).await.map(Some);
+    };
+    let expiry = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(expiry) => Ok(Some(ErrorCode::SessionExpired)),
+        result = welcomed(chat, socket, session) => result,
+    }
+}
+
+async fn welcomed(
+    chat: &Chat,
+    socket: &mut WebSocket,
+    session: crate::auth::Session,
+) -> Result<Option<ErrorCode>> {
+    stage(chat, "access");
+    let projection = store::access_for_account(&chat.pool, session.account_id).await?;
+    {
+        let mut access = chat.access.lock().unwrap();
+        let channel_id = projection.map(|access| access.channel_id);
+        let entry = access.entry(session.account_id).or_insert(AccessEntry {
+            channel_id,
+            epoch: 0,
+        });
+        if entry.channel_id != channel_id {
+            entry.channel_id = channel_id;
+            entry.epoch += 1;
+        }
+    }
+    stage(chat, "welcome");
+    write(
+        socket,
+        &ServerMessage::Welcome {
+            version: v2::VERSION,
+            session_id: session.id,
+            account_id: session.account_id,
+            server: Peer {
+                name: "roomchord".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            },
+            limits: Limits::default(),
+        },
+    )
+    .await?;
+    stage(chat, "subscribe");
+    let _subscription = chat.changed.subscribe();
+    let epoch = chat.access.lock().unwrap()[&session.account_id].epoch;
+    start_snapshot(chat, epoch).await?;
+    let mut touch = tokio::time::interval(Duration::from_secs(3600));
+    touch.tick().await;
+    loop {
+        tokio::select! {
+            _ = touch.tick() => {
+                if chat.auth.validate_session_id(session.id).await?.is_none() {
+                    return invalid_session(chat, session.id).await.map(Some);
+                }
+            }
+            inbound = receive(socket) => match inbound {
+                Inbound::Closed => return Ok(None),
+                Inbound::Error(code, true, _) => return Ok(Some(code)),
+                Inbound::Error(code, false, id) => write(socket, &error(code, id)).await?,
+                Inbound::Json(value, _) => {
+                    let id = request_id(&value);
+                    let response = match serde_json::from_value::<ClientMessage>(value) {
+                        Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => ServerMessage::Pong { request_id },
+                        _ => error(ErrorCode::BadRequest, id),
+                    };
+                    write(socket, &response).await?;
+                }
+            }
+        }
+    }
+}
+
+// Slice 2 will replace this transaction seam with the actual snapshot reader.
+async fn start_snapshot(chat: &Chat, _epoch: u64) -> Result<()> {
+    let mut transaction = chat.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    stage(chat, "snapshot");
+    #[cfg(test)]
+    if let Some(gate) = &chat.snapshot_gate {
+        let _permit = gate.acquire().await?;
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::{
+        MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message as Frame,
+    };
+
+    type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    fn chat(pool: PgPool) -> Chat {
+        Chat::new(
+            pool.clone(),
+            HeaderValue::from_static("http://localhost"),
+            Auth::new(pool.clone(), 1, 1, 100),
+            Revocation::new(pool),
+        )
+    }
+
+    async fn connect(chat: Chat) -> Client {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route("/chat", axum::routing::get(super::super::upgrade))
+            .with_state(chat);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        connect_async(format!("ws://{address}/chat"))
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn send(client: &mut Client, value: Value) {
+        client
+            .send(Frame::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn response(client: &mut Client) -> Value {
+        let frame = client.next().await.unwrap().unwrap();
+        serde_json::from_str(frame.to_text().unwrap()).unwrap()
+    }
+
+    async fn expect_close(client: &mut Client, code: &str) {
+        let value = response(client).await;
+        assert_eq!(value["type"], "error");
+        assert_eq!(value["code"], code);
+        assert!(value.get("request_id").is_none());
+        assert!(matches!(client.next().await, Some(Ok(Frame::Close(_)))));
+    }
+
+    fn hello(ticket: &str, version: u32) -> Value {
+        json!({"type":"hello","versions":[version],"ticket":ticket,"client":{"name":"test","version":"1"},"future":true})
+    }
+
+    #[tokio::test]
+    async fn pre_handshake_contract() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/test")
+            .unwrap();
+        let chat = chat(pool);
+        let (ticket, _) = chat.auth.issue_ticket(Uuid::now_v7(), Uuid::now_v7());
+        let mut client = connect(chat.clone()).await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        let value = response(&mut client).await;
+        assert_eq!(value["code"], "not_ready");
+        assert_eq!(value["request_id"], id.to_string());
+        send(&mut client, hello(&ticket, 1)).await;
+        expect_close(&mut client, "unsupported_version").await;
+        assert!(chat.auth.redeem_ticket(&ticket).is_some());
+
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        expect_close(&mut client, "invalid_ticket").await;
+
+        let (expired, _) = chat.auth.issue_ticket(Uuid::now_v7(), Uuid::now_v7());
+        chat.auth.expire_ticket(&expired);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&expired, 2)).await;
+        expect_close(&mut client, "invalid_ticket").await;
+
+        let mut client = connect(chat.clone()).await;
+        let text = json!({"type":"ping","request_id":id,"padding":"x".repeat(v2::MAX_FRAME_BYTES)});
+        send(&mut client, text).await;
+        let value = response(&mut client).await;
+        assert_eq!(value["code"], "message_too_large");
+        assert_eq!(value["request_id"], id.to_string());
+        client.send(Frame::Text("{".into())).await.unwrap();
+        expect_close(&mut client, "bad_request").await;
+
+        let mut client = connect(chat.clone()).await;
+        client
+            .send(Frame::Text("x".repeat(ADAPTER_CAP + 1).into()))
+            .await
+            .unwrap();
+        let value = response(&mut client).await;
+        assert_eq!(value["code"], "bad_request");
+        // An over-cap frame may leave unread bytes on the underlying TCP socket.
+        assert!(!matches!(client.next().await, Some(Ok(Frame::Text(_)))));
+
+        let mut client = connect(chat).await;
+        client.send(Frame::Binary(vec![1].into())).await.unwrap();
+        expect_close(&mut client, "bad_request").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hello_deadline() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/test")
+            .unwrap();
+        let mut client = connect(chat(pool)).await;
+        tokio::time::advance(Duration::from_secs(9)).await;
+        send(
+            &mut client,
+            json!({"type":"ping","request_id":Uuid::now_v7()}),
+        )
+        .await;
+        assert_eq!(response(&mut client).await["code"], "not_ready");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!matches!(client.next().await, Some(Ok(Frame::Text(_)))));
+    }
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn handshake_order_and_revocation(pool: PgPool) {
+        let account = Uuid::now_v7();
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Test')")
+            .bind(account)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8; 32]).execute(&pool).await.unwrap();
+        let mut chat = chat(pool.clone());
+        let (tx, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(tx);
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        let welcome = response(&mut client).await;
+        assert_eq!(welcome["type"], "welcome");
+        assert_eq!(welcome["session_id"], session.to_string());
+        assert_eq!(
+            welcome["limits"],
+            json!({"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100})
+        );
+        for stage in [
+            "negotiate",
+            "redeem",
+            "register",
+            "validate",
+            "access",
+            "welcome",
+            "subscribe",
+            "snapshot",
+        ] {
+            assert_eq!(stages.recv().await, Some(stage));
+        }
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"pong","request_id":id})
+        );
+        drop(client);
+        timeout(Duration::from_secs(2), async {
+            while chat.revocation.live_count(session) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        chat.registration_gate = Some(gate.clone());
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        for stage in ["negotiate", "redeem", "register"] {
+            assert_eq!(stages.recv().await, Some(stage));
+        }
+        assert!(chat.revocation.live_count(session) >= 1);
+        sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1")
+            .bind(session)
+            .execute(&pool)
+            .await
+            .unwrap();
+        gate.add_permits(1);
+        expect_close(&mut client, "session_revoked").await;
+        assert_eq!(chat.revocation.live_count(session), 0);
+    }
+}

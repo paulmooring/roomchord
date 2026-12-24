@@ -1,6 +1,9 @@
 use super::*;
+use backpressure::{Backpressure, OutboundItem};
 use chat_core::v2::{self, ClientMessage, ErrorCode, Limits, Peer, ProtocolError, ServerMessage};
 use serde_json::Value;
+use std::collections::VecDeque;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout_at};
 
 // Allow a bounded oversize message to reach application validation. Larger
@@ -173,7 +176,15 @@ async fn handshake(
         Ok(None) => Ok(()),
         Err(error) => {
             tracing::debug!(%error, "v2 session failed");
-            close(socket, ErrorCode::Internal).await
+            close(
+                socket,
+                if error.is::<tokio::time::error::Elapsed>() {
+                    ErrorCode::SlowConsumer
+                } else {
+                    ErrorCode::Internal
+                },
+            )
+            .await
         }
     }
 }
@@ -240,78 +251,174 @@ async fn welcomed(
     )
     .await?;
     stage(chat, "subscribe");
+    let mut coordinator = Backpressure::new();
     let mut subscription = chat.events.subscribe();
-    let epoch = chat.access.lock().unwrap()[&session.account_id].epoch;
-    let visibility = start_snapshot(chat, socket, session.account_id, epoch).await?;
     let mut touch = tokio::time::interval(Duration::from_secs(3600));
     touch.tick().await;
-    loop {
-        tokio::select! {
-            _ = touch.tick() => {
-                if chat.auth.validate_session_id(session.id).await?.is_none() {
-                    return invalid_session(chat, session.id).await.map(Some);
-                }
-            }
-            event = subscription.recv() => {
-                match event {
-                    Ok(event) if event.audience.contains(&session.account_id) && (event.message["kind"] == "resync_required" || !visibility.visible(event.xid)) => {
-                        write(socket, &serde_json::from_value(event.message)?).await?;
+    'resync: loop {
+        let mut builder = Box::pin(start_snapshot(chat, session.account_id));
+        let mut visibility = None;
+        let mut frames = VecDeque::new();
+        let mut active_snapshot = None;
+        loop {
+            tokio::select! {
+                biased;
+                _ = touch.tick() => {
+                    if chat.auth.validate_session_id(session.id).await?.is_none() {
+                        return invalid_session(chat, session.id).await.map(Some);
                     }
-                    Ok(_) => {}
-                    Err(_) => return Ok(Some(ErrorCode::SlowConsumer)),
                 }
-            }
-            inbound = receive(socket) => match inbound {
-                Inbound::Closed => return Ok(None),
-                Inbound::Error(code, true, _) => return Ok(Some(code)),
-                Inbound::Error(code, false, id) => write(socket, &error(code, id)).await?,
-                Inbound::Json(value, _) => {
-                    let id = request_id(&value);
-                    let response = match serde_json::from_value::<ClientMessage>(value) {
-                        Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => ServerMessage::Pong { request_id },
-                        Ok(ClientMessage::History { request_id, conversation_id, before_seq, after_seq, limit })
-                            if request_id.get_version_num() == 7 && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
-                                && (before_seq.is_none() || after_seq.is_none()) =>
+                inbound = receive(socket) => match inbound {
+                    Inbound::Closed => return Ok(None),
+                    Inbound::Error(code, true, _) => return Ok(Some(code)),
+                    Inbound::Error(code, false, id) => write(socket, &error(code, id)).await?,
+                    Inbound::Json(value, _) => {
+                        let id = request_id(&value);
+                        let request = serde_json::from_value::<ClientMessage>(value);
+                        if matches!(&request, Ok(ClientMessage::SendMessage { .. } | ClientMessage::Resnapshot { .. } | ClientMessage::RequestStatus { .. }))
+                            && id.is_some_and(|id| id.get_version_num() == 7)
+                            && !chat.backpressure.lock().unwrap().allow(session.account_id)
                         {
-                            history_page(chat, session.account_id, request_id, conversation_id, before_seq, after_seq, limit).await?
+                            let mut err = ProtocolError::new(ErrorCode::RateLimited, "Request rate exceeded");
+                            err.retry_after_ms = Some(100);
+                            write(socket, &ServerMessage::Error { request_id: id, error: err }).await?;
+                            continue;
                         }
-                        Ok(ClientMessage::SendMessage { request_id, conversation_id, body })
-                            if request_id.get_version_num() == 7 && valid_body(&body) =>
-                        {
-                            match chat.requests.send_message(session.account_id, request_id, conversation_id, body).await {
-                                Ok(request::RequestOutcome::Inserted { request_id, response } | request::RequestOutcome::Duplicate { request_id, response }) => {
-                                    if store::access_for_account(&chat.pool, session.account_id).await?.is_some_and(|a| a.channel_id == conversation_id) {
-                                        serde_json::from_value(response)?
-                                    } else {
-                                        error(ErrorCode::Forbidden, Some(request_id))
+                        let response = match request {
+                            Ok(ClientMessage::Resnapshot { request_id }) if request_id.get_version_num() == 7 => {
+                                let rebuild = coordinator.record_resnapshot_started();
+                                if rebuild {
+                                    subscription = chat.events.subscribe();
+                                }
+                                write(socket, &ServerMessage::ResnapshotStarted { request_id }).await?;
+                                if rebuild {
+                                    continue 'resync;
+                                }
+                                continue;
+                            }
+                            Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => ServerMessage::Pong { request_id },
+                            Ok(ClientMessage::History { request_id, conversation_id, before_seq, after_seq, limit })
+                                if request_id.get_version_num() == 7 && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
+                                    && (before_seq.is_none() || after_seq.is_none()) =>
+                            {
+                                history_page(chat, session.account_id, request_id, conversation_id, before_seq, after_seq, limit).await?
+                            }
+                            Ok(ClientMessage::SendMessage { request_id, conversation_id, body })
+                                if request_id.get_version_num() == 7 && valid_body(&body) =>
+                            {
+                                match chat.requests.send_message(session.account_id, request_id, conversation_id, body).await {
+                                    Ok(request::RequestOutcome::Inserted { request_id, response } | request::RequestOutcome::Duplicate { request_id, response }) => {
+                                        if store::access_for_account(&chat.pool, session.account_id).await?.is_some_and(|a| a.channel_id == conversation_id) {
+                                            serde_json::from_value(response)?
+                                        } else {
+                                            error(ErrorCode::Forbidden, Some(request_id))
+                                        }
+                                    }
+                                    Ok(request::RequestOutcome::Conflict { request_id }) => error(ErrorCode::IdempotencyConflict, Some(request_id)),
+                                    Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, Some(request_id)),
+                                    Err(err) => {
+                                        tracing::warn!(%err, "request failed");
+                                        error(ErrorCode::Internal, Some(request_id))
                                     }
                                 }
-                                Ok(request::RequestOutcome::Conflict { request_id }) => error(ErrorCode::IdempotencyConflict, Some(request_id)),
-                                Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, Some(request_id)),
-                                Err(err) => {
-                                    tracing::warn!(%err, "request failed");
-                                    error(ErrorCode::Internal, Some(request_id))
+                            }
+                            Ok(ClientMessage::RequestStatus { request_id, request_ids })
+                                if request_id.get_version_num() == 7 && request_ids.len() <= 100 =>
+                            {
+                                match chat.requests.status(session.account_id, &request_ids).await {
+                                    Ok(results) => ServerMessage::RequestStatus { request_id, results },
+                                    Err(err) => {
+                                        tracing::warn!(%err, "request status lookup failed");
+                                        error(ErrorCode::Internal, Some(request_id))
+                                    }
                                 }
                             }
-                        }
-                        Ok(ClientMessage::RequestStatus { request_id, request_ids })
-                            if request_id.get_version_num() == 7 && request_ids.len() <= 100 =>
-                        {
-                            match chat.requests.status(session.account_id, &request_ids).await {
-                                Ok(results) => ServerMessage::RequestStatus { request_id, results },
-                                Err(err) => {
-                                    tracing::warn!(%err, "request status lookup failed");
-                                    error(ErrorCode::Internal, Some(request_id))
+                            _ => error(ErrorCode::BadRequest, id),
+                        };
+                        write(socket, &response).await?;
+                    }
+                },
+                event = subscription.recv() => {
+                    let overflow = match event {
+                        Ok(event) if event.audience.contains(&session.account_id) => {
+                            let kind: v2::EventKind = serde_json::from_value(event.message["kind"].clone())?;
+                            if matches!(kind, v2::EventKind::ResyncRequired) {
+                                coordinator.enter_snapshot();
+                                subscription = chat.events.subscribe();
+                                signal_resync(socket, active_snapshot).await?;
+                                continue 'resync;
+                            }
+                            if visibility.as_ref().is_some_and(|window: &snapshot::Visibility| window.visible(event.xid)) {
+                                false
+                            } else {
+                                let overflow = coordinator.push(OutboundItem {
+                                    xid: event.xid,
+                                    encoded: serde_json::to_vec(&event.message)?.into(),
+                                }).is_err();
+                                #[cfg(test)]
+                                if !overflow {
+                                    stage(chat, "buffered");
                                 }
+                                overflow
                             }
                         }
-                        _ => error(ErrorCode::BadRequest, id),
+                        Ok(_) => false,
+                        Err(RecvError::Lagged(_)) => true,
+                        Err(RecvError::Closed) => return Ok(None),
                     };
-                    write(socket, &response).await?;
+                    if overflow {
+                        coordinator.on_overflow();
+                        if coordinator.should_close_slow_consumer() {
+                            return Ok(Some(ErrorCode::SlowConsumer));
+                        }
+                        subscription = chat.events.subscribe();
+                        signal_resync(socket, active_snapshot).await?;
+                        continue 'resync;
+                    }
+                }
+                result = &mut builder, if visibility.is_none() => {
+                    let (window, snapshot_frames) = result?;
+                    visibility = Some(window);
+                    frames = snapshot_frames.into();
+                }
+                _ = std::future::ready(()), if !frames.is_empty() => {
+                    let frame = frames.pop_front().unwrap();
+                    if let ServerMessage::SnapshotBegin { snapshot_id, .. } = &frame {
+                        active_snapshot = Some(*snapshot_id);
+                    }
+                    write(socket, &frame).await?;
+                    if frames.is_empty() {
+                        active_snapshot = None;
+                        coordinator.finish_snapshot();
+                    }
+                }
+                _ = std::future::ready(()), if coordinator.has_live_events() => {
+                    let item = coordinator.pop().unwrap();
+                    if !visibility.as_ref().unwrap().visible(item.xid) {
+                        ensure!(item.encoded.len() <= v2::MAX_FRAME_BYTES, "oversized server message");
+                        timeout(WRITE_TIMEOUT, socket.send(Message::Text(item.encoded.try_into()?))).await??;
+                    }
                 }
             }
         }
     }
+}
+
+async fn signal_resync(socket: &mut WebSocket, active_snapshot: Option<Uuid>) -> Result<()> {
+    write(
+        socket,
+        &ServerMessage::Event {
+            kind: v2::EventKind::ResyncRequired,
+            entity: None,
+            version: None,
+            data: None,
+        },
+    )
+    .await?;
+    if let Some(snapshot_id) = active_snapshot {
+        write(socket, &ServerMessage::SnapshotAborted { snapshot_id }).await?;
+    }
+    Ok(())
 }
 
 async fn history_page(
@@ -441,10 +548,8 @@ fn history_response(
 
 async fn start_snapshot(
     chat: &Chat,
-    socket: &mut WebSocket,
     account_id: Uuid,
-    _epoch: u64,
-) -> Result<snapshot::Visibility> {
+) -> Result<(snapshot::Visibility, Vec<ServerMessage>)> {
     let (mut transaction, visibility) = snapshot::begin(&chat.pool).await?;
     stage(chat, "snapshot");
     #[cfg(test)]
@@ -453,10 +558,7 @@ async fn start_snapshot(
     }
     let frames = snapshot::build(&mut transaction, account_id).await?;
     transaction.commit().await?;
-    for frame in frames {
-        write(socket, &frame).await?;
-    }
-    Ok(visibility)
+    Ok((visibility, frames))
 }
 
 #[cfg(test)]
@@ -925,6 +1027,274 @@ mod tests {
         expect_close(&mut client, "session_revoked").await;
         assert_eq!(chat.revocation.live_count(session), 0);
     }
+    async fn backpressure_fixture(
+        pool: PgPool,
+    ) -> (
+        Chat,
+        Uuid,
+        Client,
+        Arc<tokio::sync::Semaphore>,
+        tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+    ) {
+        let (mut chat, account, _) = history_fixture(pool).await;
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8; 32]).execute(&chat.pool).await.unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        chat.snapshot_gate = Some(gate.clone());
+        let (tx, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(tx);
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        assert_eq!(response(&mut client).await["type"], "welcome");
+        wait_stage(&mut stages, "snapshot").await;
+        (chat, account, client, gate, stages)
+    }
+
+    async fn wait_stage(
+        stages: &mut tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+        stage: &str,
+    ) {
+        timeout(Duration::from_secs(5), async {
+            while stages.recv().await.unwrap() != stage {}
+        })
+        .await
+        .unwrap();
+    }
+
+    fn test_event(chat: &Chat, account: Uuid) {
+        chat.events
+            .send(snapshot::BusEvent {
+                xid: u64::MAX,
+                audience: vec![account],
+                message: json!({"type":"event","kind":"user_upserted"}),
+            })
+            .unwrap();
+    }
+
+    async fn fill_queue(
+        chat: &Chat,
+        account: Uuid,
+        stages: &mut tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+    ) {
+        for _ in 0..backpressure::QUEUE_MAX_EVENTS {
+            test_event(chat, account);
+            wait_stage(stages, "buffered").await;
+        }
+    }
+
+    async fn finish_snapshot(client: &mut Client, gate: &tokio::sync::Semaphore) {
+        gate.add_permits(1);
+        assert_eq!(response(client).await["type"], "snapshot_begin");
+        while response(client).await["type"] != "snapshot_end" {}
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_overflow_resync_required(pool: PgPool) {
+        let (chat, account, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        fill_queue(&chat, account, &mut stages).await;
+        test_event(&chat, account);
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        wait_stage(&mut stages, "snapshot").await;
+        finish_snapshot(&mut client, &gate).await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"pong","request_id":id})
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_byte_overflow(pool: PgPool) {
+        let (chat, account, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        let message = json!({"type":"event","kind":"user_upserted","data":"x".repeat(128 * 1024)});
+        let count = backpressure::QUEUE_MAX_BYTES / serde_json::to_vec(&message).unwrap().len();
+        for _ in 0..count {
+            chat.events
+                .send(snapshot::BusEvent {
+                    xid: u64::MAX,
+                    audience: vec![account],
+                    message: message.clone(),
+                })
+                .unwrap();
+            wait_stage(&mut stages, "buffered").await;
+        }
+        chat.events
+            .send(snapshot::BusEvent {
+                xid: u64::MAX,
+                audience: vec![account],
+                message,
+            })
+            .unwrap();
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        wait_stage(&mut stages, "snapshot").await;
+        finish_snapshot(&mut client, &gate).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_bus_lag(pool: PgPool) {
+        let (chat, account, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        // Publish to another account so only bus lag can trigger recovery.
+        let other = Uuid::now_v7();
+        assert_ne!(account, other);
+        for _ in 0..=backpressure::QUEUE_MAX_EVENTS {
+            test_event(&chat, other);
+        }
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        wait_stage(&mut stages, "snapshot").await;
+        finish_snapshot(&mut client, &gate).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_server_resync_does_not_strike(pool: PgPool) {
+        let (chat, account, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        for _ in 0..2 {
+            chat.events
+                .send(snapshot::BusEvent {
+                    xid: 0,
+                    audience: vec![account],
+                    message: json!({"type":"event","kind":"resync_required"}),
+                })
+                .unwrap();
+            assert_eq!(response(&mut client).await["kind"], "resync_required");
+            wait_stage(&mut stages, "snapshot").await;
+        }
+        fill_queue(&chat, account, &mut stages).await;
+        test_event(&chat, account);
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        wait_stage(&mut stages, "snapshot").await;
+        finish_snapshot(&mut client, &gate).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_second_overflow_closes_slow_consumer(pool: PgPool) {
+        let (chat, account, mut client, _, mut stages) = backpressure_fixture(pool).await;
+        fill_queue(&chat, account, &mut stages).await;
+        test_event(&chat, account);
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        wait_stage(&mut stages, "snapshot").await;
+        fill_queue(&chat, account, &mut stages).await;
+        test_event(&chat, account);
+        expect_close(&mut client, "slow_consumer").await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_resnapshot_coalescing(pool: PgPool) {
+        let (_, _, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        for _ in 0..2 {
+            let id = Uuid::now_v7();
+            send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
+            assert_eq!(
+                response(&mut client).await,
+                json!({"type":"resnapshot_started","request_id":id})
+            );
+        }
+        finish_snapshot(&mut client, &gate).await;
+        assert!(stages.try_recv().is_err());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_resnapshot_rate_rule(pool: PgPool) {
+        let (_, _, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        finish_snapshot(&mut client, &gate).await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"resnapshot_started","request_id":id})
+        );
+        wait_stage(&mut stages, "snapshot").await;
+        finish_snapshot(&mut client, &gate).await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"resnapshot_started","request_id":id})
+        );
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"pong","request_id":id})
+        );
+        assert!(stages.try_recv().is_err());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_responses_outside_queue(pool: PgPool) {
+        let (chat, account, mut client, _, mut stages) = backpressure_fixture(pool).await;
+        fill_queue(&chat, account, &mut stages).await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"pong","request_id":id})
+        );
+        let id = Uuid::now_v7();
+        send(
+            &mut client,
+            json!({"type":"request_status","request_id":id,"request_ids":[]}),
+        )
+        .await;
+        let status = response(&mut client).await;
+        assert_eq!(status["type"], "request_status");
+        assert_eq!(status["request_id"], id.to_string());
+
+        let channel = store::access_for_account(&chat.pool, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .channel_id;
+        let id = Uuid::now_v7();
+        send(
+            &mut client,
+            json!({"type":"history","request_id":id,"conversation_id":channel,"limit":10}),
+        )
+        .await;
+        assert_eq!(response(&mut client).await["type"], "history_page");
+
+        let id = Uuid::now_v7();
+        send(
+            &mut client,
+            json!({"type":"send_message","request_id":id,"conversation_id":channel,"body":"hello"}),
+        )
+        .await;
+        let ack = response(&mut client).await;
+        assert_eq!(ack["type"], "ack");
+        assert_eq!(ack["request_id"], id.to_string());
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn backpressure_rate_limit_mutating_requests(pool: PgPool) {
+        let (_, _, mut client, _, _) = backpressure_fixture(pool).await;
+        let ids: Vec<_> = (0..31).map(|_| Uuid::now_v7()).collect();
+        for id in &ids {
+            send(&mut client, json!({"type":"resnapshot","request_id":id})).await;
+        }
+        for (i, id) in ids.into_iter().enumerate() {
+            let frame = response(&mut client).await;
+            assert_eq!(frame["request_id"], id.to_string());
+            if i < 30 {
+                assert_eq!(frame["type"], "resnapshot_started");
+            } else {
+                assert_eq!(frame["code"], "rate_limited");
+                assert_eq!(frame["retry_after_ms"], 100);
+            }
+        }
+    }
+
     fn cached_message(conversation: Uuid, seq: i64, body: String) -> v2::Message {
         v2::Message {
             message_id: Uuid::now_v7(),

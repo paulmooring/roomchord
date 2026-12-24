@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+mod backpressure;
 mod history_cache;
 pub(crate) mod request;
 mod snapshot;
@@ -43,6 +44,7 @@ pub struct Chat {
     auth: Auth,
     revocation: Revocation,
     history_cache: history_cache::HistoryCache,
+    backpressure: Arc<Mutex<backpressure::RequestLimiter>>,
     access: Arc<Mutex<HashMap<Uuid, v2::AccessEntry>>>,
     #[cfg(test)]
     stages: Option<tokio::sync::mpsc::UnboundedSender<&'static str>>,
@@ -54,7 +56,7 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(pool: PgPool, origin: HeaderValue, auth: Auth, revocation: Revocation) -> Self {
-        let events = tokio::sync::broadcast::channel(1024).0;
+        let events = tokio::sync::broadcast::channel(backpressure::QUEUE_MAX_EVENTS).0;
         let history_cache = history_cache::HistoryCache::new();
         let requests =
             request::RequestLayer::new(pool.clone(), events.clone(), history_cache.clone());
@@ -67,6 +69,7 @@ impl Chat {
             auth,
             revocation,
             history_cache,
+            backpressure: Default::default(),
             access: Default::default(),
             #[cfg(test)]
             stages: None,

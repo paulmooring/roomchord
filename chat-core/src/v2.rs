@@ -122,7 +122,7 @@ pub struct Account {
     pub is_instance_owner: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
     pub message_id: Uuid,
     pub conversation_id: Uuid,

@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+mod history_cache;
 mod snapshot;
 mod v2;
 
@@ -39,6 +40,7 @@ pub struct Chat {
     events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
     auth: Auth,
     revocation: Revocation,
+    history_cache: history_cache::HistoryCache,
     access: Arc<Mutex<HashMap<Uuid, v2::AccessEntry>>>,
     #[cfg(test)]
     stages: Option<tokio::sync::mpsc::UnboundedSender<&'static str>>,
@@ -57,6 +59,7 @@ impl Chat {
             events: tokio::sync::broadcast::channel(1024).0,
             auth,
             revocation,
+            history_cache: history_cache::HistoryCache::new(),
             access: Default::default(),
             #[cfg(test)]
             stages: None,

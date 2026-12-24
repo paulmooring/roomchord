@@ -78,3 +78,7 @@ Snapshots project existing `#general` channel membership as community membership
 ### 2026-12-24 · Spec 003 slices 1–2 follow-up
 
 On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed. The auth HTTP error envelope is covered by a running test, including retry delay. SQL-backed tests cover a user deleted during snapshot construction, a delayed upsert after a snapshot that reflects deletion, and upgrading populated legacy messages to stored timestamps. PostgreSQL and Docker were unavailable locally, so those database tests remain ignored and unexecuted. Legacy message timestamps use the migration transaction time; history serializes stored timestamps in UTC.
+
+### 2026-12-24 · Spec 003 slice 3
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (5 chat-core and 8 server tests). The database-free history tests exercise contiguous cache lookahead, duplicate merging, and the exact serialized byte boundary. Thirteen PostgreSQL history tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally. History keeps latest pages in ascending display order, traverses explicit before cursors in descending order, and refreshes the requested SQL range on cache invalidation. Uncached conversations retain only their sequence watermark.

@@ -299,7 +299,85 @@ async fn history_page(
     {
         return Ok(error(ErrorCode::Forbidden, Some(request_id)));
     }
-    let mut rows = messages::history_v2(&chat.pool, conversation, before, after, limit).await?;
+    let cache = &chat.history_cache;
+    let cached = cache.is_cached(conversation);
+    let refresh = cached
+        && (before
+            .is_some_and(|cursor| cache.min_seq(conversation).is_some_and(|min| cursor < min))
+            || after.is_some_and(|cursor| {
+                cache.max_seq(conversation).is_some_and(|max| {
+                    cursor.saturating_sub(max) > history_cache::GAP_REFRESH_THRESHOLD
+                })
+            }));
+    if refresh {
+        cache.clear(conversation);
+    }
+    // A cache hit must cover the entire requested range, including lookahead.
+    // Latest requests need SQL to establish the current high watermark.
+    let cached_rows = cache.get_page(conversation, before, after, limit + 1);
+    let rows = match cached_rows {
+        Some(rows) if !refresh && complete_cached_page(&rows, before, after, limit) => rows,
+        _ => {
+            let sql_rows =
+                messages::history_v2(&chat.pool, conversation, before, after, limit).await?;
+            if cached {
+                cache.insert_messages(conversation, sql_rows.clone());
+                // The SQL range is authoritative, including its lookahead and end.
+                // Concurrent inserts or a stale cache must not extend that range.
+                cache
+                    .get_page(conversation, before, after, limit + 1)
+                    .map(|mut rows| {
+                        if before.is_none() && after.is_none() {
+                            rows.reverse();
+                        }
+                        rows
+                    })
+                    .filter(|rows| {
+                        rows.iter()
+                            .map(|row| row.seq)
+                            .eq(sql_rows.iter().map(|row| row.seq))
+                    })
+                    .unwrap_or(sql_rows)
+            } else {
+                if let Some(seq) = sql_rows.iter().map(|row| row.seq).max() {
+                    cache.update_last_seq(conversation, seq);
+                }
+                sql_rows
+            }
+        }
+    };
+    history_response(request_id, rows, before, after, limit)
+}
+
+fn complete_cached_page(
+    rows: &[v2::Message],
+    before: Option<i64>,
+    after: Option<i64>,
+    limit: usize,
+) -> bool {
+    if rows.len() != limit + 1 {
+        return false;
+    }
+    if let Some(cursor) = after {
+        rows.iter()
+            .map(|row| row.seq)
+            .eq((1..=rows.len()).map(|offset| cursor.saturating_add(offset as i64)))
+    } else if let Some(cursor) = before {
+        rows.iter()
+            .map(|row| row.seq)
+            .eq((1..=rows.len()).map(|offset| cursor.saturating_sub(offset as i64)))
+    } else {
+        false
+    }
+}
+
+fn history_response(
+    request_id: Uuid,
+    mut rows: Vec<v2::Message>,
+    before: Option<i64>,
+    after: Option<i64>,
+    limit: usize,
+) -> Result<ServerMessage> {
     let total = rows.len();
     rows.truncate(limit);
     loop {
@@ -307,23 +385,24 @@ async fn history_page(
         let next_seq = has_more
             .then(|| rows.last().map(|message| message.seq))
             .flatten();
-        if after.is_none() {
+        if before.is_none() && after.is_none() {
             rows.reverse();
         }
+        let at_least_one = rows.len() <= 1;
         let page = ServerMessage::HistoryPage {
             request_id,
             messages: rows,
             has_more,
             next_seq,
         };
-        if serde_json::to_vec(&page)?.len() <= v2::TARGET_CHUNK_BYTES {
+        if serde_json::to_vec(&page)?.len() <= v2::TARGET_CHUNK_BYTES || at_least_one {
             return Ok(page);
         }
         let ServerMessage::HistoryPage { messages, .. } = page else {
             unreachable!()
         };
         rows = messages;
-        if after.is_none() {
+        if before.is_none() && after.is_none() {
             rows.reverse();
         }
         rows.pop();
@@ -815,5 +894,456 @@ mod tests {
         gate.add_permits(1);
         expect_close(&mut client, "session_revoked").await;
         assert_eq!(chat.revocation.live_count(session), 0);
+    }
+    fn cached_message(conversation: Uuid, seq: i64, body: String) -> v2::Message {
+        v2::Message {
+            message_id: Uuid::now_v7(),
+            conversation_id: conversation,
+            seq,
+            author_account_id: Uuid::now_v7(),
+            body,
+            created_at: "2026-12-24T00:00:00.000000Z".into(),
+        }
+    }
+
+    #[test]
+    fn cache_pages_require_contiguous_lookahead() {
+        let cache = history_cache::HistoryCache::new();
+        let conversation = Uuid::now_v7();
+        cache.update_last_seq(conversation, 10);
+        assert!(!cache.is_cached(conversation));
+        assert!(cache.get_page(conversation, None, None, 2).is_none());
+
+        let row = |seq| cached_message(conversation, seq, "test".into());
+        cache.insert_messages(conversation, vec![row(4), row(1), row(4)]);
+        let rows = cache.get_page(conversation, None, Some(0), 3).unwrap();
+        assert!(!complete_cached_page(&rows, None, Some(0), 2));
+        cache.insert_messages(conversation, vec![row(3), row(2), row(4)]);
+        let rows = cache.get_page(conversation, None, Some(0), 3).unwrap();
+        assert!(complete_cached_page(&rows, None, Some(0), 2));
+        let rows = cache.get_page(conversation, Some(5), None, 3).unwrap();
+        assert!(complete_cached_page(&rows, Some(5), None, 2));
+        let rows = cache.get_page(conversation, None, None, 2).unwrap();
+        assert_eq!(rows.iter().map(|row| row.seq).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(cache.min_seq(conversation), Some(1));
+        assert_eq!(cache.max_seq(conversation), Some(4));
+        cache.clear(conversation);
+        assert!(!cache.is_cached(conversation));
+    }
+
+    #[test]
+    fn history_response_exact_encoded_boundary() {
+        let conversation = Uuid::now_v7();
+        let id = Uuid::now_v7();
+        let mut rows: Vec<_> = (1..=48)
+            .map(|seq| cached_message(conversation, seq, "x".repeat(3900)))
+            .collect();
+        let full_size = serde_json::to_vec(&ServerMessage::HistoryPage {
+            request_id: id,
+            messages: rows.clone(),
+            has_more: false,
+            next_seq: None,
+        })
+        .unwrap()
+        .len();
+        let body_size = 3900_i64 + v2::TARGET_CHUNK_BYTES as i64 - full_size as i64;
+        assert!((1..4096).contains(&body_size));
+        rows.last_mut().unwrap().body = "x".repeat(body_size as usize);
+        let exact = history_response(id, rows.clone(), None, Some(0), 100).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&exact).unwrap().len(),
+            v2::TARGET_CHUNK_BYTES
+        );
+        assert_page(exact, &(1..=48).collect::<Vec<_>>(), false, None);
+        rows.last_mut().unwrap().body.push('x');
+        let over = history_response(id, rows, None, Some(0), 100).unwrap();
+        assert_page(over, &(1..=47).collect::<Vec<_>>(), true, Some(47));
+    }
+
+    async fn history_fixture(pool: PgPool) -> (Chat, Uuid, Uuid) {
+        let account = Uuid::now_v7();
+        let community = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Test')")
+            .bind(account)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
+            .bind(community)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
+            .bind(channel)
+            .bind(community)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+            .bind(channel)
+            .bind(account)
+            .execute(&pool)
+            .await
+            .unwrap();
+        (chat(pool), account, channel)
+    }
+
+    async fn add_history(
+        chat: &Chat,
+        account: Uuid,
+        channel: Uuid,
+        bodies: impl IntoIterator<Item = String>,
+    ) {
+        for body in bodies {
+            assert_eq!(
+                messages::send(&chat.pool, channel, account, "Test", Uuid::now_v7(), &body)
+                    .await
+                    .unwrap(),
+                messages::SendOutcome::Inserted
+            );
+        }
+    }
+
+    async fn page(
+        chat: &Chat,
+        account: Uuid,
+        channel: Uuid,
+        before: Option<i64>,
+        after: Option<i64>,
+        limit: usize,
+    ) -> ServerMessage {
+        history_page(chat, account, Uuid::now_v7(), channel, before, after, limit)
+            .await
+            .unwrap()
+    }
+
+    fn assert_page(page: ServerMessage, expected: &[i64], more: bool, next: Option<i64>) {
+        let ServerMessage::HistoryPage {
+            messages,
+            has_more,
+            next_seq,
+            ..
+        } = page
+        else {
+            panic!("expected history page");
+        };
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(has_more, more);
+        assert_eq!(next_seq, next);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_serves_latest(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["hello".into(); 5]).await;
+        assert_page(
+            page(&chat, account, channel, None, None, 2).await,
+            &[4, 5],
+            true,
+            Some(4),
+        );
+        assert!(!chat.history_cache.is_cached(channel));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_before_seq(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["hello".into(); 5]).await;
+        assert_page(
+            page(&chat, account, channel, Some(5), None, 2).await,
+            &[4, 3],
+            true,
+            Some(3),
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_after_seq(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["hello".into(); 5]).await;
+        assert_page(
+            page(&chat, account, channel, None, Some(2), 2).await,
+            &[3, 4],
+            true,
+            Some(4),
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_rejects_both_cursors(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8; 32]).execute(&chat.pool).await.unwrap();
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        loop {
+            if response(&mut client).await["type"] == "snapshot_end" {
+                break;
+            }
+        }
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"history","request_id":id,"conversation_id":channel,"before_seq":5,"after_seq":1,"limit":10})).await;
+        let value = response(&mut client).await;
+        assert_eq!(value["code"], "bad_request");
+        assert_eq!(value["request_id"], id.to_string());
+    }
+
+    async fn assert_split_history(chat: &Chat, account: Uuid, channel: Uuid, forward: bool) {
+        let mut cursor = if forward { 0 } else { 101 };
+        let mut all = Vec::new();
+        loop {
+            let response = page(
+                chat,
+                account,
+                channel,
+                (!forward).then_some(cursor),
+                forward.then_some(cursor),
+                100,
+            )
+            .await;
+            assert!(serde_json::to_vec(&response).unwrap().len() <= v2::TARGET_CHUNK_BYTES);
+            let ServerMessage::HistoryPage {
+                messages,
+                has_more,
+                next_seq,
+                ..
+            } = response
+            else {
+                panic!("expected history page")
+            };
+            assert!(!messages.is_empty());
+            all.extend(messages.iter().map(|row| row.seq));
+            if !has_more {
+                assert!(next_seq.is_none());
+                break;
+            }
+            cursor = next_seq.unwrap();
+            assert_eq!(cursor, messages.last().unwrap().seq);
+            assert!(all.len() < 100);
+        }
+        let expected: Vec<_> = if forward {
+            (1..=100).collect()
+        } else {
+            (1..=100).rev().collect()
+        };
+        assert_eq!(all, expected);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_size_cap(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["x".repeat(4096); 100]).await;
+        for forward in [true, false] {
+            assert_split_history(&chat, account, channel, forward).await;
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_multibyte_bodies(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        let bodies = (0..100).map(|i| {
+            if i % 2 == 0 {
+                "\u{0001}".repeat(4096)
+            } else {
+                "😀".repeat(1024)
+            }
+        });
+        add_history(&chat, account, channel, bodies).await;
+        for forward in [true, false] {
+            assert_split_history(&chat, account, channel, forward).await;
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_empty(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        assert_page(
+            page(&chat, account, channel, None, None, 100).await,
+            &[],
+            false,
+            None,
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_exact_boundary(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["x".repeat(3900); 48]).await;
+        let rows = messages::history_v2(&chat.pool, channel, None, Some(0), 100)
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let full_size = serde_json::to_vec(&ServerMessage::HistoryPage {
+            request_id: id,
+            messages: rows,
+            has_more: false,
+            next_seq: None,
+        })
+        .unwrap()
+        .len();
+        // Adjust the total through a single SQL update after measuring actual metadata.
+        let body_size = 3900_i64 + v2::TARGET_CHUNK_BYTES as i64 - full_size as i64;
+        assert!((1..4096).contains(&body_size));
+        sqlx::query(
+            "UPDATE messages SET body = repeat('x', $1) WHERE channel_id = $2 AND sequence = 48",
+        )
+        .bind(body_size as i32)
+        .bind(channel)
+        .execute(&chat.pool)
+        .await
+        .unwrap();
+        let exact = page(&chat, account, channel, None, Some(0), 100).await;
+        assert_eq!(
+            serde_json::to_vec(&exact).unwrap().len(),
+            v2::TARGET_CHUNK_BYTES
+        );
+        assert_page(exact, &(1..=48).collect::<Vec<_>>(), false, None);
+        sqlx::query(
+            "UPDATE messages SET body = body || 'x' WHERE channel_id = $1 AND sequence = 48",
+        )
+        .bind(channel)
+        .execute(&chat.pool)
+        .await
+        .unwrap();
+        assert_page(
+            page(&chat, account, channel, None, Some(0), 100).await,
+            &(1..=47).collect::<Vec<_>>(),
+            true,
+            Some(47),
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_at_least_one(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["x".repeat(4096)]).await;
+        assert_page(
+            page(&chat, account, channel, None, None, 100).await,
+            &[1],
+            false,
+            None,
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_forbidden(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["secret".into()]).await;
+        let rows = messages::history_v2(&chat.pool, channel, None, None, 10)
+            .await
+            .unwrap();
+        chat.history_cache.insert_messages(channel, rows);
+        let response = page(&chat, Uuid::now_v7(), channel, None, None, 100).await;
+        assert!(matches!(
+            response,
+            ServerMessage::Error {
+                error: ProtocolError {
+                    code: ErrorCode::Forbidden,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_cache_gap_fill(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["hello".into(); 6]).await;
+        let rows = messages::history_v2(&chat.pool, channel, None, Some(0), 10)
+            .await
+            .unwrap();
+        chat.history_cache.insert_messages(
+            channel,
+            vec![rows[4].clone(), rows[0].clone(), rows[4].clone()],
+        );
+        assert_page(
+            page(&chat, account, channel, None, Some(1), 3).await,
+            &[2, 3, 4],
+            true,
+            Some(4),
+        );
+        let cached = chat
+            .history_cache
+            .get_page(channel, None, Some(0), 10)
+            .unwrap();
+        assert_eq!(
+            cached.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_refresh_on_gap_over_500(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["hello".into(); 3]).await;
+        let rows = messages::history_v2(&chat.pool, channel, None, Some(0), 1)
+            .await
+            .unwrap();
+        chat.history_cache
+            .insert_messages(channel, vec![rows[0].clone()]);
+        sqlx::query("UPDATE message_sequences SET last_sequence = 502 WHERE channel_id = $1")
+            .bind(channel)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        add_history(&chat, account, channel, vec!["new".into()]).await;
+        assert_page(
+            page(&chat, account, channel, None, Some(501), 10).await,
+            &[503],
+            false,
+            None,
+        );
+        assert_eq!(chat.history_cache.min_seq(channel), Some(1));
+        // Reseed the old range to exercise the strict 501 boundary.
+        chat.history_cache.clear(channel);
+        chat.history_cache
+            .insert_messages(channel, vec![rows[0].clone()]);
+        assert_page(
+            page(&chat, account, channel, None, Some(502), 10).await,
+            &[503],
+            false,
+            None,
+        );
+        assert_eq!(chat.history_cache.min_seq(channel), Some(503));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn history_page_refresh_on_backward_watermark(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool).await;
+        add_history(&chat, account, channel, vec!["hello".into(); 6]).await;
+        let rows = messages::history_v2(&chat.pool, channel, None, Some(4), 10)
+            .await
+            .unwrap();
+        chat.history_cache.insert_messages(channel, rows);
+        assert_page(
+            page(&chat, account, channel, Some(4), None, 2).await,
+            &[3, 2],
+            true,
+            Some(2),
+        );
+        assert_eq!(chat.history_cache.max_seq(channel), Some(3));
     }
 }

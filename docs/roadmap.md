@@ -88,3 +88,9 @@ On macOS arm64, workspace check, Clippy with warnings denied, formatting, and wo
 On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (7 chat-core and 8 server tests). The chat-core WASM target also passed cargo check. Eight new PostgreSQL dedup and request-status tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally.
 
 The v2 request layer stores the original acknowledgement and target metadata transactionally with the message append, and signals the affected audience on an uncertain commit. Slice 5 will handle server-driven resnapshot and slice 6 will add the final authorization barrier. The v2 Rust pending queue accepts platform clock readings and actual transport hand-off notifications; the existing v1 browser remains in use until the coordinated cutover.
+
+### 2026-12-24 · Spec 003 slice 6 access barrier
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (7 chat-core and 14 server tests). Eleven additional PostgreSQL access tests compile and remain ignored and unexecuted. PostgreSQL is unavailable locally. The registry retains stable entries, blocks private hand-off while a change is unresolved, and uses scope-locked generation-specific reconciliation. The same-process membership writer is exercised through test fixtures pending production permission handlers.
+
+The coordinated browser and storage cutover still requires the authenticated HTTPS browser flow and populated database upgrade validation. The existing v1 adapter is retained and its private writes use the access barrier.

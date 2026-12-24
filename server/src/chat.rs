@@ -1,9 +1,9 @@
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+mod access;
 mod backpressure;
 mod history_cache;
 pub(crate) mod request;
@@ -32,7 +32,7 @@ use crate::{
     store,
 };
 
-const IO_DEADLINE: Duration = Duration::from_secs(5);
+const IO_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct Chat {
@@ -45,13 +45,15 @@ pub struct Chat {
     revocation: Revocation,
     history_cache: history_cache::HistoryCache,
     backpressure: Arc<Mutex<backpressure::RequestLimiter>>,
-    access: Arc<Mutex<HashMap<Uuid, v2::AccessEntry>>>,
+    access: access::AccessRegistry,
     #[cfg(test)]
     stages: Option<tokio::sync::mpsc::UnboundedSender<&'static str>>,
     #[cfg(test)]
     registration_gate: Option<Arc<tokio::sync::Semaphore>>,
     #[cfg(test)]
     snapshot_gate: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    chunk_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Chat {
@@ -77,6 +79,8 @@ impl Chat {
             registration_gate: None,
             #[cfg(test)]
             snapshot_gate: None,
+            #[cfg(test)]
+            chunk_gate: None,
         }
     }
 }
@@ -134,6 +138,11 @@ async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<
         return reject(socket, "Invalid or expired session.").await;
     }
 
+    let entry = chat
+        .access
+        .initialize(&chat.pool, session.account_id)
+        .await?;
+    let mut access_changes = entry.changes.subscribe();
     let Some(access) = store::access_for_account(&chat.pool, session.account_id).await? else {
         return reject(socket, "No channel access.").await;
     };
@@ -160,6 +169,11 @@ async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<
     touch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     touch.tick().await;
 
+    let guard = entry.read().await?;
+    ensure!(
+        guard.channel_id == Some(access.channel_id),
+        "access changed"
+    );
     emit(
         socket,
         &Event::Ready {
@@ -167,10 +181,12 @@ async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<
         },
     )
     .await?;
+    drop(guard);
     catch_up(
         chat,
         socket,
         access.channel_id,
+        &entry,
         &mut cursor,
         &mut live,
         deadline,
@@ -179,6 +195,11 @@ async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<
 
     loop {
         tokio::select! {
+            _ = access_changes.changed() => {
+                if entry.read().await?.channel_id != Some(access.channel_id) {
+                    return reject(socket, "Session no longer has channel access.").await;
+                }
+            }
             _ = &mut expiry => {
                 return reject(socket, "session_expired").await;
             }
@@ -207,6 +228,8 @@ async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<
                     return reject(socket, "Session no longer has channel access.").await;
                 };
                 let event = send(chat, &access, request_id, &body).await?;
+                let guard = entry.read().await?;
+                ensure!(guard.channel_id == Some(access.channel_id), "access changed");
                 emit(socket, &event).await?;
             }
             change = changes.changed() => {
@@ -221,6 +244,7 @@ async fn serve(chat: &Chat, socket: &mut WebSocket, request: Request) -> Result<
                     chat,
                     socket,
                     access.channel_id,
+                    &entry,
                     &mut cursor,
                     &mut live,
                     deadline,
@@ -264,6 +288,7 @@ async fn catch_up(
     chat: &Chat,
     socket: &mut WebSocket,
     channel: Uuid,
+    entry: &access::AccessEntry,
     cursor: &mut i64,
     live: &mut LiveGuard,
     deadline: tokio::time::Instant,
@@ -289,6 +314,8 @@ async fn catch_up(
         };
         *cursor = last.sequence;
         let complete = messages.len() < messages::PAGE_SIZE;
+        let guard = entry.read().await?;
+        ensure!(guard.channel_id == Some(channel), "access changed");
         emit(socket, &Event::Messages { messages }).await?;
         if complete {
             return Ok(());

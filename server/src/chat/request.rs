@@ -201,15 +201,29 @@ impl RequestLayer {
         })
     }
 
+    #[cfg(test)]
     pub async fn status(&self, account: Uuid, ids: &[Uuid]) -> Result<Vec<StatusResult>> {
+        Ok(self
+            .status_with_targets(account, ids)
+            .await?
+            .into_iter()
+            .map(|(result, _)| result)
+            .collect())
+    }
+
+    pub async fn status_with_targets(
+        &self,
+        account: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<(StatusResult, Option<Uuid>)>> {
         let rows: Vec<(Uuid, Value)> = sqlx::query_as(
             "SELECT request_id, response FROM request_dedup WHERE account_id = $1 AND request_id = ANY($2)",
         ).bind(account).bind(ids).fetch_all(&self.pool).await?;
         let access = store::access_for_account(&self.pool, account).await?;
         let mut results = Vec::with_capacity(ids.len());
         for &request_id in ids {
-            let (status, response) = match rows.iter().find(|(id, _)| *id == request_id) {
-                None => (RequestStatus::NotFound, None),
+            let (status, response, target) = match rows.iter().find(|(id, _)| *id == request_id) {
+                None => (RequestStatus::NotFound, None, None),
                 Some((_, stored)) => {
                     let target: Uuid = serde_json::from_value(stored["conversation_id"].clone())?;
                     if access.as_ref().is_some_and(|a| a.channel_id == target) {
@@ -218,17 +232,21 @@ impl RequestLayer {
                             Some(Box::new(serde_json::from_value(
                                 stored["response"].clone(),
                             )?)),
+                            Some(target),
                         )
                     } else {
-                        (RequestStatus::Forbidden, None)
+                        (RequestStatus::Forbidden, None, Some(target))
                     }
                 }
             };
-            results.push(StatusResult {
-                request_id,
-                status,
-                response,
-            });
+            results.push((
+                StatusResult {
+                    request_id,
+                    status,
+                    response,
+                },
+                target,
+            ));
         }
         Ok(results)
     }

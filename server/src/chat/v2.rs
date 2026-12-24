@@ -11,11 +11,6 @@ use tokio::time::{Instant, timeout_at};
 pub(super) const ADAPTER_CAP: usize = 2 * v2::MAX_FRAME_BYTES;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) struct AccessEntry {
-    channel_id: Option<Uuid>,
-    epoch: u64,
-}
-
 fn stage(_chat: &Chat, name: &'static str) {
     tracing::debug!(stage = name, "v2 handshake");
     #[cfg(test)]
@@ -222,19 +217,26 @@ async fn welcomed(
     session: crate::auth::Session,
 ) -> Result<Option<ErrorCode>> {
     stage(chat, "access");
-    let projection = store::access_for_account(&chat.pool, session.account_id).await?;
-    {
-        let mut access = chat.access.lock().unwrap();
-        let channel_id = projection.map(|access| access.channel_id);
-        let entry = access.entry(session.account_id).or_insert(AccessEntry {
-            channel_id,
-            epoch: 0,
-        });
-        if entry.channel_id != channel_id {
-            entry.channel_id = channel_id;
-            entry.epoch += 1;
-        }
+    let entry = chat
+        .access
+        .initialize(&chat.pool, session.account_id)
+        .await?;
+    let (abort, mut cancelled) = watch::channel(());
+    let _registration = entry.track(abort);
+    tokio::select! {
+        biased;
+        _ = cancelled.changed() => Ok(Some(ErrorCode::SlowConsumer)),
+        result = run_session(chat, socket, session, &entry) => result,
     }
+}
+
+async fn run_session(
+    chat: &Chat,
+    socket: &mut WebSocket,
+    session: crate::auth::Session,
+    entry: &access::AccessEntry,
+) -> Result<Option<ErrorCode>> {
+    let mut changes = entry.changes.subscribe();
     stage(chat, "welcome");
     write(
         socket,
@@ -255,7 +257,10 @@ async fn welcomed(
     let mut subscription = chat.events.subscribe();
     let mut touch = tokio::time::interval(Duration::from_secs(3600));
     touch.tick().await;
+    let mut rebuilds = 0;
     'resync: loop {
+        changes.borrow_and_update();
+        let epoch = entry.read().await?.epoch;
         let mut builder = Box::pin(start_snapshot(chat, session.account_id));
         let mut visibility = None;
         let mut frames = VecDeque::new();
@@ -263,6 +268,22 @@ async fn welcomed(
         loop {
             tokio::select! {
                 biased;
+                _ = changes.changed() => {
+                    let state = entry.read().await?;
+                    if state.epoch != epoch {
+                        drop(state);
+                        if coordinator.snapshotting() {
+                            rebuilds += 1;
+                            if rebuilds >= 3 {
+                                return Ok(Some(ErrorCode::Internal));
+                            }
+                        }
+                        coordinator.enter_snapshot();
+                        subscription = chat.events.subscribe();
+                        signal_resync(socket, active_snapshot).await?;
+                        continue 'resync;
+                    }
+                }
                 _ = touch.tick() => {
                     if chat.auth.validate_session_id(session.id).await?.is_none() {
                         return invalid_session(chat, session.id).await.map(Some);
@@ -284,7 +305,12 @@ async fn welcomed(
                             write(socket, &ServerMessage::Error { request_id: id, error: err }).await?;
                             continue;
                         }
-                        let response = match request {
+                        let target = match &request {
+                            Ok(ClientMessage::History { conversation_id, .. } | ClientMessage::SendMessage { conversation_id, .. }) => Some(*conversation_id),
+                            _ => None,
+                        };
+                        let mut status_targets = Vec::new();
+                        let mut response = match request {
                             Ok(ClientMessage::Resnapshot { request_id }) if request_id.get_version_num() == 7 => {
                                 let rebuild = coordinator.record_resnapshot_started();
                                 if rebuild {
@@ -325,8 +351,12 @@ async fn welcomed(
                             Ok(ClientMessage::RequestStatus { request_id, request_ids })
                                 if request_id.get_version_num() == 7 && request_ids.len() <= 100 =>
                             {
-                                match chat.requests.status(session.account_id, &request_ids).await {
-                                    Ok(results) => ServerMessage::RequestStatus { request_id, results },
+                                match chat.requests.status_with_targets(session.account_id, &request_ids).await {
+                                    Ok(results) => {
+                                        let (results, targets) = results.into_iter().unzip();
+                                        status_targets = targets;
+                                        ServerMessage::RequestStatus { request_id, results }
+                                    },
                                     Err(err) => {
                                         tracing::warn!(%err, "request status lookup failed");
                                         error(ErrorCode::Internal, Some(request_id))
@@ -335,7 +365,24 @@ async fn welcomed(
                             }
                             _ => error(ErrorCode::BadRequest, id),
                         };
+                        let state = entry.read().await?;
+                        if matches!(response, ServerMessage::HistoryPage { .. } | ServerMessage::Ack { .. })
+                            && state.channel_id != target
+                        {
+                            response = error(ErrorCode::Forbidden, id);
+                        }
+                        if let ServerMessage::RequestStatus { results, .. } = &mut response {
+                            for (result, target) in results.iter_mut().zip(status_targets) {
+                                if matches!(result.status, v2::RequestStatus::Completed)
+                                    && (target.is_none() || state.channel_id != target)
+                                {
+                                    result.status = v2::RequestStatus::Forbidden;
+                                    result.response = None;
+                                }
+                            }
+                        }
                         write(socket, &response).await?;
+                        drop(state);
                     }
                 },
                 event = subscription.recv() => {
@@ -382,19 +429,50 @@ async fn welcomed(
                     frames = snapshot_frames.into();
                 }
                 _ = std::future::ready(()), if !frames.is_empty() => {
+                    #[cfg(test)]
+                    if matches!(frames.front(), Some(ServerMessage::SnapshotChunk { index: 1, .. }))
+                        && let Some(gate) = &chat.chunk_gate
+                    {
+                        stage(chat, "second_chunk");
+                        let _permit = gate.acquire().await?;
+                    }
+                    let state = entry.read().await?;
+                    if state.epoch != epoch {
+                        drop(state);
+                        rebuilds += 1;
+                        if rebuilds >= 3 {
+                            return Ok(Some(ErrorCode::Internal));
+                        }
+                        coordinator.enter_snapshot();
+                        subscription = chat.events.subscribe();
+                        if let Some(snapshot_id) = active_snapshot {
+                            write(socket, &ServerMessage::SnapshotAborted { snapshot_id }).await?;
+                        }
+                        continue 'resync;
+                    }
                     let frame = frames.pop_front().unwrap();
                     if let ServerMessage::SnapshotBegin { snapshot_id, .. } = &frame {
                         active_snapshot = Some(*snapshot_id);
                     }
                     write(socket, &frame).await?;
+                    drop(state);
                     if frames.is_empty() {
+                        rebuilds = 0;
                         active_snapshot = None;
                         coordinator.finish_snapshot();
                     }
                 }
                 _ = std::future::ready(()), if coordinator.has_live_events() => {
                     let item = coordinator.pop().unwrap();
-                    if !visibility.as_ref().unwrap().visible(item.xid) {
+                    let state = entry.read().await?;
+                    let event: Value = serde_json::from_slice(&item.encoded)?;
+                    let own_user = event["entity"]["type"] == "user"
+                        && event["entity"]["key"].as_str().and_then(|id| id.parse::<Uuid>().ok()) == Some(session.account_id);
+                    let allowed = own_user || state.channel_id.is_some_and(|channel| {
+                        event["entity"]["type"] != "conversation"
+                            || event["entity"]["key"].as_str().and_then(|id| id.parse::<Uuid>().ok()) == Some(channel)
+                    });
+                    if state.epoch == epoch && allowed && !visibility.as_ref().unwrap().visible(item.xid) {
                         ensure!(item.encoded.len() <= v2::MAX_FRAME_BYTES, "oversized server message");
                         timeout(WRITE_TIMEOUT, socket.send(Message::Text(item.encoded.try_into()?))).await??;
                     }
@@ -1293,6 +1371,151 @@ mod tests {
                 assert_eq!(frame["retry_after_ms"], 100);
             }
         }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_snapshot_aborted_on_change(pool: PgPool) {
+        let (mut chat, account, channel) = history_fixture(pool).await;
+        let members: Vec<_> = (0..1000).map(|_| Uuid::now_v7()).collect();
+        sqlx::query("INSERT INTO accounts (id, display_name) SELECT unnest($1::uuid[]), $2")
+            .bind(&members)
+            .bind("😀".repeat(64))
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO channel_members (channel_id, account_id) SELECT $1, unnest($2::uuid[])",
+        )
+        .bind(channel)
+        .bind(&members)
+        .execute(&chat.pool)
+        .await
+        .unwrap();
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8;32]).execute(&chat.pool).await.unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        chat.chunk_gate = Some(gate.clone());
+        let (tx, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(tx);
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        assert_eq!(response(&mut client).await["type"], "welcome");
+        let begin = response(&mut client).await;
+        assert_eq!(begin["type"], "snapshot_begin");
+        assert_eq!(response(&mut client).await["type"], "snapshot_chunk");
+        wait_stage(&mut stages, "second_chunk").await;
+        change_access(&chat, account, channel, false).await;
+        gate.add_permits(1);
+        let aborted = response(&mut client).await;
+        assert_eq!(aborted["type"], "snapshot_aborted");
+        assert_eq!(aborted["snapshot_id"], begin["snapshot_id"]);
+        assert_eq!(response(&mut client).await["type"], "snapshot_begin");
+        let chunk = response(&mut client).await;
+        assert!(
+            chunk.get("conversations").is_none()
+                || chunk["conversations"].as_array().unwrap().is_empty()
+        );
+        assert_eq!(response(&mut client).await["type"], "snapshot_end");
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_internal_on_recompute_failure(pool: PgPool) {
+        let (chat, account, mut client, gate, _) = backpressure_fixture(pool).await;
+        finish_snapshot(&mut client, &gate).await;
+        chat.access
+            .get_or_create(account)
+            .force_failed_reconciliation(&chat.pool, account)
+            .await;
+        let frame = timeout(Duration::from_secs(7), response(&mut client))
+            .await
+            .unwrap();
+        assert_eq!(frame["code"], "internal");
+        assert_eq!(frame["retryable"], true);
+        assert!(matches!(client.next().await, Some(Ok(Frame::Close(_)))));
+    }
+
+    async fn change_access(chat: &Chat, account: Uuid, channel: Uuid, gain: bool) {
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id = $1")
+            .bind(channel)
+            .fetch_one(&chat.pool)
+            .await
+            .unwrap();
+        chat.access
+            .change_membership(&chat.pool, scope, channel, vec![account], gain)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_gain_triggers_resnapshot(pool: PgPool) {
+        let (chat, account, mut client, gate, _) = backpressure_fixture(pool).await;
+        let channel = store::access_for_account(&chat.pool, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .channel_id;
+        finish_snapshot(&mut client, &gate).await;
+        change_access(&chat, account, channel, false).await;
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        finish_snapshot(&mut client, &gate).await;
+        change_access(&chat, account, channel, true).await;
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        finish_snapshot(&mut client, &gate).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_loss_drops_queued_events(pool: PgPool) {
+        let (chat, account, mut client, gate, mut stages) = backpressure_fixture(pool).await;
+        let channel = store::access_for_account(&chat.pool, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .channel_id;
+        test_event(&chat, account);
+        wait_stage(&mut stages, "buffered").await;
+        change_access(&chat, account, channel, false).await;
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        finish_snapshot(&mut client, &gate).await;
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        assert_eq!(response(&mut client).await["type"], "pong");
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_loss_forbids_history_and_status(pool: PgPool) {
+        let (chat, account, mut client, gate, _) = backpressure_fixture(pool).await;
+        let channel = store::access_for_account(&chat.pool, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .channel_id;
+        finish_snapshot(&mut client, &gate).await;
+        let id = Uuid::now_v7();
+        chat.requests
+            .send_message(account, id, channel, "private".into())
+            .await
+            .unwrap();
+        assert_eq!(response(&mut client).await["kind"], "message_created");
+        change_access(&chat, account, channel, false).await;
+        assert_eq!(response(&mut client).await["kind"], "resync_required");
+        send(&mut client, json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":10})).await;
+        assert_eq!(response(&mut client).await["code"], "forbidden");
+        send(
+            &mut client,
+            json!({"type":"request_status","request_id":Uuid::now_v7(),"request_ids":[id]}),
+        )
+        .await;
+        assert_eq!(
+            response(&mut client).await["results"][0]["status"],
+            "forbidden"
+        );
     }
 
     fn cached_message(conversation: Uuid, seq: i64, body: String) -> v2::Message {

@@ -21,13 +21,13 @@ Users need to see which conversations have unread messages, consistently across 
 ## Design
 
 - Per-user, per-conversation last-read sequence number, stored server-side and synced to all devices via 003.
-- Unread counts included in the initial snapshot.
+- The initial snapshot carries `read_state` (`read_seq`) and each conversation's `last_seq` (spec 003); unread state and counts are calculated in the client core rather than sent by the server.
 - Mentions are out of scope, so start with all-message unread only.
 
 ## Plan
 
 - [ ] Schema and read-marker update request
-- [ ] Unread state in snapshot and live updates
+- [ ] Read state in snapshot and live updates; client-side unread calculation
 - [ ] UI indicators
 
 ## Test

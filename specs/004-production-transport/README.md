@@ -25,8 +25,10 @@ Experiments on 2026-12-06 validated WebTransport in Chrome and Firefox, native R
 - Tauri client: native Rust transport (WebKitGTK lacks the WebTransport API), falling back to WSS.
 - TLS: operator-provided certificates or ACME; decide whether automatic ACME is in Phase 1.
 - The probe pins a moq.dev revision because `web-transport-quinn` 0.14.0 failed to compile; re-evaluate before production.
+- Connection auth handshake is settled by specs 002 and 003 (`002 DESIGN`, `003 DESIGN`).
+- This spec owns keepalive interval and idle timeout (reverse proxies typically close idle WSS connections after ~60 s by default).
 
-Open: QUIC listener integration with Axum (decision 023), connection auth handshake, keepalive and fallback timing.
+Open: QUIC listener integration with Axum (decision 023), keepalive/idle timeout values, and fallback timing.
 
 ## Plan
 
@@ -40,3 +42,4 @@ Open: QUIC listener integration with Axum (decision 023), connection auth handsh
 - [ ] Protocol suite passes over both transports
 - [ ] UDP-blocked network falls back to WSS within an agreed timeout
 - [ ] Invalid certificates are rejected; revoked sessions are disconnected
+- [ ] With 50 connected clients on one community, sustained 20 msg/s across channels for 10 min, plus one artificially slow client: no `resync_required` on normal clients, and the slow client resyncs; record the `sync.max_queue_events` / `sync.max_queue_bytes` numbers used

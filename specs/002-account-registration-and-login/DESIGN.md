@@ -8,6 +8,7 @@ Parent: [README](./README.md) · Decision 026
 - **Password**: 10–256 characters, no composition rules (NIST SP 800-63B). Reject passwords equal to the username. Checking against breached-password lists is out of scope, because instances must not need outside services.
 - **Hash**: Argon2id with the `argon2` crate's defaults or stronger (at least m=19 MiB, t=2, p=1), stored as a PHC string. When the configured parameters are stronger than a stored hash, rehash at the next successful login.
 - **Credential epoch**: `accounts.credential_epoch bigint`, incremented whenever the password changes (change or reset). It serializes logins against password changes (see Password changes).
+- **Instance owner**: `accounts.is_instance_owner boolean NOT NULL DEFAULT false`, with a partial unique index `WHERE is_instance_owner` so at most one instance owner exists. Spec 005 maps the instance owner to the community `Owner` role.
 
 ## Sessions and secrets
 
@@ -19,8 +20,9 @@ Parent: [README](./README.md) · Decision 026
 | Reset code | 16 random bytes | SHA-256 hash | 24 h, single use |
 
 - A session row holds: id (UUIDv7), account id, token hash, a device label the client supplies, created_at, last_used_at, expires_at (absolute), revoked_at.
-- `last_used_at` is updated at most once an hour per session, to limit writes. HTTPS use and an open realtime connection both count as use, so a session with a live connection does not idle out.
-- Connect tickets live in an in-memory map, because Phase 1 is a single server process (decision 012). If the server restarts, clients request a new ticket. A ticket is bound to its session.
+- **Session validity** (used by HTTPS checks, handshake validation, and the re-validation sweep): `revoked_at IS NULL AND expires_at > now() AND last_used_at > now() - interval '30 days'`.
+- `last_used_at` is updated at most once an hour per session, to limit writes. HTTPS requests update it when older than 1 hour, and the 30-second re-validation sweep updates it for open realtime connections whose `last_used_at` is older than 1 hour, so a session with a live connection does not idle out.
+- Connect tickets live in an in-memory map, because Phase 1 is a single server process (decision 012). If the server restarts, clients request a new ticket. A ticket is bound to its session. At most 4 outstanding connect tickets are allowed per session (issuing a fifth evicts the oldest for that session); a sweeper removes expired tickets every minute.
 - Single use for signup and reset codes is enforced in PostgreSQL with `UPDATE … SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING …`.
 
 ## HTTPS endpoints (prefix `/api/v1/auth`)
@@ -36,10 +38,10 @@ Parent: [README](./README.md) · Decision 026
 | `POST /reset` | reset code | Takes username, code and new password. Returns no session; the user logs in afterwards. |
 | `POST /connect-ticket` | session | Returns `{ticket, expires_in}`. |
 
-- **Token delivery**: native clients send `Authorization: Bearer <token>` and receive the token in the response body. Browsers (`X-Roomchord-Client: web`) get it only as an `rc_session` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/api`), never in the body.
-- **One credential per request**: `X-Roomchord-Client: web` requests must use the cookie and must not carry `Authorization`; `native` requests must use the bearer token and must not carry `rc_session`. A request with both, or the wrong one for its client type, gets `400 ambiguous_credentials` and is not authenticated.
-- **CSRF**: every state-changing endpoint requires `X-Roomchord-Client` (`web` or `native`). Browsers can't send a custom header cross-site without a CORS preflight, and the server allows no cross-origin requests. Together with `SameSite=Strict`, this covers CSRF. Tests keep this policy pinned.
-- The web app is served by the instance itself, so the cookie is first-party. Third-party web clients would use bearer tokens.
+- **Token delivery**: native clients send `Authorization: Bearer <token>` and receive the token in the response body. Browsers (`X-Roomchord-Client: web`) get it only as a `__Host-rc_session` cookie (`Path=/; Secure; HttpOnly; SameSite=Strict`), never in the body.
+- **One credential per request**: `X-Roomchord-Client: web` requests must use the cookie and must not carry `Authorization`; `native` requests must use the bearer token and must not carry `__Host-rc_session`. A request with both, with the wrong one for its client type, or carrying more than one `__Host-rc_session` cookie gets `400 ambiguous_credentials` and is not authenticated.
+- **CSRF**: every `/api` request (including `GET` and `POST /connect-ticket`) requires `X-Roomchord-Client` (`web` or `native`). Browsers can't send a custom header cross-site without a CORS preflight, and the server allows no cross-origin requests. Together with `SameSite=Strict`, this covers CSRF. Tests keep this policy pinned.
+- The web app is served by the instance itself, so the cookie is first-party. Third-party web clients are unsupported in Phase 1 (no cross-origin requests); third-party native clients use bearer tokens.
 
 ## Password changes and reset
 
@@ -56,19 +58,29 @@ All three paths hash the new password **before** opening a transaction, so no lo
 The operator CLI is a separate process, so revocation must cross processes. PostgreSQL `LISTEN/NOTIFY` does that without adding infrastructure (decision 016).
 
 - **Signal**: every transaction that revokes sessions (logout, revoke, password change, reset, CLI) runs `NOTIFY session_revoked, '<account_id>'` inside the transaction. PostgreSQL delivers it only on commit.
-- **Listener**: the server keeps one `sqlx::postgres::PgListener` on `session_revoked`. On a notification it re-reads `revoked_at`/`expires_at` for that account's live sessions and closes revoked ones with `error {code: "session_revoked"}`. Target: closed within 2 s of commit.
-- **Missed notifications**: after the listener reconnects, and every 30 s as a backstop, the server re-validates all live sessions in one query (`WHERE id = ANY($live_ids) AND (revoked_at IS NOT NULL OR expires_at <= now())`) and closes any that fail.
-- **Handshake ordering**: on `hello` the server (1) registers the connection in the live-connection registry under its session id, (2) redeems the ticket and validates the session in PostgreSQL, (3) sends `welcome`. A revocation committed before step 2 fails validation; one committed after step 1 finds the connection in the registry. If step 2 fails, the connection is deregistered and closed.
-- **Absolute expiry**: each connection arms a timer for its session's `expires_at` and closes with `session_expired` when it fires, independent of activity. Idle expiry cannot occur while the connection is open, because the open connection refreshes `last_used_at`.
-- **HTTPS**: every request validates the session in PostgreSQL.
+- **Listener**: the server keeps one `sqlx::postgres::PgListener` on `session_revoked`, polling with `try_recv()` (where `Ok(None)` signals a reconnect — never `recv()`, which reconnects silently and drops missed notifications). On a notification it re-reads `revoked_at`/`expires_at`/`last_used_at` for that account's live sessions and closes any failing the session-validity predicate with `error {code: "session_revoked"}` (or `session_expired`). Target: closed within 2 s of commit.
+- **Missed notifications and `last_used_at` refresh**: after the listener reconnects, and every 30 s as a backstop, the server re-validates all live sessions in one query against the session-validity predicate (`WHERE id = ANY($live_ids) AND NOT (revoked_at IS NULL AND expires_at > now() AND last_used_at > now() - interval '30 days')`) and closes any that fail. The same 30 s sweep updates `last_used_at` for valid live sessions whose stored `last_used_at` is more than 1 hour old.
+- **Handshake ordering** (canonical 8-step order, referenced by spec 003 DESIGN): on `hello` the server runs:
+  1. Check `versions` (if no overlap, send `unsupported_version` and close without redeeming the ticket).
+  2. Atomically remove the ticket from the in-memory map to obtain its `session_id` (if missing or expired, send `invalid_ticket` and close).
+  3. Register the connection in the live-connection registry under that `session_id`.
+  4. Validate the session in PostgreSQL using the session-validity predicate (if invalid, deregister and close with `session_revoked`, `session_expired`, or `invalid_ticket`).
+  5. Connect and initialize the account's access-registry entry (spec 003 SYNC, Authorization).
+  6. Send `welcome`.
+  7. Subscribe to the in-process event bus (spec 003 SYNC, Snapshot watermark).
+  8. Capture `access_epoch` and start the snapshot transaction (spec 003 SYNC).
+
+  A revocation committed before step 4 fails validation; one committed after step 3 finds the connection in the registry. If step 4 or 5 fails, the connection is deregistered and closed.
+- **Absolute expiry**: each connection arms a timer for its session's `expires_at` and closes with `session_expired` when it fires, independent of activity. Idle expiry cannot occur while the connection is open, because the 30 s sweep refreshes `last_used_at` hourly.
+- **HTTPS**: every request validates the session in PostgreSQL using the same session-validity predicate.
 
 ## Resource limits and throttling (in memory, single process)
 
 - **Hashing concurrency**: all Argon2 work (verify, dummy verify, register, change, reset, rehash) runs on `spawn_blocking` behind one semaphore with `auth.max_concurrent_hashes` permits (default: available CPU cores; memory ≈ permits × 19 MiB). At most `auth.max_hash_waiters` (default 64) requests wait, for at most 5 s. Beyond that the server returns `503 server_busy` with `Retry-After`, identical for any username.
 - **Cheap checks first**: register and reset validate the signup/reset code hash before any Argon2 work, so unauthenticated callers can't trigger hashing on those endpoints without a valid code.
-- **Per username**: keyed by the normalized (lowercase) username **whether or not the account exists**. After 5 failed logins in 15 minutes, add a delay that doubles from 1 s up to 60 s. Return the same error and status as a wrong password.
-- **Per IP**: 30 login, register or reset attempts per minute, then `429` with `Retry-After`. IPv6 addresses are grouped by /64. Take the client IP from the socket, or from a proxy header only when the operator configures a trusted proxy.
-- **Bounded state**: each throttle map is capped (default 10,000 entries) with LRU eviction, and entries expire 15 minutes after their last failure. A sweeper removes expired entries every minute.
+- **Per username**: keyed by the normalized (lowercase) username **whether or not the account exists**. After 5 failed logins in 15 minutes, add a delay that doubles from 1 s up to 60 s. The delay runs **before** acquiring a hashing semaphore permit so throttled attempts do not hold Argon2 slots. Return the same error and status as a wrong password.
+- **Per IP**: 30 login, register or reset attempts per minute, then `429` with `Retry-After`. Normalize IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) to IPv4 before keying; key IPv4 per address and IPv6 per /64. Take the client IP from the socket, or from the configured forwarding header only when the operator configures trusted proxies (taking the rightmost address not added by a trusted proxy).
+- **Bounded state**: each throttle map is capped (default 10,000 entries) with LRU eviction, and entries expire 15 minutes after their last failure. Do not LRU-evict entries that are currently delaying requests (only idle/non-delaying entries are eligible for eviction). A sweeper removes expired entries every minute.
 - Run a dummy Argon2id verification for unknown usernames so timing matches a real account.
 
 ## Operator CLI

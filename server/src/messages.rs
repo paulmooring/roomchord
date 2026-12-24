@@ -99,15 +99,39 @@ pub async fn send(
 mod tests {
     use super::*;
     use crate::{MIGRATOR, store};
-    use anyhow::Result;
+    use anyhow::{Context, Result};
+
+    async fn setup(pool: &PgPool) -> Result<store::Access> {
+        let community = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        let account = Uuid::now_v7();
+        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
+            .bind(community)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
+            .bind(channel)
+            .bind(community)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Ada')")
+            .bind(account)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+            .bind(channel)
+            .bind(account)
+            .execute(pool)
+            .await?;
+        store::access_for_account(pool, account)
+            .await?
+            .context("missing channel access")
+    }
 
     #[sqlx::test(migrator = "MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
     async fn concurrent_retries_commit_one_message_and_preserve_cursor(pool: PgPool) -> Result<()> {
-        let token = store::provision(&pool, "Ada").await?;
-        let access = store::access(&pool, &store::token_hash(&token))
-            .await?
-            .unwrap();
+        let access = setup(&pool).await?;
         let send = |request, body| {
             super::send(
                 &pool,

@@ -69,8 +69,13 @@ async fn write(socket: &mut WebSocket, message: &ServerMessage) -> Result<()> {
 }
 
 async fn close(socket: &mut WebSocket, code: ErrorCode) -> Result<()> {
-    let _ = write(socket, &error(code, None)).await;
-    let _ = timeout(WRITE_TIMEOUT, socket.send(Message::Close(None))).await;
+    // Both best-effort frames share one teardown deadline. Returning drops
+    // the transport even when the peer cannot receive either frame.
+    let _ = timeout(WRITE_TIMEOUT, async {
+        let _ = write(socket, &error(code, None)).await;
+        let _ = socket.send(Message::Close(None)).await;
+    })
+    .await;
     Ok(())
 }
 
@@ -298,6 +303,7 @@ mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message as Frame,
     };
@@ -381,23 +387,30 @@ mod tests {
         let text = json!({"type":"ping","request_id":id,"padding":"x".repeat(v2::MAX_FRAME_BYTES)});
         send(&mut client, text).await;
         let value = response(&mut client).await;
+        assert_eq!(value["type"], "error");
         assert_eq!(value["code"], "message_too_large");
         assert_eq!(value["request_id"], id.to_string());
         client.send(Frame::Text("{".into())).await.unwrap();
         expect_close(&mut client, "bad_request").await;
 
-        let mut client = connect(chat.clone()).await;
-        client
-            .send(Frame::Text("x".repeat(ADAPTER_CAP + 1).into()))
-            .await
-            .unwrap();
-        let value = response(&mut client).await;
-        assert_eq!(value["code"], "bad_request");
-        // An over-cap frame may leave unread bytes on the underlying TCP socket.
-        assert!(!matches!(client.next().await, Some(Ok(Frame::Text(_)))));
-
         let mut client = connect(chat).await;
         client.send(Frame::Binary(vec![1].into())).await.unwrap();
+        expect_close(&mut client, "bad_request").await;
+    }
+
+    #[tokio::test]
+    async fn rejects_over_cap_declared_length() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/test")
+            .unwrap();
+        let mut client = connect(chat(pool)).await;
+        // FIN + text, masked, 64-bit payload length, followed by the mask.
+        // Send only the header: the adapter must reject the declared length
+        // before waiting for any payload bytes.
+        let mut header = vec![0x81, 0xff];
+        header.extend_from_slice(&((ADAPTER_CAP + 1) as u64).to_be_bytes());
+        header.extend_from_slice(&[1, 2, 3, 4]);
+        client.get_mut().write_all(&header).await.unwrap();
         expect_close(&mut client, "bad_request").await;
     }
 
@@ -478,6 +491,59 @@ mod tests {
         let live = change(&pool, account, "Live").await?;
         chat.events.send(live)?;
         assert_eq!(response(&mut client).await["data"]["display_name"], "Live");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn listener_revokes_established_connection(pool: PgPool) -> Result<()> {
+        let account = Uuid::now_v7();
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Test')")
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + interval '1 hour')")
+            .bind(session).bind(account).bind(vec![0u8; 32]).execute(&pool).await?;
+        let chat = chat(pool.clone());
+        // Subscribe before connecting, with no periodic sweep to mask a
+        // failure in the notification-driven revocation path.
+        let listener = chat.revocation.start_listener_for_test().await;
+        let (ticket, _) = chat.auth.issue_ticket(session, account);
+        let mut client = connect(chat.clone()).await;
+        send(&mut client, hello(&ticket, 2)).await;
+        for kind in [
+            "welcome",
+            "snapshot_begin",
+            "snapshot_chunk",
+            "snapshot_end",
+        ] {
+            assert_eq!(response(&mut client).await["type"], kind);
+        }
+        let id = Uuid::now_v7();
+        send(&mut client, json!({"type":"ping","request_id":id})).await;
+        assert_eq!(
+            response(&mut client).await,
+            json!({"type":"pong","request_id":id})
+        );
+        assert_eq!(chat.revocation.live_count(session), 1);
+
+        timeout(Duration::from_secs(2), async {
+            let mut tx = pool.begin().await?;
+            sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1")
+                .bind(session)
+                .execute(&mut *tx)
+                .await?;
+            crate::auth::notify_session_revoked(&mut tx, account).await?;
+            tx.commit().await?;
+            expect_close(&mut client, "session_revoked").await;
+            // Observe the actual transport shutdown without replying to close.
+            assert_eq!(client.get_mut().read(&mut [0; 1]).await?, 0);
+            assert_eq!(chat.revocation.live_count(session), 0);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        listener.abort();
         Ok(())
     }
 

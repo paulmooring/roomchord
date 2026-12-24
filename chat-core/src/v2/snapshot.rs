@@ -26,13 +26,8 @@ impl SnapshotState {
     }
 
     pub fn observe_seq(&mut self, conversation: Uuid, seq: i64) {
-        if self
-            .entities
-            .contains_key(&("conversation".into(), conversation.to_string()))
-        {
-            let current = self.last_seq.entry(conversation).or_default();
-            *current = (*current).max(seq);
-        }
+        let current = self.last_seq.entry(conversation).or_default();
+        *current = (*current).max(seq);
     }
 
     fn upsert(&mut self, kind: &str, mut data: Value) -> Result<(), SnapshotError> {
@@ -298,6 +293,23 @@ mod tests {
         apply(&mut client, upsert()).unwrap();
         assert_eq!(client.state.last_seq(id), Some(9));
     }
+    #[test]
+    fn message_before_conversation_upsert_preserves_watermark() {
+        let mut client = SnapshotReducer::default();
+        let id = Uuid::now_v7();
+        let message =
+            json!({"type":"event","kind":"message_created","data":{"conversation_id":id,"seq":1}});
+        client
+            .receive(serde_json::from_value(message).unwrap())
+            .unwrap();
+        assert_eq!(client.state.last_seq(id), None);
+        let upsert = json!({"type":"event","kind":"conversation_upserted","entity":{"type":"conversation","key":id},"version":1,"data":{"id":id,"kind":"channel","version":1,"last_seq":0}});
+        client
+            .receive(serde_json::from_value(upsert).unwrap())
+            .unwrap();
+        assert_eq!(client.state.last_seq(id), Some(1));
+    }
+
     #[test]
     fn independent_entity_versions_and_sequence_max() {
         let id = Uuid::from_u128(1);

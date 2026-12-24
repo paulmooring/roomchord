@@ -115,7 +115,20 @@ impl Revocation {
         // An immediate revalidation covers any revocations that committed
         // while the listener was down or reconnecting.
         self.sweep().await;
+        self.receive_notifications(listener).await
+    }
 
+    #[cfg(test)]
+    pub async fn start_listener_for_test(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<(), sqlx::Error>> {
+        let mut listener = PgListener::connect_with(&self.inner.pool).await.unwrap();
+        listener.listen("session_revoked").await.unwrap();
+        let this = self.clone();
+        tokio::spawn(async move { this.receive_notifications(listener).await })
+    }
+
+    async fn receive_notifications(&self, mut listener: PgListener) -> Result<(), sqlx::Error> {
         loop {
             match listener.try_recv().await {
                 Ok(Some(notification)) => {

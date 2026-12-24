@@ -701,7 +701,26 @@ async fn history_page(
     {
         return Ok(error(ErrorCode::Forbidden, Some(request_id)));
     }
-    let cache = &chat.history_cache;
+    let rows = history_rows(
+        &chat.history_cache,
+        conversation,
+        before,
+        after,
+        limit,
+        async || Ok(messages::history_v2(&chat.pool, conversation, before, after, limit).await?),
+    )
+    .await?;
+    history_response(request_id, rows, before, after, limit)
+}
+
+async fn history_rows(
+    cache: &history_cache::HistoryCache,
+    conversation: Uuid,
+    before: Option<i64>,
+    after: Option<i64>,
+    limit: usize,
+    fetch: impl AsyncFnOnce() -> Result<Vec<v2::Message>>,
+) -> Result<Vec<v2::Message>> {
     let cached = cache.is_cached(conversation);
     let refresh = cached
         && (before
@@ -717,38 +736,15 @@ async fn history_page(
     // A cache hit must cover the entire requested range, including lookahead.
     // Latest requests need SQL to establish the current high watermark.
     let cached_rows = cache.get_page(conversation, before, after, limit + 1);
-    let rows = match cached_rows {
-        Some(rows) if !refresh && complete_cached_page(&rows, before, after, limit) => rows,
+    match cached_rows {
+        Some(rows) if !refresh && complete_cached_page(&rows, before, after, limit) => Ok(rows),
         _ => {
-            let sql_rows =
-                messages::history_v2(&chat.pool, conversation, before, after, limit).await?;
-            if cached {
-                cache.insert_messages(conversation, sql_rows.clone());
-                // The SQL range is authoritative, including its lookahead and end.
-                // Concurrent inserts or a stale cache must not extend that range.
-                cache
-                    .get_page(conversation, before, after, limit + 1)
-                    .map(|mut rows| {
-                        if before.is_none() && after.is_none() {
-                            rows.reverse();
-                        }
-                        rows
-                    })
-                    .filter(|rows| {
-                        rows.iter()
-                            .map(|row| row.seq)
-                            .eq(sql_rows.iter().map(|row| row.seq))
-                    })
-                    .unwrap_or(sql_rows)
-            } else {
-                if let Some(seq) = sql_rows.iter().map(|row| row.seq).max() {
-                    cache.update_last_seq(conversation, seq);
-                }
-                sql_rows
-            }
+            let sql_rows = fetch().await?;
+            cache.insert_messages(conversation, sql_rows.clone());
+            // SQL establishes the authoritative range, including its lookahead and end.
+            Ok(sql_rows)
         }
-    };
-    history_response(request_id, rows, before, after, limit)
+    }
 }
 
 fn complete_cached_page(
@@ -1803,6 +1799,76 @@ mod tests {
         assert!(!audience.allows_lists(&lists));
     }
 
+    #[tokio::test]
+    async fn cold_history_read_populates_cache() {
+        let cache = history_cache::HistoryCache::new();
+        let conversation = Uuid::now_v7();
+        assert!(cache.get_page(conversation, None, Some(0), 3).is_none());
+        let rows = history_rows(&cache, conversation, None, Some(0), 2, async || {
+            Ok((1..=3)
+                .map(|seq| cached_message(conversation, seq, "test".into()))
+                .collect())
+        })
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(cache.get_page(conversation, None, Some(0), 3).is_some());
+        let cached = history_rows(&cache, conversation, None, Some(0), 2, async || {
+            panic!("complete cached page should not fetch SQL")
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            cached.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn cache_evicts_least_recently_used_conversation() {
+        let cache = history_cache::HistoryCache::new();
+        let conversations: Vec<_> = (0..history_cache::MAX_CACHED_CONVERSATIONS)
+            .map(|_| Uuid::now_v7())
+            .collect();
+        for &conversation in &conversations {
+            cache.insert_messages(
+                conversation,
+                vec![cached_message(conversation, 1, "test".into())],
+            );
+        }
+        assert!(cache.get_page(conversations[0], None, None, 1).is_some());
+        cache.update_last_seq(conversations[1], 2);
+        cache.insert_messages(
+            conversations[2],
+            vec![cached_message(conversations[2], 2, "test".into())],
+        );
+        let new_conversation = Uuid::now_v7();
+        cache.update_last_seq(new_conversation, 1);
+        assert!(!cache.is_cached(conversations[3]));
+        for &conversation in &conversations[..3] {
+            assert!(cache.is_cached(conversation));
+        }
+        let another = Uuid::now_v7();
+        cache.insert_messages(another, vec![cached_message(another, 1, "test".into())]);
+        assert!(!cache.is_cached(conversations[4]));
+        assert!(cache.is_cached(another));
+    }
+
+    #[test]
+    fn cache_bounds_messages_per_conversation() {
+        let cache = history_cache::HistoryCache::new();
+        let conversation = Uuid::now_v7();
+        let capacity = history_cache::MAX_CACHED_MESSAGES as i64;
+        cache.insert_messages(
+            conversation,
+            (1..=capacity + 1)
+                .map(|seq| cached_message(conversation, seq, "test".into()))
+                .collect(),
+        );
+        assert_eq!(cache.min_seq(conversation), Some(2));
+        assert_eq!(cache.max_seq(conversation), Some(capacity + 1));
+    }
+
     #[test]
     fn cache_pages_require_contiguous_lookahead() {
         let cache = history_cache::HistoryCache::new();
@@ -1947,7 +2013,7 @@ mod tests {
             true,
             Some(4),
         );
-        assert!(!chat.history_cache.is_cached(channel));
+        assert!(chat.history_cache.is_cached(channel));
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

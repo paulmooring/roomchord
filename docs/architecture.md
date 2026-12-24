@@ -55,28 +55,21 @@ PostgreSQL is the only SQL backend and hard dependency. SQLx with handwritten pa
 
 Message storage must be independently replaceable in the future, e.g. with ScyllaDB for high message workloads. Messaging owns message persistence; unrelated modules should not depend directly on its tables, cross-domain joins or foreign-key dependencies that prevent relocation. Use stable IDs and conversation-scoped cursor pagination. Document atomicity dependencies across persistence, metadata and event publication. Avoid speculative generic repositories, multiple backends, or distributed transactions. This is a code/data ownership boundary, not a requirement for a message service.
 
-The v2 request layer commits the account-scoped dedup record and the messaging module's append in the same PostgreSQL transaction. The original acknowledgement and conversation routing metadata are stored together, and dedup records older than 24 hours are purged hourly. A future independent message store must support idempotent append keyed by account and request ID or an equivalent outbox to preserve this guarantee. Publication follows confirmed commit; an uncertain commit signals the affected audience to resync (the server-driven snapshot state machine is implemented in Spec 003 slice 5). The legacy message request-ID column and index remain until cutover; v2 appends use an independently generated value for that column.
+The v2 request layer commits the account-scoped dedup record and the messaging module's append in the same PostgreSQL transaction. The original acknowledgement and conversation routing metadata are stored together, and dedup records older than 24 hours are purged hourly. A future independent message store must support idempotent append keyed by account and request ID or an equivalent outbox to preserve this guarantee. Publication follows confirmed commit; an uncertain commit signals the affected audience to resync (the server-driven snapshot state machine is implemented in Spec 003 slice 5). The legacy message request-ID column and index are retained for populated-schema compatibility; v2 appends use an independently generated value for that column.
 
 ## Application communication and synchronization
 
 Three patterns: transactional request-response, live events, latency-sensitive media. Preferred transport is unified WebTransport per connected instance, conditional on platform/library validation. Short-lived bidirectional streams for requests, long-lived reliable streams for changes, optional unreliable datagrams for transient signals (typing). Separate MoQ sessions for media. Conventional HTTPS for bootstrap/auth, web assets, webhooks and potentially object transfers. Application semantics independent of transport. Avoid redundant parallel transport implementations unless required for compatibility. QUIC migration may help with network changes, but does not replace reconnection. UDP restrictions, WebKit reliability and fallback need testing.
 
-The server is authoritative. The broader client will take an initial snapshot of memberships, channels, friends, unread and relevant presence, load message histories on demand, and apply incremental updates. On reconnect it will recover missed state or selectively refresh from durable storage. The first implementation covers the single-channel message path below.
+The server is authoritative. Decision 027 establishes v2 as the sole active sync contract for the browser and server. Application messages use JSON over Serde with the same semantics for WebTransport and WSS.
 
 ### Local messaging protocol
 
-The first slice defines JSON version 1 in `chat-core`. Each `/chat` WebSocket text frame contains one request or event. The local operator provisions an account and an expiring device token for the single `#general` channel. PostgreSQL stores a hash of the token and the server checks session validity and channel membership before sending or reading messages.
+Clients obtain a short-lived, single-use connect ticket through authenticated HTTP. The version-negotiated `hello` handshake presents the ticket and supported protocol versions. The server accepts v2 sessions and uses a uniform error model. Every mutation uses an application-generated UUIDv7 request ID with 24-hour per-account deduplication. Identical retries return the original acknowledgement; conflicting reuse is rejected.
 
-| Message | Fields and behavior |
-| --- | --- |
-| `open` | `version`, `token`, and `after`. Use cursor 0 for all history or the last applied message sequence to resume. |
-| `ready` | `channel`. The server accepted the device session and follows with history and live `messages`. |
-| `send` | `request_id` UUID and `body`. Use the same ID and body when retrying. |
-| `ack` / `rejected` | `request_id`, with a `reason` for rejections. An acknowledgement means the message is durable, including a replay of a previously committed request. Using the same ID with a different body is rejected. |
-| `messages` | An ordered batch containing message IDs, per-channel sequences, authors and bodies. The cursor advances as the client applies each message. |
-| `error` | `reason` for an application-level session error, followed by connection close. |
+The server subscribes to the event bus before building a full authorized snapshot on every connection. Subsequent entity events carry versions allocated from a global entity version sequence. Subscription overflow triggers `resync_required` and a fresh snapshot. The server does not require a permanent event log. The access barrier checks current authorization before handing off private snapshot, history and live event data.
 
-The server serializes writes per channel with a PostgreSQL row lock. It commits the sequence and message together. After commit, an in-process signal wakes readers, which fetch by cursor from the message store. Reconnecting reads PostgreSQL directly. The Rust client keeps its cursor and unacknowledged send in memory for reconnects. The v1 WebSocket adapter is loopback-only for this slice.
+Messages use a per-conversation sequence assigned transactionally with the message append. Clients load history on demand and recover gaps by sequence, merging live messages with fetched history. The server caches bounded history ranges and uses SQL for missing ranges and latest pages. The Rust client owns snapshot state, message ordering, recovery and pending-send state. The current browser connects through the `/chat` WebSocket endpoint using a fresh cookie-authenticated connect ticket. See [Spec 003](../specs/003-sync-protocol-and-resync/README.md) for the protocol details.
 
 ## Reliability
 

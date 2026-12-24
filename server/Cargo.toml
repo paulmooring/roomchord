@@ -6,10 +6,15 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+argon2 = { version = "0.5.3", features = ["rand"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws", "json"] }
+base64 = "0.22.1"
 chat-core = { path = "../chat-core" }
 hex = "0.4.3"
+password-hash = { version = "0.5", features = ["rand_core", "getrandom"] }
 rand = "0.10.4"
+rpassword = "7.5.5"
+serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.156"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = [

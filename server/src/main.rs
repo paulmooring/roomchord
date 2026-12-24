@@ -1,4 +1,4 @@
-use std::{env, time::Duration};
+use std::{env, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -10,9 +10,15 @@ use axum::{
 use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
 use tokio::net::TcpListener;
 
+mod auth;
+mod auth_http;
 mod chat;
+mod cli;
+mod config;
 mod messages;
+mod revocation;
 mod store;
+mod throttle;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -20,38 +26,60 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
-    let database_url = env::var("DATABASE_URL").context("DATABASE_URL is required")?;
+    let config = config::Config::from_env()?;
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(3))
-        .connect(&database_url)
+        .connect(&config.database_url)
         .await
         .context("connect to PostgreSQL")?;
     MIGRATOR.run(&pool).await.context("apply SQL migrations")?;
 
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.as_slice() {
-        [] => {}
-        [command, name] if command == "provision" => {
-            println!("{}", store::provision(&pool, name).await?);
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.split_first() {
+        None => {}
+        Some((command, rest)) if command == "admin" => {
+            cli::run(&pool, rest).await?;
             return Ok(());
         }
-        _ => bail!("usage: server [provision DISPLAY_NAME]"),
+        Some(_) => bail!("usage: server [admin create-owner|signup-code|reset-password]"),
     }
 
     let listener = TcpListener::bind(("127.0.0.1", 3000))
         .await
         .context("bind development HTTP listener")?;
-    let origin = env::var("CHAT_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
-    let origin = HeaderValue::from_str(&origin).context("invalid CHAT_ORIGIN")?;
+    let origin = HeaderValue::from_str(&config.chat_origin).context("invalid CHAT_ORIGIN")?;
+
+    let auth = auth::Auth::new(
+        pool.clone(),
+        config.max_concurrent_hashes,
+        config.max_hash_waiters,
+        config.throttle_capacity,
+    );
+    auth.spawn_sweeper();
+
+    let revocation = revocation::Revocation::new(pool.clone());
+    revocation.start();
+
     let app = Router::new()
         .route("/health", get(health).with_state(pool.clone()))
         .route(
             "/chat",
-            get(chat::upgrade).with_state(chat::Chat::new(pool, origin)),
-        );
+            get(chat::upgrade).with_state(chat::Chat::new(
+                pool.clone(),
+                origin,
+                auth.clone(),
+                revocation,
+            )),
+        )
+        .merge(auth_http::router(auth, config.trusted_proxy));
 
     tracing::info!(address = %listener.local_addr()?, "development server listening");
-    axum::serve(listener, app).await.context("serve HTTP")
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .context("serve HTTP")
 }
 
 async fn health(State(pool): State<PgPool>) -> StatusCode {

@@ -16,7 +16,7 @@ struct View {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Client {
-    token: String,
+    ticket: String,
     cursor: i64,
     pending: Option<Request>,
     reconnect: bool,
@@ -26,9 +26,9 @@ pub struct Client {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl Client {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
-    pub fn new(token: String) -> Self {
+    pub fn new(ticket: String) -> Self {
         Self {
-            token,
+            ticket,
             cursor: 0,
             pending: None,
             reconnect: false,
@@ -36,10 +36,14 @@ impl Client {
         }
     }
 
+    pub fn set_ticket(&mut self, ticket: String) {
+        self.ticket = ticket;
+    }
+
     pub fn open(&self) -> String {
         encode(&Request::Open {
             version: VERSION,
-            token: self.token.clone(),
+            token: self.ticket.clone(),
             after: self.cursor,
         })
     }
@@ -137,7 +141,7 @@ mod tests {
 
     #[test]
     fn reconnect_resumes_history_and_replays_only_unacknowledged_send() {
-        let mut client = Client::new("test token".into());
+        let mut client = Client::new("test ticket".into());
         let request_id = Uuid::from_u128(1);
         let message = Message {
             id: Uuid::from_u128(2),
@@ -158,10 +162,16 @@ mod tests {
             },
         );
         client.disconnected();
+        client.set_ticket("next ticket".into());
 
+        let opened: Request = serde_json::from_str(&client.open()).unwrap();
         assert!(matches!(
-            serde_json::from_str(&client.open()).unwrap(),
-            Request::Open { after: 1, .. }
+            opened,
+            Request::Open {
+                after: 1,
+                token,
+                ..
+            } if token == "next ticket"
         ));
         assert_eq!(receive(&mut client, ready()), sent);
         receive(

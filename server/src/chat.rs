@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::revocation::LiveGuard;
 use anyhow::{Context, Result, ensure};
 use axum::{
     extract::{
@@ -15,7 +16,9 @@ use tokio::{sync::watch, time::timeout};
 use uuid::Uuid;
 
 use crate::{
+    auth::Auth,
     messages::{self, SendOutcome},
+    revocation::Revocation,
     store,
 };
 
@@ -26,14 +29,18 @@ pub struct Chat {
     pool: PgPool,
     origin: HeaderValue,
     changed: watch::Sender<()>,
+    auth: Auth,
+    revocation: Revocation,
 }
 
 impl Chat {
-    pub fn new(pool: PgPool, origin: HeaderValue) -> Self {
+    pub fn new(pool: PgPool, origin: HeaderValue, auth: Auth, revocation: Revocation) -> Self {
         Self {
             pool,
             origin,
             changed: watch::channel(()).0,
+            auth,
+            revocation,
         }
     }
 }
@@ -65,7 +72,7 @@ async fn serve(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
     };
     let Request::Open {
         version,
-        token,
+        token: ticket,
         after,
     } = request
     else {
@@ -74,32 +81,96 @@ async fn serve(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
     if version != VERSION || after < 0 {
         return reject(socket, "Unsupported session version or cursor.").await;
     }
-    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return reject(socket, "Invalid or expired device session.").await;
-    }
-    let hash = store::token_hash(&token);
-    let Some(access) = store::access(&chat.pool, &hash).await? else {
-        return reject(socket, "Invalid or expired device session.").await;
+
+    let Some(meta) = chat.auth.peek_ticket(&ticket) else {
+        return reject(socket, "Invalid or expired connect ticket.").await;
     };
+    let mut live = chat.revocation.register(meta.session_id, meta.account_id);
+
+    let Some(redeemed) = chat.auth.redeem_ticket(&ticket) else {
+        return reject(socket, "Invalid or expired connect ticket.").await;
+    };
+    if redeemed.session_id != meta.session_id {
+        return reject(socket, "Invalid or expired connect ticket.").await;
+    }
+
+    let Some(session) = chat.auth.validate_session_id(redeemed.session_id).await? else {
+        return reject(socket, "Invalid or expired session.").await;
+    };
+    if session.account_id != redeemed.account_id {
+        return reject(socket, "Invalid or expired session.").await;
+    }
+
+    let Some(access) = store::access_for_account(&chat.pool, session.account_id).await? else {
+        return reject(socket, "No channel access.").await;
+    };
+
     // Subscribe before reading history so commits during catch-up trigger another read.
     let mut changes = chat.changed.subscribe();
     let mut cursor = after;
+
+    let expires_in = chat
+        .auth
+        .session_expires_in(session.id)
+        .await?
+        .unwrap_or(0.0);
+    let seconds = if expires_in.is_finite() {
+        expires_in.max(0.0)
+    } else {
+        0.0
+    };
+    let expiry = tokio::time::sleep(Duration::from_secs_f64(seconds));
+    tokio::pin!(expiry);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(seconds);
+
+    let mut touch = tokio::time::interval(Duration::from_secs(3600));
+    touch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    touch.tick().await;
+
     emit(
         socket,
         &Event::Ready {
-            channel: access.channel,
+            channel: access.channel.clone(),
         },
     )
     .await?;
-    catch_up(chat, socket, access.channel_id, &mut cursor).await?;
+    catch_up(
+        chat,
+        socket,
+        access.channel_id,
+        &mut cursor,
+        &mut live,
+        deadline,
+    )
+    .await?;
+
     loop {
         tokio::select! {
+            _ = &mut expiry => {
+                return reject(socket, "session_expired").await;
+            }
+            _ = live.revoked.changed() => {
+                let reason = live
+                    .revoked
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| "session_revoked".into());
+                return reject(socket, &reason).await;
+            }
+            _ = touch.tick() => {
+                if chat.auth.validate_session_id(session.id).await?.is_none() {
+                    return reject(socket, "session_expired").await;
+                }
+            }
             request = read(socket) => {
                 let Some(request) = request? else { return Ok(()) };
                 let Request::Send { request_id, body } = request else {
                     return reject(socket, "Session already open.").await;
                 };
-                let Some(access) = store::access(&chat.pool, &hash).await? else {
+                let Some(current) = chat.auth.validate_session_id(session.id).await? else {
+                    return reject(socket, "session_revoked").await;
+                };
+                let Some(access) = store::access_for_account(&chat.pool, current.account_id).await? else {
                     return reject(socket, "Session no longer has channel access.").await;
                 };
                 let event = send(chat, &access, request_id, &body).await?;
@@ -107,10 +178,21 @@ async fn serve(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
             }
             change = changes.changed() => {
                 change?;
-                let Some(access) = store::access(&chat.pool, &hash).await? else {
+                let Some(current) = chat.auth.validate_session_id(session.id).await? else {
+                    return reject(socket, "session_revoked").await;
+                };
+                let Some(access) = store::access_for_account(&chat.pool, current.account_id).await? else {
                     return reject(socket, "Session no longer has channel access.").await;
                 };
-                catch_up(chat, socket, access.channel_id, &mut cursor).await?;
+                catch_up(
+                    chat,
+                    socket,
+                    access.channel_id,
+                    &mut cursor,
+                    &mut live,
+                    deadline,
+                )
+                .await?;
             }
         }
     }
@@ -150,9 +232,24 @@ async fn catch_up(
     socket: &mut WebSocket,
     channel: Uuid,
     cursor: &mut i64,
+    live: &mut LiveGuard,
+    deadline: tokio::time::Instant,
 ) -> Result<()> {
-    // Separate small frames keep the bootstrap history from becoming one large response.
+    // Deliver history in small pages, but let revocation or expiry interrupt
+    // delivery between pages so a revoked connection does not keep receiving
+    // history past its close target.
     loop {
+        if tokio::time::Instant::now() >= deadline {
+            return reject(socket, "session_expired").await;
+        }
+        let reason = {
+            let guard = live.revoked.borrow();
+            guard.as_deref().map(str::to_owned)
+        };
+        if let Some(reason) = reason {
+            return reject(socket, &reason).await;
+        }
+
         let messages = messages::history(&chat.pool, channel, *cursor).await?;
         let Some(last) = messages.last() else {
             return Ok(());

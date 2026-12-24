@@ -12,7 +12,10 @@ pub struct Access {
     pub channel: String,
 }
 
-pub async fn access_for_account(pool: &PgPool, account_id: Uuid) -> sqlx::Result<Option<Access>> {
+pub async fn access_for_account<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    account_id: Uuid,
+) -> sqlx::Result<Option<Access>> {
     sqlx::query_as(
         "SELECT a.id AS account_id,
                 a.display_name AS author,
@@ -30,6 +33,20 @@ pub async fn access_for_account(pool: &PgPool, account_id: Uuid) -> sqlx::Result
     .bind(COMMUNITY)
     .bind(CHANNEL)
     .fetch_optional(pool)
+    .await
+}
+
+pub async fn audience(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    channel: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT m.account_id FROM channel_members m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL",
+    )
+    .bind(channel)
+    .fetch_all(&mut **tx)
     .await
 }
 

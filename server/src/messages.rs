@@ -142,6 +142,46 @@ pub async fn send(
     Ok(SendOutcome::Inserted)
 }
 
+/// Append within the request layer's transaction. The legacy request_id
+/// column receives an internal ID until v1 is removed.
+pub async fn append_v2(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    access: &crate::store::Access,
+    body: &str,
+) -> sqlx::Result<chat_core::v2::Message> {
+    let seq: i64 = sqlx::query_scalar(
+        "INSERT INTO message_sequences (channel_id, last_sequence) VALUES ($1, 1)
+         ON CONFLICT (channel_id) DO UPDATE SET last_sequence = message_sequences.last_sequence + 1
+         RETURNING last_sequence",
+    )
+    .bind(access.channel_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let message_id = Uuid::now_v7();
+    let created_at = sqlx::query_scalar(
+        r#"INSERT INTO messages (id, channel_id, sequence, account_id, request_id, author, body)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
+    )
+    .bind(message_id)
+    .bind(access.channel_id)
+    .bind(seq)
+    .bind(access.account_id)
+    .bind(Uuid::now_v7())
+    .bind(&access.author)
+    .bind(body)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(chat_core::v2::Message {
+        message_id,
+        conversation_id: access.channel_id,
+        seq,
+        author_account_id: access.account_id,
+        body: body.into(),
+        created_at,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

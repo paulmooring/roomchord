@@ -64,6 +64,9 @@ async fn main() -> Result<()> {
             if let Err(error) = store::purge_deleted(&purge_pool).await {
                 tracing::warn!(%error, "entity tombstone purge failed");
             }
+            if let Err(error) = chat::request::purge(&purge_pool).await {
+                tracing::warn!(%error, "request dedup purge failed");
+            }
         }
     });
 

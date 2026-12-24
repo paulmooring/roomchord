@@ -82,3 +82,9 @@ On macOS arm64, workspace check, Clippy with warnings denied, formatting, and wo
 ### 2026-12-24 · Spec 003 slice 3
 
 On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (5 chat-core and 8 server tests). The database-free history tests exercise contiguous cache lookahead, duplicate merging, and the exact serialized byte boundary. Thirteen PostgreSQL history tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally. History keeps latest pages in ascending display order, traverses explicit before cursors in descending order, and refreshes the requested SQL range on cache invalidation. Uncached conversations retain only their sequence watermark.
+
+### 2026-12-24 · Spec 003 slice 4
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (7 chat-core and 8 server tests). The chat-core WASM target also passed cargo check. Eight new PostgreSQL dedup and request-status tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally.
+
+The v2 request layer stores the original acknowledgement and target metadata transactionally with the message append, and signals the affected audience on an uncertain commit. Slice 5 will handle server-driven resnapshot and slice 6 will add the final authorization barrier. The v2 Rust pending queue accepts platform clock readings and actual transport hand-off notifications; the existing v1 browser remains in use until the coordinated cutover.

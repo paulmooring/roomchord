@@ -5,6 +5,7 @@ use std::{
 };
 
 mod history_cache;
+pub(crate) mod request;
 mod snapshot;
 mod v2;
 
@@ -38,6 +39,7 @@ pub struct Chat {
     origin: HeaderValue,
     changed: watch::Sender<()>,
     events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
+    requests: request::RequestLayer,
     auth: Auth,
     revocation: Revocation,
     history_cache: history_cache::HistoryCache,
@@ -52,14 +54,19 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(pool: PgPool, origin: HeaderValue, auth: Auth, revocation: Revocation) -> Self {
+        let events = tokio::sync::broadcast::channel(1024).0;
+        let history_cache = history_cache::HistoryCache::new();
+        let requests =
+            request::RequestLayer::new(pool.clone(), events.clone(), history_cache.clone());
         Self {
             pool,
+            requests,
             origin,
             changed: watch::channel(()).0,
-            events: tokio::sync::broadcast::channel(1024).0,
+            events,
             auth,
             revocation,
-            history_cache: history_cache::HistoryCache::new(),
+            history_cache,
             access: Default::default(),
             #[cfg(test)]
             stages: None,

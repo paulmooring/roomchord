@@ -254,7 +254,7 @@ async fn welcomed(
             }
             event = subscription.recv() => {
                 match event {
-                    Ok(event) if event.audience.contains(&session.account_id) && !visibility.visible(event.xid) => {
+                    Ok(event) if event.audience.contains(&session.account_id) && (event.message["kind"] == "resync_required" || !visibility.visible(event.xid)) => {
                         write(socket, &serde_json::from_value(event.message)?).await?;
                     }
                     Ok(_) => {}
@@ -274,6 +274,36 @@ async fn welcomed(
                                 && (before_seq.is_none() || after_seq.is_none()) =>
                         {
                             history_page(chat, session.account_id, request_id, conversation_id, before_seq, after_seq, limit).await?
+                        }
+                        Ok(ClientMessage::SendMessage { request_id, conversation_id, body })
+                            if request_id.get_version_num() == 7 && valid_body(&body) =>
+                        {
+                            match chat.requests.send_message(session.account_id, request_id, conversation_id, body).await {
+                                Ok(request::RequestOutcome::Inserted { request_id, response } | request::RequestOutcome::Duplicate { request_id, response }) => {
+                                    if store::access_for_account(&chat.pool, session.account_id).await?.is_some_and(|a| a.channel_id == conversation_id) {
+                                        serde_json::from_value(response)?
+                                    } else {
+                                        error(ErrorCode::Forbidden, Some(request_id))
+                                    }
+                                }
+                                Ok(request::RequestOutcome::Conflict { request_id }) => error(ErrorCode::IdempotencyConflict, Some(request_id)),
+                                Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, Some(request_id)),
+                                Err(err) => {
+                                    tracing::warn!(%err, "request failed");
+                                    error(ErrorCode::Internal, Some(request_id))
+                                }
+                            }
+                        }
+                        Ok(ClientMessage::RequestStatus { request_id, request_ids })
+                            if request_id.get_version_num() == 7 && request_ids.len() <= 100 =>
+                        {
+                            match chat.requests.status(session.account_id, &request_ids).await {
+                                Ok(results) => ServerMessage::RequestStatus { request_id, results },
+                                Err(err) => {
+                                    tracing::warn!(%err, "request status lookup failed");
+                                    error(ErrorCode::Internal, Some(request_id))
+                                }
+                            }
                         }
                         _ => error(ErrorCode::BadRequest, id),
                     };

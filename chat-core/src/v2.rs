@@ -378,3 +378,6 @@ mod tests {
 
 mod snapshot;
 pub use snapshot::{SnapshotError, SnapshotReducer, SnapshotState};
+
+mod retry;
+pub use retry::{Delivery, PendingRequests, RetryClock};

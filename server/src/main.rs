@@ -22,6 +22,7 @@ mod messages;
 mod revocation;
 mod store;
 mod throttle;
+mod transport;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -73,18 +74,14 @@ async fn main() -> Result<()> {
     let revocation = revocation::Revocation::new(pool.clone());
     revocation.start();
 
+    let chat = chat::Chat::new(pool.clone(), origin, auth.clone(), revocation).with_admission(
+        config.transport_max_pre_auth_per_ip,
+        config.transport_max_connections,
+        config.trusted_proxy,
+    );
     let app = Router::new()
         .route("/health", get(health).with_state(pool.clone()))
-        .route(
-            "/chat",
-            get(chat::upgrade).with_state(
-                chat::Chat::new(pool.clone(), origin, auth.clone(), revocation).with_admission(
-                    config.transport_max_pre_auth_per_ip,
-                    config.transport_max_connections,
-                    config.trusted_proxy,
-                ),
-            ),
-        )
+        .route("/chat", get(chat::upgrade).with_state(chat.clone()))
         .merge(auth_http::router(auth, config.trusted_proxy));
 
     let acme = if let config::TransportMode::Acme {
@@ -117,7 +114,7 @@ async fn main() -> Result<()> {
         });
         store
     });
-    listener::serve(app, config, tcp, acme_store).await
+    listener::serve(app, config, tcp, acme_store, chat).await
 }
 
 async fn health(State(pool): State<PgPool>) -> StatusCode {

@@ -8,7 +8,7 @@ mod backpressure;
 mod history_cache;
 pub(crate) mod request;
 mod snapshot;
-mod v2;
+pub(crate) mod v2;
 
 use crate::revocation::LiveGuard;
 use anyhow::{Result, ensure};
@@ -30,9 +30,9 @@ use crate::{auth::Auth, messages, revocation::Revocation, store};
 #[derive(Clone)]
 pub struct Chat {
     pool: PgPool,
-    admission: crate::admission::Admission,
+    pub(crate) admission: crate::admission::Admission,
     trusted_proxy: bool,
-    origin: HeaderValue,
+    pub(crate) origin: HeaderValue,
     events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
     requests: request::RequestLayer,
     auth: Auth,

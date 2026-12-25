@@ -92,8 +92,7 @@ pub fn routes(mut app: Router, config: &Config) -> Result<Router> {
     }
     if config.transport_mode.direct_tls() {
         let port = url::Url::parse(&config.chat_origin)?.port().unwrap_or(443);
-        // Withdraw any prior HTTP/3 advertisement until the UDP listener exists.
-        let alt = HeaderValue::from_str(&format!("h3=\":{port}\"; ma=0"))?;
+        let alt = HeaderValue::from_str(&format!("h3=\":{port}\"; ma=86400"))?;
         app = app.layer(middleware::from_fn(move |request: Request, next: Next| {
             let alt = alt.clone();
             async move {
@@ -171,6 +170,7 @@ pub async fn serve(
     config: Config,
     tcp: TcpListener,
     acme_store: Option<Arc<CertStore>>,
+    chat: crate::chat::Chat,
 ) -> Result<()> {
     let app = routes(app, &config)?.into_make_service_with_connect_info::<SocketAddr>();
     let mut tasks = FuturesUnordered::new();
@@ -207,14 +207,18 @@ pub async fn serve(
                     }
                 });
             }
+            let endpoint = crate::transport::wt::bind(tcp.local_addr()?, store.clone())?;
+            tasks.push(tokio::spawn(crate::transport::wt::serve(endpoint, chat)));
             let listener = TlsListener::new(tcp, store)?;
             tasks.push(tokio::spawn(async move {
                 axum::serve(listener.tap_io(|_| {}), app).await
             }));
         }
         TransportMode::Acme { .. } => {
-            let listener =
-                TlsListener::new(tcp, acme_store.context("missing ACME certificate store")?)?;
+            let store = acme_store.context("missing ACME certificate store")?;
+            let endpoint = crate::transport::wt::bind(tcp.local_addr()?, store.clone())?;
+            tasks.push(tokio::spawn(crate::transport::wt::serve(endpoint, chat)));
+            let listener = TlsListener::new(tcp, store)?;
             tasks.push(tokio::spawn(async move {
                 axum::serve(listener.tap_io(|_| {}), app).await
             }));
@@ -296,7 +300,10 @@ mod tests {
                 response.headers()[header::STRICT_TRANSPORT_SECURITY],
                 "max-age=31536000; includeSubDomains"
             );
-            assert_eq!(response.headers()[header::ALT_SVC], "h3=\":8443\"; ma=0");
+            assert_eq!(
+                response.headers()[header::ALT_SVC],
+                "h3=\":8443\"; ma=86400"
+            );
             assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
             assert_eq!(
                 response.headers()[header::X_CONTENT_TYPE_OPTIONS],
@@ -328,6 +335,66 @@ mod tests {
             response.headers()[header::LOCATION],
             "https://example.com:8443/a%20b?q=x%26y"
         );
+    }
+
+    #[tokio::test]
+    async fn plaintext_modes_leave_udp_unbound() {
+        for mode in [TransportMode::LoopbackDev, TransportMode::TrustedProxy] {
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = tcp.local_addr().unwrap();
+            // A pre-existing UDP socket must not prevent plaintext startup.
+            let _udp = std::net::UdpSocket::bind(address).unwrap();
+            let proxy = matches!(mode, TransportMode::TrustedProxy);
+            let config = Config {
+                database_url: String::new(),
+                chat_origin: "http://localhost".into(),
+                max_concurrent_hashes: 1,
+                max_hash_waiters: 1,
+                throttle_capacity: 1,
+                trusted_proxy: proxy,
+                transport_mode: mode,
+                listen_addr: address,
+                http_redirect_addr: None,
+                web_dist_dir: None,
+                transport_max_pre_auth_per_ip: 32,
+                transport_max_connections: 4096,
+            };
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/test")
+                .unwrap();
+            let chat = crate::chat::Chat::new(
+                pool.clone(),
+                HeaderValue::from_static("http://localhost"),
+                crate::auth::Auth::new(pool.clone(), 1, 1, 100),
+                crate::revocation::Revocation::new(pool),
+            );
+            let task = tokio::spawn(serve(
+                Router::new().route("/health", axum::routing::get(|| async { "ok" })),
+                config,
+                tcp,
+                None,
+                chat,
+            ));
+            let stream = TcpStream::connect(address).await.unwrap();
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            let connection = tokio::spawn(connection);
+            let response = sender
+                .send_request(
+                    HttpRequest::builder()
+                        .uri("/health")
+                        .body(Empty::<Bytes>::new())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(!task.is_finished());
+            connection.abort();
+            task.abort();
+        }
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

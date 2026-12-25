@@ -14,19 +14,36 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 // A cancelled send may leave bytes buffered inside tungstenite. Once a send
 // starts, teardown is forbidden until that send has successfully flushed.
 struct Transport<'a> {
-    socket: &'a mut WebSocket,
+    socket: Socket<'a>,
     pending: bool,
     permit: crate::admission::Permit,
+    requests: tokio::task::JoinSet<()>,
+}
+
+enum Socket<'a> {
+    Ws(&'a mut WebSocket),
+    Wt(Box<crate::transport::wt::Control>),
 }
 
 impl Transport<'_> {
-    async fn send(&mut self, message: Message) -> Result<()> {
-        tracked_send(&mut self.pending, self.socket.send(message)).await?;
+    async fn send_json(&mut self, json: axum::body::Bytes) -> Result<()> {
+        match &mut self.socket {
+            Socket::Ws(socket) => {
+                tracked_send(
+                    &mut self.pending,
+                    socket.send(Message::Text(json.try_into()?)),
+                )
+                .await?
+            }
+            Socket::Wt(control) => {
+                tracked_send(
+                    &mut self.pending,
+                    crate::transport::wt::write_frame(&mut control.send, &json),
+                )
+                .await?;
+            }
+        }
         Ok(())
-    }
-
-    async fn recv(&mut self) -> Option<Result<Message, axum::Error>> {
-        self.socket.recv().await
     }
 }
 
@@ -96,13 +113,13 @@ fn stage(_chat: &Chat, name: &'static str) {
     }
 }
 
-enum Inbound {
+pub(crate) enum Inbound {
     Json(Value),
     Error(ErrorCode, bool, Option<Uuid>),
     Closed,
 }
 
-fn decode(text: &str) -> Inbound {
+pub(crate) fn decode(text: &str) -> Inbound {
     match serde_json::from_str::<Value>(text) {
         Ok(value) if value.is_object() => {
             if text.len() > v2::MAX_FRAME_BYTES {
@@ -115,18 +132,21 @@ fn decode(text: &str) -> Inbound {
     }
 }
 
-async fn receive(socket: &mut Transport<'_>) -> Inbound {
-    loop {
-        match socket.recv().await {
-            Some(Ok(Message::Text(text))) => return decode(text.as_str()),
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            None | Some(Ok(Message::Close(_))) => return Inbound::Closed,
-            _ => return Inbound::Error(ErrorCode::BadRequest, true, None),
-        }
+async fn receive(socket: &mut Socket<'_>) -> Inbound {
+    match socket {
+        Socket::Ws(socket) => loop {
+            match socket.recv().await {
+                Some(Ok(Message::Text(text))) => return decode(text.as_str()),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                None | Some(Ok(Message::Close(_))) => return Inbound::Closed,
+                _ => return Inbound::Error(ErrorCode::BadRequest, true, None),
+            }
+        },
+        Socket::Wt(control) => control.receive().await,
     }
 }
 
-fn error(code: ErrorCode, request_id: Option<Uuid>) -> ServerMessage {
+pub(crate) fn error(code: ErrorCode, request_id: Option<Uuid>) -> ServerMessage {
     ServerMessage::Error {
         request_id,
         error: ProtocolError::new(code, format!("{code:?}")),
@@ -134,24 +154,32 @@ fn error(code: ErrorCode, request_id: Option<Uuid>) -> ServerMessage {
 }
 
 async fn write(socket: &mut Transport<'_>, message: &ServerMessage) -> Result<()> {
-    let json = serde_json::to_string(message)?;
+    let json = serde_json::to_vec(message)?;
     ensure!(
         json.len() <= v2::MAX_FRAME_BYTES,
         "oversized server message"
     );
-    timeout(WRITE_TIMEOUT, socket.send(Message::Text(json.into()))).await??;
+    timeout(WRITE_TIMEOUT, socket.send_json(json.into())).await??;
     Ok(())
 }
 
 async fn close(socket: &mut Transport<'_>, code: ErrorCode) -> Result<()> {
+    socket.requests.shutdown().await;
+    if let Socket::Wt(control) = &mut socket.socket {
+        control.close(code, socket.pending).await;
+        return Ok(());
+    }
     teardown_if_clean(socket.pending, async {
         write(socket, &error(code, None)).await?;
-        socket.send(Message::Close(None)).await
+        if let Socket::Ws(socket) = &mut socket.socket {
+            socket.send(Message::Close(None)).await?;
+        }
+        Ok(())
     })
     .await
 }
 
-fn request_id(value: &Value) -> Option<Uuid> {
+pub(crate) fn request_id(value: &Value) -> Option<Uuid> {
     value
         .get("request_id")
         .and_then(Value::as_str)
@@ -164,18 +192,52 @@ pub(super) async fn dispatch(
     permit: crate::admission::Permit,
 ) -> Result<()> {
     let mut transport = Transport {
-        socket,
+        socket: Socket::Ws(socket),
         pending: false,
         permit,
+        requests: tokio::task::JoinSet::new(),
     };
-    dispatch_transport(chat, &mut transport).await
+    dispatch_transport(
+        chat,
+        &mut transport,
+        Instant::now() + Duration::from_secs(v2::HELLO_TIMEOUT_SECS),
+    )
+    .await
 }
 
-async fn dispatch_transport(chat: &Chat, socket: &mut Transport<'_>) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(v2::HELLO_TIMEOUT_SECS);
+pub(crate) async fn dispatch_wt(
+    chat: &Chat,
+    control: crate::transport::wt::Control,
+    permit: crate::admission::Permit,
+    deadline: Instant,
+) -> Result<()> {
+    let mut failure = control.failure();
+    let mut transport = Transport {
+        socket: Socket::Wt(Box::new(control)),
+        pending: false,
+        permit,
+        requests: tokio::task::JoinSet::new(),
+    };
+    let reason = tokio::select! {
+        biased;
+        _ = failure.changed() => *failure.borrow(),
+        result = dispatch_transport(chat, &mut transport, deadline) => return result,
+    };
+    if let Some(code) = reason {
+        close(&mut transport, code).await?;
+    } else {
+        transport.requests.shutdown().await;
+    }
+    Ok(())
+}
 
+async fn dispatch_transport(
+    chat: &Chat,
+    socket: &mut Transport<'_>,
+    deadline: Instant,
+) -> Result<()> {
     loop {
-        match timeout_at(deadline, receive(socket)).await {
+        match timeout_at(deadline, receive(&mut socket.socket)).await {
             Err(_) | Ok(Inbound::Closed) => return Ok(()),
             Ok(Inbound::Error(code, true, _)) => return close(socket, code).await,
             Ok(Inbound::Error(code, false, id)) => {
@@ -189,6 +251,9 @@ async fn dispatch_transport(chat: &Chat, socket: &mut Transport<'_>) -> Result<(
                     else {
                         return close(socket, ErrorCode::BadRequest).await;
                     };
+                    if let Socket::Wt(control) = &mut socket.socket {
+                        control.monitor_control();
+                    }
                     return handshake(chat, socket, versions, ticket).await;
                 }
                 write(socket, &error(ErrorCode::NotReady, request_id(&value))).await?;
@@ -302,21 +367,27 @@ async fn welcomed(
         .await?;
     let (abort, mut cancelled) = watch::channel(());
     let _registration = entry.track(abort);
-    tokio::select! {
+    let (failure, mut failed) = watch::channel(None);
+    let result = tokio::select! {
         biased;
         _ = cancelled.changed() => Ok(Some(ErrorCode::SlowConsumer)),
-        result = run_session(chat, socket, session, &entry) => result,
-    }
+        _ = failed.changed() => Ok(*failed.borrow()),
+        result = run_session(chat, socket, session, &entry, &failure) => result,
+    };
+    socket.requests.shutdown().await;
+    result
 }
 
 async fn run_session(
     chat: &Chat,
     socket: &mut Transport<'_>,
     session: crate::auth::Session,
-    entry: &access::AccessEntry,
+    entry: &Arc<access::AccessEntry>,
+    failure: &watch::Sender<Option<ErrorCode>>,
 ) -> Result<Option<ErrorCode>> {
     let mut changes = entry.changes.subscribe();
     stage(chat, "welcome");
+    let state = entry.read().await?;
     write(
         socket,
         &ServerMessage::Welcome {
@@ -331,7 +402,11 @@ async fn run_session(
         },
     )
     .await?;
+    drop(state);
     socket.permit.welcome();
+    if let Socket::Wt(control) = &mut socket.socket {
+        control.welcome();
+    }
     stage(chat, "subscribe");
     let mut coordinator = Backpressure::new();
     let mut subscription = chat.events.subscribe();
@@ -368,112 +443,62 @@ async fn run_session(
                         return invalid_session(chat, session.id).await.map(Some);
                     }
                 }
-                inbound = receive(socket) => match inbound {
+                Some(result) = socket.requests.join_next(), if !socket.requests.is_empty() => { result?; }
+                inbound = receive(&mut socket.socket), if socket.requests.len() < 64 => match inbound {
                     Inbound::Closed => return Ok(None),
                     Inbound::Error(code, true, _) => return Ok(Some(code)),
-                    Inbound::Error(code, false, id) => write(socket, &error(code, id)).await?,
+                    Inbound::Error(code, false, id) => {
+                        let stream = match &mut socket.socket { Socket::Wt(control) => control.response.take(), Socket::Ws(_) => None };
+                        respond(socket, stream, &error(code, id)).await?;
+                    },
                     Inbound::Json(value) => {
-                        let id = request_id(&value);
-                        let request = serde_json::from_value::<ClientMessage>(value);
-                        if matches!(&request, Ok(ClientMessage::SendMessage { .. }))
-                            && id.is_some_and(|id| id.get_version_num() == 7)
-                            && !chat.backpressure.lock().unwrap().allow(session.account_id)
-                        {
-                            let mut err = ProtocolError::new(ErrorCode::RateLimited, "Request rate exceeded");
-                            err.retry_after_ms = Some(100);
-                            write(socket, &ServerMessage::Error { request_id: id, error: err }).await?;
-                            continue;
-                        }
-                        let target = match &request {
-                            Ok(ClientMessage::History { conversation_id, .. } | ClientMessage::SendMessage { conversation_id, .. }) => Some(*conversation_id),
-                            _ => None,
+                        let stream = match &mut socket.socket {
+                            Socket::Wt(control) => control.response.take(),
+                            Socket::Ws(_) => None,
                         };
-                        let mut status_targets = Vec::new();
-                        let mut response = match request {
-                            Ok(ClientMessage::Resnapshot { request_id }) if request_id.get_version_num() == 7 => {
-                                match coordinator.record_resnapshot_started() {
-                                    Ok(()) => {
-                                        subscription = chat.events.subscribe();
-                                        if let Some(snapshot_id) = active_snapshot {
-                                            write(socket, &ServerMessage::SnapshotAborted { snapshot_id }).await?;
-                                        }
-                                        write(socket, &ServerMessage::ResnapshotStarted { request_id }).await?;
-                                        continue 'resync;
-                                    }
-                                    Err(delay) => {
-                                        let mut err = ProtocolError::new(ErrorCode::RateLimited, "Resnapshot rate exceeded");
-                                        err.retry_after_ms = Some(delay);
-                                        write(socket, &ServerMessage::Error { request_id: Some(request_id), error: err }).await?;
-                                        continue;
-                                    }
-                                }
-                            }
-                            Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => ServerMessage::Pong { request_id },
-                            Ok(ClientMessage::History { request_id, conversation_id, before_seq, after_seq, limit })
-                                if request_id.get_version_num() == 7 && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
-                                    && (before_seq.is_none() || after_seq.is_none()) =>
-                            {
-                                history_page(chat, session.account_id, request_id, conversation_id, before_seq, after_seq, limit).await?
-                            }
-                            Ok(ClientMessage::SendMessage { request_id, conversation_id, body })
-                                if request_id.get_version_num() == 7 && valid_body(&body) =>
-                            {
-                                match chat.requests.send_message(session.account_id, request_id, conversation_id, body).await {
-                                    Ok(request::RequestOutcome::Inserted { request_id, response } | request::RequestOutcome::Duplicate { request_id, response }) => {
-                                        if store::access_for_account(&chat.pool, session.account_id).await?.is_some_and(|a| a.channel_id == conversation_id) {
-                                            serde_json::from_value(response)?
-                                        } else {
-                                            error(ErrorCode::Forbidden, Some(request_id))
-                                        }
-                                    }
-                                    Ok(request::RequestOutcome::Conflict { request_id }) => error(ErrorCode::IdempotencyConflict, Some(request_id)),
-                                    Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, Some(request_id)),
-                                    Err(err) => {
-                                        tracing::warn!(%err, "request failed");
-                                        error(ErrorCode::Internal, Some(request_id))
-                                    }
-                                }
-                            }
-                            Ok(ClientMessage::RequestStatus { request_id, request_ids })
-                                if request_id.get_version_num() == 7 && request_ids.len() <= 100 =>
-                            {
-                                match chat.requests.status_with_targets(session.account_id, &request_ids).await {
-                                    Ok(results) => {
-                                        let (results, targets) = results.into_iter().unzip();
-                                        status_targets = targets;
-                                        ServerMessage::RequestStatus { request_id, results }
-                                    },
-                                    Err(err) => {
-                                        tracing::warn!(%err, "request status lookup failed");
-                                        error(ErrorCode::Internal, Some(request_id))
-                                    }
-                                }
-                            }
-                            _ => error(ErrorCode::BadRequest, id),
-                        };
-                        #[cfg(test)]
-                        if let Some(gate) = &chat.response_gate {
-                            stage(chat, "response_ready");
-                            gate.acquire().await?.forget();
-                        }
-                        let state = entry.read().await?;
-                        if matches!(response, ServerMessage::HistoryPage { .. } | ServerMessage::Ack { .. })
-                            && state.channel_id != target
+                        if value["type"] == "resnapshot"
+                            && let Ok(ClientMessage::Resnapshot { request_id }) = serde_json::from_value::<ClientMessage>(value.clone())
+                            && request_id.get_version_num() == 7
                         {
-                            response = error(ErrorCode::Forbidden, id);
-                        }
-                        if let ServerMessage::RequestStatus { results, .. } = &mut response {
-                            for (result, target) in results.iter_mut().zip(status_targets) {
-                                if matches!(result.status, v2::RequestStatus::Completed)
-                                    && (target.is_none() || state.channel_id != target)
-                                {
-                                    result.status = v2::RequestStatus::Forbidden;
-                                    result.response = None;
+                            match coordinator.record_resnapshot_started() {
+                                Ok(()) => {
+                                    subscription = chat.events.subscribe();
+                                    if let Some(snapshot_id) = active_snapshot {
+                                        write(socket, &ServerMessage::SnapshotAborted { snapshot_id }).await?;
+                                    }
+                                    respond(socket, stream, &ServerMessage::ResnapshotStarted { request_id }).await?;
+                                    continue 'resync;
+                                }
+                                Err(delay) => {
+                                    let mut err = ProtocolError::new(ErrorCode::RateLimited, "Resnapshot rate exceeded");
+                                    err.retry_after_ms = Some(delay);
+                                    respond(socket, stream, &ServerMessage::Error { request_id: Some(request_id), error: err }).await?;
                                 }
                             }
+                        } else {
+                            if let Some(stream) = stream {
+                                let chat = chat.clone();
+                                let entry = entry.clone();
+                                let account = session.account_id;
+                                let failure = failure.clone();
+                                socket.requests.spawn(async move {
+                                    let (abort, mut cancelled) = watch::channel(());
+                                    let _registration = entry.track(abort);
+                                    let result = tokio::select! {
+                                        biased;
+                                        _ = cancelled.changed() => Some(ErrorCode::SlowConsumer),
+                                        result = execute_request(&chat, ResponseWriter::Wt(crate::transport::wt::RequestWriter::new(stream)), account, &entry, value) => {
+                                            result.err().map(|err| {
+                                                if err.is::<tokio::time::error::Elapsed>() { ErrorCode::SlowConsumer } else { ErrorCode::Internal }
+                                            })
+                                        }
+                                    };
+                                    if let Some(code) = result { failure.send_replace(Some(code)); }
+                                });
+                            } else {
+                                execute_request(chat, ResponseWriter::Ws(socket), session.account_id, entry, value).await?;
+                            }
                         }
-                        write(socket, &response).await?;
-                        drop(state);
                     }
                 },
                 event = subscription.recv() => {
@@ -576,7 +601,9 @@ async fn run_session(
                         )
                     {
                         ensure!(item.encoded.len() <= v2::MAX_FRAME_BYTES, "oversized server message");
-                        timeout(WRITE_TIMEOUT, socket.send(Message::Text(item.encoded.try_into()?))).await??;
+                        #[cfg(test)]
+                        stage(chat, "private_event_write");
+                        timeout(WRITE_TIMEOUT, socket.send_json(item.encoded)).await??;
                     }
                 }
             }
@@ -674,6 +701,199 @@ impl CurrentAudience {
             // Snapshot construction selects only the requesting account's read state.
             && lists.read_states.iter().all(|item| Some(item.conversation_id) == self.channel)
     }
+}
+
+enum ResponseWriter<'a, 'b> {
+    Ws(&'a mut Transport<'b>),
+    Wt(crate::transport::wt::RequestWriter),
+}
+
+impl ResponseWriter<'_, '_> {
+    async fn respond(&mut self, message: &ServerMessage) -> Result<()> {
+        match self {
+            Self::Ws(socket) => write(socket, message).await,
+            Self::Wt(stream) => {
+                let json = serde_json::to_vec(message)?;
+                ensure!(
+                    json.len() <= v2::MAX_FRAME_BYTES,
+                    "oversized server message"
+                );
+                timeout(WRITE_TIMEOUT, stream.write(&json)).await??;
+                Ok(())
+            }
+        }
+    }
+}
+
+async fn respond(
+    socket: &mut Transport<'_>,
+    stream: Option<web_transport_quinn::SendStream>,
+    message: &ServerMessage,
+) -> Result<()> {
+    match stream {
+        Some(stream) => {
+            ResponseWriter::Wt(crate::transport::wt::RequestWriter::new(stream))
+                .respond(message)
+                .await
+        }
+        None => ResponseWriter::Ws(socket).respond(message).await,
+    }
+}
+
+async fn execute_request(
+    chat: &Chat,
+    mut writer: ResponseWriter<'_, '_>,
+    account: Uuid,
+    entry: &access::AccessEntry,
+    value: Value,
+) -> Result<()> {
+    let id = request_id(&value);
+    let request = serde_json::from_value::<ClientMessage>(value);
+    if matches!(&request, Ok(ClientMessage::SendMessage { .. }))
+        && id.is_some_and(|id| id.get_version_num() == 7)
+        && !chat.backpressure.lock().unwrap().allow(account)
+    {
+        let mut err = ProtocolError::new(ErrorCode::RateLimited, "Request rate exceeded");
+        err.retry_after_ms = Some(100);
+        return writer
+            .respond(&ServerMessage::Error {
+                request_id: id,
+                error: err,
+            })
+            .await;
+    }
+    let target = match &request {
+        Ok(
+            ClientMessage::History {
+                conversation_id, ..
+            }
+            | ClientMessage::SendMessage {
+                conversation_id, ..
+            },
+        ) => Some(*conversation_id),
+        _ => None,
+    };
+    let mut status_targets = Vec::new();
+    let mut response = match request {
+        Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => {
+            ServerMessage::Pong { request_id }
+        }
+        Ok(ClientMessage::History {
+            request_id,
+            conversation_id,
+            before_seq,
+            after_seq,
+            limit,
+        }) if request_id.get_version_num() == 7
+            && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
+            && (before_seq.is_none() || after_seq.is_none()) =>
+        {
+            history_page(
+                chat,
+                account,
+                request_id,
+                conversation_id,
+                before_seq,
+                after_seq,
+                limit,
+            )
+            .await?
+        }
+        Ok(ClientMessage::SendMessage {
+            request_id,
+            conversation_id,
+            body,
+        }) if request_id.get_version_num() == 7 && valid_body(&body) => {
+            match chat
+                .requests
+                .send_message(account, request_id, conversation_id, body)
+                .await
+            {
+                Ok(
+                    request::RequestOutcome::Inserted {
+                        request_id,
+                        response,
+                    }
+                    | request::RequestOutcome::Duplicate {
+                        request_id,
+                        response,
+                    },
+                ) => {
+                    if store::access_for_account(&chat.pool, account)
+                        .await?
+                        .is_some_and(|a| a.channel_id == conversation_id)
+                    {
+                        serde_json::from_value(response)?
+                    } else {
+                        error(ErrorCode::Forbidden, Some(request_id))
+                    }
+                }
+                Ok(request::RequestOutcome::Conflict { request_id }) => {
+                    error(ErrorCode::IdempotencyConflict, Some(request_id))
+                }
+                Ok(request::RequestOutcome::Forbidden) => {
+                    error(ErrorCode::Forbidden, Some(request_id))
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "request failed");
+                    error(ErrorCode::Internal, Some(request_id))
+                }
+            }
+        }
+        Ok(ClientMessage::RequestStatus {
+            request_id,
+            request_ids,
+        }) if request_id.get_version_num() == 7 && request_ids.len() <= 100 => {
+            match chat
+                .requests
+                .status_with_targets(account, &request_ids)
+                .await
+            {
+                Ok(results) => {
+                    let (results, targets) = results.into_iter().unzip();
+                    status_targets = targets;
+                    ServerMessage::RequestStatus {
+                        request_id,
+                        results,
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "request status lookup failed");
+                    error(ErrorCode::Internal, Some(request_id))
+                }
+            }
+        }
+        _ => error(ErrorCode::BadRequest, id),
+    };
+    #[cfg(test)]
+    if let Some(gate) = &chat.response_gate {
+        stage(chat, "response_ready");
+        gate.acquire().await?.forget();
+    }
+    let state = entry.read().await?;
+    if matches!(
+        response,
+        ServerMessage::HistoryPage { .. } | ServerMessage::Ack { .. }
+    ) && state.channel_id != target
+    {
+        response = error(ErrorCode::Forbidden, id);
+    }
+    if let ServerMessage::RequestStatus { results, .. } = &mut response {
+        for (result, target) in results.iter_mut().zip(status_targets) {
+            if matches!(result.status, v2::RequestStatus::Completed)
+                && (target.is_none() || state.channel_id != target)
+            {
+                result.status = v2::RequestStatus::Forbidden;
+                result.response = None;
+            }
+        }
+    }
+    #[cfg(test)]
+    stage(chat, "private_response_write");
+    writer.respond(&response).await?;
+    drop(state);
+
+    Ok(())
 }
 
 async fn signal_resync(socket: &mut Transport<'_>, active_snapshot: Option<Uuid>) -> Result<()> {
@@ -1950,6 +2170,287 @@ mod tests {
         rows.last_mut().unwrap().body.push('x');
         let over = history_response(id, rows, None, Some(0), 100).unwrap();
         assert_page(over, &(1..=47).collect::<Vec<_>>(), true, Some(47));
+    }
+
+    async fn wt_connect(
+        chat: Chat,
+        ticket: &str,
+        window: u32,
+    ) -> (
+        web_transport_quinn::Session,
+        web_transport_quinn::SendStream,
+        web_transport_quinn::RecvStream,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let store = Arc::new(crate::cert_store::CertStore::new(None));
+        store
+            .load_pem(
+                cert.cert.pem().as_bytes(),
+                cert.signing_key.serialize_pem().as_bytes(),
+            )
+            .unwrap();
+        let endpoint = crate::transport::wt::bind("127.0.0.1:0".parse().unwrap(), store).unwrap();
+        let address = endpoint.local_addr().unwrap();
+        let task = tokio::spawn(crate::transport::wt::serve(endpoint, chat));
+        let mut transport = quinn::TransportConfig::default();
+        transport.stream_receive_window(window.into());
+        let client = web_transport_quinn::ClientBuilder::new()
+            .with_transport_config(transport)
+            .with_server_certificates(vec![cert.cert.der().clone()])
+            .unwrap();
+        let url: url::Url = format!("https://localhost:{}/chat", address.port())
+            .parse()
+            .unwrap();
+        let session = client.connect(url).await.unwrap();
+        let (mut send, mut recv) = session.open_bi().await.unwrap();
+        crate::transport::wt::write_frame(
+            &mut send,
+            &serde_json::to_vec(&hello(ticket, 2)).unwrap(),
+        )
+        .await
+        .unwrap();
+        for kind in [
+            "welcome",
+            "snapshot_begin",
+            "snapshot_chunk",
+            "snapshot_end",
+        ] {
+            assert_eq!(wt_response(&mut recv).await["type"], kind);
+        }
+        (session, send, recv, task)
+    }
+
+    async fn wt_response(recv: &mut web_transport_quinn::RecvStream) -> Value {
+        timeout(Duration::from_secs(5), async {
+            let mut prefix = [0; 4];
+            recv.read_exact(&mut prefix).await.unwrap();
+            let len = u32::from_be_bytes(prefix) as usize;
+            assert!(len <= v2::MAX_FRAME_BYTES);
+            let mut bytes = vec![0; len];
+            recv.read_exact(&mut bytes).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn wt_request(
+        session: &web_transport_quinn::Session,
+        value: Value,
+    ) -> web_transport_quinn::RecvStream {
+        let (mut send, recv) = session.open_bi().await.unwrap();
+        crate::transport::wt::write_frame(&mut send, &serde_json::to_vec(&value).unwrap())
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        recv
+    }
+
+    async fn wt_ticket(chat: &Chat, account: Uuid, seconds: i64) -> (Uuid, String) {
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1, $2, $3, 'Test', now() + $4 * interval '1 second')")
+            .bind(session).bind(account).bind(session.as_bytes().repeat(2)).bind(seconds)
+            .execute(&chat.pool).await.unwrap();
+        (session, chat.auth.issue_ticket(session, account).0)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_snapshot_send_history_and_revocation(pool: PgPool) {
+        let (chat, account, channel) = history_fixture(pool.clone()).await;
+        let listener = chat.revocation.start_listener_for_test().await;
+        let (session_id, ticket) = wt_ticket(&chat, account, 3600).await;
+        let (session, _send, mut control, task) =
+            wt_connect(chat.clone(), &ticket, 512 * 1024).await;
+        let send_id = Uuid::now_v7();
+        let mut ack = wt_request(&session, json!({"type":"send_message","request_id":send_id,"conversation_id":channel,"body":"hello"})).await;
+        assert_eq!(
+            wt_response(&mut ack).await["request_id"],
+            send_id.to_string()
+        );
+        assert_eq!(ack.read(&mut [0; 1]).await.unwrap(), None);
+        assert_eq!(wt_response(&mut control).await["type"], "event");
+        let history_id = Uuid::now_v7();
+        let ping_id = Uuid::now_v7();
+        let (mut history, mut ping) = tokio::join!(
+            wt_request(
+                &session,
+                json!({"type":"history","request_id":history_id,"conversation_id":channel,"limit":10})
+            ),
+            wt_request(&session, json!({"type":"ping","request_id":ping_id})),
+        );
+        let (history, ping) = tokio::join!(wt_response(&mut history), wt_response(&mut ping));
+        assert_eq!(history["request_id"], history_id.to_string());
+        assert_eq!(history["messages"][0]["body"], "hello");
+        assert_eq!(ping, json!({"type":"pong","request_id":ping_id}));
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        crate::auth::notify_session_revoked(&mut tx, account)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let reason = timeout(Duration::from_secs(2), session.closed())
+            .await
+            .unwrap();
+        assert!(
+            matches!(reason, web_transport_quinn::SessionError::WebTransportError(web_transport_quinn::WebTransportError::Closed(_, ref reason)) if reason == "session_revoked")
+        );
+        assert_eq!(chat.revocation.live_count(session_id), 0);
+        listener.abort();
+        task.abort();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_request_boundaries_and_post_hello_control(pool: PgPool) {
+        let (chat, account, _) = history_fixture(pool).await;
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let (session, mut control_send, mut control, task) =
+            wt_connect(chat, &ticket, 512 * 1024).await;
+        let id = Uuid::now_v7();
+        let ping = serde_json::to_vec(&json!({"type":"ping","request_id":id})).unwrap();
+        for size in [
+            v2::MAX_FRAME_BYTES,
+            v2::MAX_FRAME_BYTES + 1,
+            2 * v2::MAX_FRAME_BYTES,
+        ] {
+            let (mut send, mut recv) = session.open_bi().await.unwrap();
+            let mut bytes = ping.clone();
+            bytes.resize(size, b' ');
+            crate::transport::wt::write_frame(&mut send, &bytes)
+                .await
+                .unwrap();
+            send.finish().unwrap();
+            let response = wt_response(&mut recv).await;
+            assert_eq!(response["request_id"], id.to_string());
+            if size == v2::MAX_FRAME_BYTES {
+                assert_eq!(response["type"], "pong");
+            } else {
+                assert_eq!(response["code"], "message_too_large");
+            }
+            assert!(recv.read(&mut [0; 1]).await.unwrap().is_none());
+        }
+        crate::transport::wt::write_frame(&mut control_send, &ping)
+            .await
+            .unwrap();
+        assert_eq!(wt_response(&mut control).await["code"], "bad_request");
+        timeout(Duration::from_secs(2), session.closed())
+            .await
+            .unwrap();
+        task.abort();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_absolute_expiry(pool: PgPool) {
+        let (chat, account, _) = history_fixture(pool).await;
+        let started = Instant::now();
+        let (_, ticket) = wt_ticket(&chat, account, 3).await;
+        let (session, _send, mut control, task) = wt_connect(chat, &ticket, 512 * 1024).await;
+        assert_eq!(wt_response(&mut control).await["code"], "session_expired");
+        timeout_at(started + Duration::from_secs(5), session.closed())
+            .await
+            .unwrap();
+        task.abort();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_missed_notify_sweep(pool: PgPool) {
+        let (chat, account, _) = history_fixture(pool.clone()).await;
+        chat.revocation.start();
+        let (id, ticket) = wt_ticket(&chat, account, 3600).await;
+        let (session, _send, _control, task) = wt_connect(chat, &ticket, 512 * 1024).await;
+        sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            timeout(Duration::from_secs(1), session.closed())
+                .await
+                .is_err()
+        );
+        let reason = timeout(Duration::from_secs(31), session.closed())
+            .await
+            .unwrap();
+        assert!(
+            matches!(reason, web_transport_quinn::SessionError::WebTransportError(web_transport_quinn::WebTransportError::Closed(_, ref reason)) if reason == "session_revoked")
+        );
+        task.abort();
+    }
+
+    async fn wt_stalled_writer(pool: PgPool, control_stall: bool) {
+        let (mut chat, account, channel) = history_fixture(pool.clone()).await;
+        let (stages_tx, mut stages) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(stages_tx);
+        add_history(&chat, account, channel, vec!["x".repeat(4096); 10]).await;
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let (session, _send, mut control, task) = wt_connect(chat.clone(), &ticket, 1024).await;
+        let mut stalled = if control_stall {
+            let mut ack = wt_request(&session, json!({"type":"send_message","request_id":Uuid::now_v7(),"conversation_id":channel,"body":"x".repeat(4096)})).await;
+            assert_eq!(wt_response(&mut ack).await["type"], "ack");
+            None
+        } else {
+            Some(wt_request(&session, json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":100})).await)
+        };
+        wait_stage(
+            &mut stages,
+            if control_stall {
+                "private_event_write"
+            } else {
+                "private_response_write"
+            },
+        )
+        .await;
+        // Allow the private write to reach the peer's deliberately small window.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id = $1")
+            .bind(channel)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        timeout(
+            Duration::from_secs(4),
+            chat.access
+                .change_membership(&pool, scope, channel, vec![account], false),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let reason = timeout(Duration::from_secs(2), session.closed())
+            .await
+            .unwrap();
+        assert!(
+            matches!(reason, web_transport_quinn::SessionError::WebTransportError(web_transport_quinn::WebTransportError::Closed(_, ref reason)) if reason == "slow_consumer")
+        );
+        let recv = stalled.as_mut().unwrap_or(&mut control);
+        let mut prefix = [0; 4];
+        if recv.read_exact(&mut prefix).await.is_ok() {
+            let mut payload = vec![0; u32::from_be_bytes(prefix) as usize];
+            assert!(
+                recv.read_exact(&mut payload).await.is_err(),
+                "private frame completed after revocation"
+            );
+        }
+        task.abort();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_stalled_control_writer(pool: PgPool) {
+        wt_stalled_writer(pool, true).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_stalled_request_writer(pool: PgPool) {
+        wt_stalled_writer(pool, false).await;
     }
 
     async fn history_fixture(pool: PgPool) -> (Chat, Uuid, Uuid) {

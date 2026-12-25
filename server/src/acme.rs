@@ -511,6 +511,22 @@ mod tests {
         let store = Arc::new(CertStore::new(Some("localhost".into())));
         let tcp = TcpListener::bind(("::", port)).await?;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let endpoint = crate::transport::wt::bind(tcp.local_addr()?, store.clone())?;
+        let mut wt_server = web_transport_quinn::Server::new(endpoint);
+        let wt_task = tokio::spawn(async move {
+            while let Some(request) = wt_server.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(session) = request.ok().await {
+                        while let Ok((mut send, mut recv)) = session.accept_bi().await {
+                            if let Ok(bytes) = recv.read_to_end(1024).await {
+                                let _ = send.write_all(&bytes).await;
+                                let _ = send.finish();
+                            }
+                        }
+                    }
+                });
+            }
+        });
         let listener = TlsListener::new(tcp, store.clone())?;
         let task = tokio::spawn(async move {
             axum::serve(
@@ -567,6 +583,10 @@ mod tests {
             handshake(addr, "localhost", b"http/1.1", trusted.clone()).await?,
         )
         .await?;
+        let wt_url: url::Url = format!("https://localhost:{port}/chat").parse()?;
+        let old_client = web_transport_quinn::ClientBuilder::new()
+            .with_server_certificates(vec![first.clone()])?;
+        let old_wt = old_client.connect(wt_url.clone()).await?;
         let old_account = fs::read(state.path().join("account.json"))?;
         let old_pem = fs::read(state.path().join("certificate.pem"))?;
         let restored = Arc::new(CertStore::new(Some("localhost".into())));
@@ -613,6 +633,18 @@ mod tests {
             ws.next().await.context("missing echo")??.to_text()?,
             "still connected"
         );
+        let (mut send, mut recv) = old_wt.open_bi().await?;
+        send.write_all(b"still connected").await?;
+        send.finish()?;
+        assert_eq!(recv.read_to_end(1024).await?, b"still connected");
+        let new_client = web_transport_quinn::ClientBuilder::new()
+            .with_server_certificates(vec![second.clone()])?;
+        let new_wt = new_client.connect(wt_url.clone()).await?;
+        let (mut send, mut recv) = new_wt.open_bi().await?;
+        send.write_all(b"new certificate").await?;
+        send.finish()?;
+        assert_eq!(recv.read_to_end(1024).await?, b"new certificate");
+        assert!(old_client.connect(wt_url).await.is_err());
         let fresh = handshake(addr, "localhost", b"http/1.1", trusted.clone()).await?;
         assert_eq!(fresh.get_ref().1.peer_certificates().unwrap()[0], second);
         let (_new_ws, _) = tokio_tungstenite::client_async("wss://localhost/chat", fresh).await?;
@@ -652,6 +684,7 @@ mod tests {
             }
         }
         task.abort();
+        wt_task.abort();
         restart_task.abort();
         Ok(())
     }

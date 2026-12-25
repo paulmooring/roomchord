@@ -1,0 +1,615 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::{Result, ensure};
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
+use uuid::Uuid;
+
+use crate::store;
+
+#[derive(Default)]
+pub(super) struct AccessState {
+    pub channel_id: Option<Uuid>,
+    pub epoch: u64,
+    members: Vec<Uuid>,
+    initialized: bool,
+    generation: u64,
+    stale_scope: Option<Uuid>,
+}
+
+pub(super) struct AccessEntry {
+    state: Arc<RwLock<AccessState>>,
+    pub changes: watch::Sender<()>,
+    writers: Mutex<HashMap<Uuid, watch::Sender<()>>>,
+}
+
+impl AccessEntry {
+    pub async fn read(&self) -> Result<tokio::sync::RwLockReadGuard<'_, AccessState>> {
+        let mut changes = self.changes.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = self.state.read().await;
+                if state.stale_scope.is_none() {
+                    return Ok(state);
+                }
+                drop(state);
+                changes.changed().await?;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("access refresh timed out"))?
+    }
+
+    async fn write(&self) -> Result<OwnedRwLockWriteGuard<AccessState>> {
+        let lock = self.state.clone().write_owned();
+        tokio::pin!(lock);
+        if let Ok(guard) = tokio::time::timeout(Duration::from_secs(3), &mut lock).await {
+            return Ok(guard);
+        }
+        for writer in self.writers.lock().unwrap().values() {
+            writer.send_replace(());
+        }
+        Ok(tokio::time::timeout(Duration::from_secs(1), lock).await?)
+    }
+
+    pub fn track(self: &Arc<Self>, handle: watch::Sender<()>) -> WriterRegistration {
+        let id = Uuid::now_v7();
+        self.writers.lock().unwrap().insert(id, handle);
+        WriterRegistration {
+            entry: self.clone(),
+            id,
+        }
+    }
+
+    #[cfg(test)]
+    pub async fn force_failed_reconciliation(self: &Arc<Self>, pool: &PgPool, account: Uuid) {
+        let mut state = self.write().await.unwrap();
+        mark_stale(pool, Uuid::now_v7(), account, self, &mut state);
+    }
+
+    fn refresh(&self, state: &mut AccessState, channel: Option<Uuid>, members: Vec<Uuid>) {
+        if state.channel_id != channel || state.members != members {
+            state.channel_id = channel;
+            state.members = members;
+            state.epoch += 1;
+        }
+        state.initialized = true;
+        state.stale_scope = None;
+        self.changes.send_replace(());
+    }
+}
+
+pub(super) struct WriterRegistration {
+    entry: Arc<AccessEntry>,
+    id: Uuid,
+}
+
+impl Drop for WriterRegistration {
+    fn drop(&mut self) {
+        self.entry.writers.lock().unwrap().remove(&self.id);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct AccessRegistry(Arc<Mutex<HashMap<Uuid, Arc<AccessEntry>>>>);
+
+impl AccessRegistry {
+    pub fn get_or_create(&self, account: Uuid) -> Arc<AccessEntry> {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(account)
+            .or_insert_with(|| {
+                Arc::new(AccessEntry {
+                    state: Default::default(),
+                    changes: watch::channel(()).0,
+                    writers: Default::default(),
+                })
+            })
+            .clone()
+    }
+
+    pub async fn initialize(&self, pool: &PgPool, account: Uuid) -> Result<Arc<AccessEntry>> {
+        let entry = self.get_or_create(account);
+        loop {
+            let mut connection = pool.acquire().await?;
+            let mut state = entry.write().await?;
+            if let Some(scope) = state.stale_scope {
+                let generation = state.generation;
+                drop(state);
+                drop(connection);
+                reconcile(pool, scope, account, &entry, generation).await?;
+                continue;
+            }
+            if !state.initialized {
+                let channel = store::access_for_account(&mut *connection, account)
+                    .await?
+                    .map(|a| a.channel_id);
+                let members = members(&mut *connection, channel).await?;
+                entry.refresh(&mut state, channel, members);
+            }
+            return Ok(entry.clone());
+        }
+    }
+
+    // Membership writers are currently only exercised by same-process tests.
+    #[cfg(test)]
+    pub async fn change_membership(
+        &self,
+        pool: &PgPool,
+        scope: Uuid,
+        channel: Uuid,
+        mut accounts: Vec<Uuid>,
+        gain: bool,
+    ) -> Result<()> {
+        accounts.sort_unstable();
+        accounts.dedup();
+        for _ in 0..3 {
+            let mut tx = scope_transaction(pool, scope).await?;
+            for account in &accounts {
+                if gain {
+                    sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1,$2) ON CONFLICT (channel_id, account_id) DO UPDATE SET deleted_at = NULL")
+                        .bind(channel).bind(account).execute(&mut *tx).await?;
+                } else {
+                    sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+                        .bind(channel).bind(account).execute(&mut *tx).await?;
+                }
+            }
+            let mut affected = accounts.clone();
+            affected.extend(members(&mut *tx, Some(channel)).await?);
+            affected.sort_unstable();
+            affected.dedup();
+            let entries: Vec<_> = affected.iter().map(|id| self.get_or_create(*id)).collect();
+            let mut guards = Vec::new();
+            let mut stale = None;
+            for entry in &entries {
+                let guard = entry.write().await?;
+                if guard.stale_scope.is_some() {
+                    stale = Some(entry.clone());
+                    break;
+                }
+                guards.push(guard);
+            }
+            if let Some(entry) = stale {
+                tx.rollback().await?;
+                drop(guards);
+                drop(entry.read().await?);
+                continue;
+            }
+            // Launch recovery before COMMIT can be cancelled. Its separate
+            // transaction waits on the scope row until the outcome is final.
+            for ((entry, state), account) in entries.iter().zip(&mut guards).zip(&affected) {
+                mark_stale(pool, scope, *account, entry, state);
+            }
+            tx.commit().await?;
+            drop(guards);
+            for entry in entries {
+                drop(entry.read().await?);
+            }
+            return Ok(());
+        }
+        anyhow::bail!("access change retry limit exceeded")
+    }
+}
+
+#[cfg(test)]
+fn mark_stale(
+    pool: &PgPool,
+    scope: Uuid,
+    account: Uuid,
+    entry: &Arc<AccessEntry>,
+    state: &mut AccessState,
+) {
+    state.generation += 1;
+    state.stale_scope = Some(scope);
+    entry.changes.send_replace(());
+    let (pool, entry, generation) = (pool.clone(), entry.clone(), state.generation);
+    tokio::spawn(async move {
+        if let Err(error) = reconcile(&pool, scope, account, &entry, generation).await {
+            tracing::warn!(%error, "access reconciliation failed");
+        }
+    });
+}
+
+async fn members<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    channel: Option<Uuid>,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT m.account_id FROM channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
+        .bind(channel).fetch_all(executor).await
+}
+
+async fn scope_transaction(pool: &PgPool, scope: Uuid) -> Result<Transaction<'static, Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '10s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout = '4s'")
+        .execute(&mut *tx)
+        .await?;
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM communities WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(scope)
+            .fetch_optional(&mut *tx)
+            .await?;
+    ensure!(found.is_some(), "access scope missing");
+    Ok(tx)
+}
+
+async fn reconcile(
+    pool: &PgPool,
+    scope: Uuid,
+    account: Uuid,
+    entry: &AccessEntry,
+    generation: u64,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result: Result<()> = async {
+                let mut tx = scope_transaction(pool, scope).await?;
+                let mut state = entry.write().await?;
+                if state.generation == generation && state.stale_scope == Some(scope) {
+                    if state.initialized {
+                        let channel = store::access_for_account(&mut *tx, account)
+                            .await?
+                            .map(|a| a.channel_id);
+                        let members = members(&mut *tx, channel).await?;
+                        tx.commit().await?;
+                        entry.refresh(&mut state, channel, members);
+                    } else {
+                        tx.commit().await?;
+                        state.stale_scope = None;
+                        entry.changes.send_replace(());
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            if result.is_ok() {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("access reconciliation timed out"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stable_entry_and_stale_read_fail_closed() {
+        let registry = AccessRegistry::default();
+        let account = Uuid::now_v7();
+        let entry = registry.get_or_create(account);
+        assert!(Arc::ptr_eq(&entry, &registry.get_or_create(account)));
+        let mut state = entry.write().await.unwrap();
+        entry.refresh(&mut state, Some(Uuid::now_v7()), vec![]);
+        state.stale_scope = Some(Uuid::now_v7());
+        state.generation += 1;
+        drop(state);
+        assert!(entry.read().await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_writer_is_cancelled_before_permission_lock() {
+        let entry = AccessRegistry::default().get_or_create(Uuid::now_v7());
+        let (abort, mut cancelled) = watch::channel(());
+        let _registration = entry.track(abort);
+        let reader = entry.clone();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _guard = reader.read().await.unwrap();
+            ready.send(()).unwrap();
+            cancelled.changed().await.unwrap();
+        });
+        started.await.unwrap();
+        let start = tokio::time::Instant::now();
+        let _guard = entry.write().await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+        task.await.unwrap();
+    }
+
+    async fn fixture(pool: &PgPool) -> (Uuid, Uuid, Vec<Uuid>) {
+        let scope = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
+            .bind(scope)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1,$2,'general')")
+            .bind(channel)
+            .bind(scope)
+            .execute(pool)
+            .await
+            .unwrap();
+        let accounts = vec![Uuid::now_v7(), Uuid::now_v7()];
+        for account in &accounts {
+            sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1,'Test')")
+                .bind(account)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        (scope, channel, accounts)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn first_connect_and_reconnect_wait_for_permission_outcome(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let account = accounts[0];
+        let registry = AccessRegistry::default();
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.get_or_create(account);
+        assert!(!entry.state.read().await.initialized);
+        for gain in [false, true] {
+            let mut tx = scope_transaction(&pool, scope).await.unwrap();
+            sqlx::query("UPDATE channel_members SET deleted_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE channel_id = $1 AND account_id = $2")
+                .bind(channel).bind(account).bind(gain).execute(&mut *tx).await.unwrap();
+            let mut state = entry.write().await.unwrap();
+            mark_stale(&pool, scope, account, &entry, &mut state);
+            drop(state);
+            let mut connecting = tokio::spawn({
+                let registry = registry.clone();
+                let pool = pool.clone();
+                async move { registry.initialize(&pool, account).await.unwrap() }
+            });
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut connecting)
+                    .await
+                    .is_err()
+            );
+            tx.commit().await.unwrap();
+            let connected = tokio::time::timeout(Duration::from_secs(5), connecting)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(Arc::ptr_eq(&entry, &connected));
+            assert_eq!(
+                connected.read().await.unwrap().channel_id,
+                gain.then_some(channel)
+            );
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_cancellation_mid_commit(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let account = accounts[0];
+        let registry = AccessRegistry::default();
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.initialize(&pool, account).await.unwrap();
+        sqlx::query("CREATE FUNCTION delay_membership_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675309); RETURN NEW; END $$")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE CONSTRAINT TRIGGER delay_membership_commit AFTER UPDATE ON channel_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_membership_commit()")
+            .execute(&pool).await.unwrap();
+        let mut blocker = pool.acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(8675309)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let mut tx = scope_transaction(&pool, scope).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+            .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
+        let mut guard = entry.write().await.unwrap();
+        mark_stale(&pool, scope, account, &entry, &mut guard);
+        let commit = tokio::spawn(async move {
+            tx.commit().await.unwrap();
+            drop(guard);
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted)")
+                    .bind(pid).fetch_one(&pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        commit.abort();
+        assert!(commit.await.unwrap_err().is_cancelled());
+        assert!(entry.state.read().await.stale_scope.is_some());
+        sqlx::query("SELECT pg_advisory_unlock(8675309)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        drop(blocker);
+        let state = entry.read().await.unwrap();
+        let actual = store::access_for_account(&pool, account)
+            .await
+            .unwrap()
+            .map(|a| a.channel_id);
+        assert_eq!(state.channel_id, actual);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_cancellation_after_marking_stale(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let account = accounts[0];
+        let registry = AccessRegistry::default();
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.initialize(&pool, account).await.unwrap();
+        let mut tx = scope_transaction(&pool, scope).await.unwrap();
+        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+            .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
+        let mut guard = entry.write().await.unwrap();
+        mark_stale(&pool, scope, account, &entry, &mut guard);
+        drop(guard);
+        // The original transaction remains unresolved, so recovery must wait.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), entry.read())
+                .await
+                .is_err()
+        );
+        drop(tx);
+        assert_eq!(entry.read().await.unwrap().channel_id, Some(channel));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_cancellation_before_step4(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let registry = AccessRegistry::default();
+        let account = accounts[0];
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.initialize(&pool, account).await.unwrap();
+        let reader = entry.read().await.unwrap();
+        {
+            let change = registry.change_membership(&pool, scope, channel, vec![account], false);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), change)
+                    .await
+                    .is_err()
+            );
+        }
+        drop(reader);
+        assert_eq!(entry.read().await.unwrap().channel_id, Some(channel));
+        assert!(entry.state.read().await.stale_scope.is_none());
+        assert!(
+            store::access_for_account(&pool, account)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_recompute_delayed_fail_closed(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let account = accounts[0];
+        let registry = AccessRegistry::default();
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.initialize(&pool, account).await.unwrap();
+        let mut tx = scope_transaction(&pool, scope).await.unwrap();
+        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+            .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
+        let mut state = entry.write().await.unwrap();
+        mark_stale(&pool, scope, account, &entry, &mut state);
+        // Keep the entry locked past commit to hold reconciliation back.
+        tx.commit().await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), entry.read())
+                .await
+                .is_err()
+        );
+        drop(state);
+        assert!(entry.read().await.unwrap().channel_id.is_none());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_no_deadlock_opposite_orders(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let other_scope = Uuid::now_v7();
+        let other_channel = Uuid::now_v7();
+        sqlx::query("INSERT INTO communities (id,slug) VALUES ($1,'other')")
+            .bind(other_scope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO channels (id,community_id,name) VALUES ($1,$2,'general')")
+            .bind(other_channel)
+            .bind(other_scope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let registry = AccessRegistry::default();
+        let mut reverse = accounts.clone();
+        reverse.reverse();
+        let (a, b) = tokio::join!(
+            registry.change_membership(&pool, scope, channel, accounts, true),
+            registry.change_membership(&pool, other_scope, other_channel, reverse, true)
+        );
+        a.unwrap();
+        b.unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn access_older_reconciliation_clears_newer(pool: PgPool) {
+        let (scope, channel, accounts) = fixture(&pool).await;
+        let account = accounts[0];
+        let other_scope = Uuid::now_v7();
+        let other_channel = Uuid::now_v7();
+        sqlx::query("INSERT INTO communities (id,slug) VALUES ($1,'other')")
+            .bind(other_scope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO channels (id,community_id,name) VALUES ($1,$2,'general')")
+            .bind(other_channel)
+            .bind(other_scope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let registry = AccessRegistry::default();
+        registry
+            .change_membership(&pool, scope, channel, vec![account], true)
+            .await
+            .unwrap();
+        let entry = registry.initialize(&pool, account).await.unwrap();
+        let mut tx = scope_transaction(&pool, scope).await.unwrap();
+        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+            .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
+        let mut state = entry.write().await.unwrap();
+        mark_stale(&pool, scope, account, &entry, &mut state);
+        let older = state.generation;
+        drop(state);
+        let other_registry = registry.clone();
+        let other_pool = pool.clone();
+        let change = tokio::spawn(async move {
+            other_registry
+                .change_membership(&other_pool, other_scope, other_channel, vec![account], true)
+                .await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), entry.read())
+                .await
+                .is_err()
+        );
+        assert!(!change.is_finished());
+        tx.commit().await.unwrap();
+        change.await.unwrap().unwrap();
+        assert!(entry.read().await.unwrap().channel_id.is_none());
+        let mut state = entry.write().await.unwrap();
+        state.generation += 1;
+        state.stale_scope = Some(other_scope);
+        let newer = state.generation;
+        drop(state);
+        reconcile(&pool, scope, account, &entry, older)
+            .await
+            .unwrap();
+        let state = entry.state.read().await;
+        assert_eq!(state.generation, newer);
+        assert_eq!(state.stale_scope, Some(other_scope));
+    }
+}

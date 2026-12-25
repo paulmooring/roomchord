@@ -127,22 +127,6 @@ impl TicketStore {
         (ticket, TICKET_TTL.as_secs())
     }
 
-    fn peek(&self, ticket: &str) -> Option<TicketMeta> {
-        let key = code_hash(ticket);
-        let mut tickets = self.tickets.lock().unwrap();
-        let now = Instant::now();
-        if let Some(existing) = tickets.get(&key)
-            && existing.expires_at > now
-        {
-            return Some(TicketMeta {
-                session_id: existing.session_id,
-                account_id: existing.account_id,
-            });
-        }
-        tickets.remove(&key);
-        None
-    }
-
     fn redeem(&self, ticket: &str) -> Option<TicketMeta> {
         let key = code_hash(ticket);
         let mut tickets = self.tickets.lock().unwrap();
@@ -622,8 +606,15 @@ impl Auth {
         self.tickets.issue(session_id, account_id)
     }
 
-    pub fn peek_ticket(&self, ticket: &str) -> Option<TicketMeta> {
-        self.tickets.peek(ticket)
+    #[cfg(test)]
+    pub fn expire_ticket(&self, ticket: &str) {
+        self.tickets
+            .tickets
+            .lock()
+            .unwrap()
+            .get_mut(&code_hash(ticket))
+            .unwrap()
+            .expires_at = Instant::now();
     }
 
     pub fn redeem_ticket(&self, ticket: &str) -> Option<TicketMeta> {

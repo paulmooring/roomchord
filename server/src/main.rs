@@ -56,6 +56,19 @@ async fn main() -> Result<()> {
         config.throttle_capacity,
     );
     auth.spawn_sweeper();
+    let purge_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            if let Err(error) = store::purge_deleted(&purge_pool).await {
+                tracing::warn!(%error, "entity tombstone purge failed");
+            }
+            if let Err(error) = chat::request::purge(&purge_pool).await {
+                tracing::warn!(%error, "request dedup purge failed");
+            }
+        }
+    });
 
     let revocation = revocation::Revocation::new(pool.clone());
     revocation.start();

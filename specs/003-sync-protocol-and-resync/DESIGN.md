@@ -45,7 +45,7 @@ The server waits 10 s for a `hello`, then closes. A request sent before `welcome
 | `ping` | — | `pong` | no |
 
 - **History paging**: `before_seq` and `after_seq` are mutually exclusive (passing both returns `bad_request`); omitting both requests the latest page. The server adds messages in seq order until adding the next one would make the encoded page exceed `target_chunk_bytes` or reach `limit`. A page always holds at least one message if any exist. `has_more` is true if messages remain in the requested direction; `next_seq` is the seq to pass as the next cursor. Pages are contiguous: no gaps or duplicates between consecutive pages.
-- **Message object** (used in `history_page.messages[]` and `message_created.data`): `{message_id, conversation_id, seq, author_account_id, body, created_at}` (UUIDv7 strings for IDs, RFC 3339 timestamp string for `created_at`).
+- **Message object** (used in `history_page.messages[]` and `message_created.data`): `{message_id, conversation_id, seq, author_account_id, body, created_at}` (UUIDv7 strings for IDs, RFC 3339 timestamp string for `created_at`). Migration 0004 assigns the migration transaction time to legacy messages whose original creation time was never stored. New messages use their insertion transaction time.
 - Specs 005–007 add their own requests (invitations, conversation management, threads, mark-read). Each new type states whether it is mutating; mutating requests use the idempotency rules in SYNC.md.
 
 Responses are `{type, request_id, ...}` or `{type: "error", request_id, code, message, retryable, retry_after_ms?}`. Session-level errors (not tied to a request) omit `request_id`: `{type: "error", code, message, retryable, retry_after_ms?}`.
@@ -69,7 +69,7 @@ snapshot_aborted { snapshot_id }   // access changed mid-delivery; a new snapsho
 
 ## Events (server → client)
 
-`event { kind, entity?: {type, key}, version?, data? }`. Kinds include `message_created`, `community_upserted`, `conversation_upserted`, `conversation_removed`, `participant_upserted`, `participant_removed`, `membership_upserted`, `membership_removed`, `role_upserted`, `role_removed`, `read_state_upserted`, `user_upserted`, plus `resync_required`. `entity.type` and `key` follow SYNC.md's entity table (a UUID string for single-key entities; an object of the key fields for composite keys). Later specs add more kinds under the rules in SYNC.md.
+`event { kind, entity?: {type, key}, version?, data? }`. Kinds include `message_created`, `community_upserted`, `conversation_upserted`, `conversation_removed`, `participant_upserted`, `participant_removed`, `membership_upserted`, `membership_removed`, `role_upserted`, `role_removed`, `read_state_upserted`, `user_upserted`, `user_removed`, plus `resync_required`. `entity.type` and `key` follow SYNC.md's entity table (a UUID string for single-key entities; an object of the key fields for composite keys). Later specs add more kinds under the rules in SYNC.md.
 
 - `message_created` carries `entity: {type: "conversation", key: "<conversation_id>"}` and `data` with the message object above (omitting `version`); it syncs by `seq`.
 - `*_upserted` carries `entity`, `version`, and `data` with the corresponding snapshot-item shape.

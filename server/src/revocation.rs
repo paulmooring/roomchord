@@ -18,12 +18,11 @@ pub struct Revocation {
 
 struct Inner {
     pool: PgPool,
-    live: Mutex<HashMap<Uuid, Live>>,
+    live: Mutex<HashMap<(Uuid, u64), Live>>,
     next_id: AtomicU64,
 }
 
 struct Live {
-    id: u64,
     account_id: Uuid,
     tx: watch::Sender<Option<String>>,
 }
@@ -38,12 +37,7 @@ pub struct LiveGuard {
 impl Drop for LiveGuard {
     fn drop(&mut self) {
         let mut live = self.revocation.inner.live.lock().unwrap();
-        if live
-            .get(&self.session_id)
-            .is_some_and(|entry| entry.id == self.live_id)
-        {
-            live.remove(&self.session_id);
-        }
+        live.remove(&(self.session_id, self.live_id));
     }
 }
 
@@ -77,20 +71,28 @@ impl Revocation {
     pub fn register(&self, session_id: Uuid, account_id: Uuid) -> LiveGuard {
         let (tx, rx) = watch::channel::<Option<String>>(None);
         let live_id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
-        self.inner.live.lock().unwrap().insert(
-            session_id,
-            Live {
-                id: live_id,
-                account_id,
-                tx,
-            },
-        );
+        self.inner
+            .live
+            .lock()
+            .unwrap()
+            .insert((session_id, live_id), Live { account_id, tx });
         LiveGuard {
             revocation: self.clone(),
             session_id,
             live_id,
             revoked: rx,
         }
+    }
+
+    #[cfg(test)]
+    pub fn live_count(&self, session_id: Uuid) -> usize {
+        self.inner
+            .live
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|(id, _)| *id == session_id)
+            .count()
     }
 
     async fn listen_forever(self) {
@@ -113,7 +115,20 @@ impl Revocation {
         // An immediate revalidation covers any revocations that committed
         // while the listener was down or reconnecting.
         self.sweep().await;
+        self.receive_notifications(listener).await
+    }
 
+    #[cfg(test)]
+    pub async fn start_listener_for_test(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<(), sqlx::Error>> {
+        let mut listener = PgListener::connect_with(&self.inner.pool).await.unwrap();
+        listener.listen("session_revoked").await.unwrap();
+        let this = self.clone();
+        tokio::spawn(async move { this.receive_notifications(listener).await })
+    }
+
+    async fn receive_notifications(&self, mut listener: PgListener) -> Result<(), sqlx::Error> {
         loop {
             match listener.try_recv().await {
                 Ok(Some(notification)) => {
@@ -141,13 +156,20 @@ impl Revocation {
             .unwrap()
             .iter()
             .filter(|(_, live)| live.account_id == account_id)
-            .map(|(session_id, _)| *session_id)
+            .map(|((session_id, _), _)| *session_id)
             .collect();
         self.revalidate(ids).await;
     }
 
     async fn sweep(&self) {
-        let ids: Vec<Uuid> = self.inner.live.lock().unwrap().keys().copied().collect();
+        let ids: Vec<Uuid> = self
+            .inner
+            .live
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|(session_id, _)| *session_id)
+            .collect();
         self.revalidate(ids).await;
     }
 
@@ -202,8 +224,10 @@ impl Revocation {
 
     fn signal(&self, session_id: Uuid, reason: &'static str) {
         let live = self.inner.live.lock().unwrap();
-        if let Some(entry) = live.get(&session_id) {
-            entry.tx.send_replace(Some(reason.to_string()));
+        for ((id, _), entry) in live.iter() {
+            if *id == session_id {
+                entry.tx.send_replace(Some(reason.to_string()));
+            }
         }
     }
 }

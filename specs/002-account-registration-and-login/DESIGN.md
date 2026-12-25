@@ -58,7 +58,17 @@ The operator CLI is a separate process, so revocation must cross processes. Post
 - **Signal**: every transaction that revokes sessions (logout, revoke, password change, reset, CLI) runs `NOTIFY session_revoked, '<account_id>'` inside the transaction. PostgreSQL delivers it only on commit.
 - **Listener**: the server keeps one `sqlx::postgres::PgListener` on `session_revoked`. On a notification it re-reads `revoked_at`/`expires_at` for that account's live sessions and closes revoked ones with `error {code: "session_revoked"}`. Target: closed within 2 s of commit.
 - **Missed notifications**: after the listener reconnects, and every 30 s as a backstop, the server re-validates all live sessions in one query (`WHERE id = ANY($live_ids) AND (revoked_at IS NOT NULL OR expires_at <= now())`) and closes any that fail.
-- **Handshake ordering**: on `hello` the server (1) registers the connection in the live-connection registry under its session id, (2) redeems the ticket and validates the session in PostgreSQL, (3) sends `welcome`. A revocation committed before step 2 fails validation; one committed after step 1 finds the connection in the registry. If step 2 fails, the connection is deregistered and closed.
+- **Handshake ordering** (canonical 8-step order, referenced by spec 003 DESIGN): on `hello` the server runs:
+  1. Check `versions` (if no overlap, send `unsupported_version` and close without redeeming the ticket).
+  2. Atomically remove the ticket from the in-memory map to obtain its `session_id` (if missing or expired, send `invalid_ticket` and close).
+  3. Register the connection in the live-connection registry under that `session_id`.
+  4. Validate the session in PostgreSQL using the session-validity predicate (if invalid, deregister and close with `session_revoked`, `session_expired`, or `invalid_ticket`).
+  5. Connect and initialize the account's access-registry entry (spec 003 SYNC, Authorization).
+  6. Send `welcome`.
+  7. Subscribe to the in-process event bus (spec 003 SYNC, Snapshot watermark).
+  8. Capture `access_epoch` and start the snapshot transaction (spec 003 SYNC).
+
+  A revocation committed before step 4 fails validation; one committed after step 3 finds the connection in the registry. If step 4 or 5 fails, the connection is deregistered and closed.
 - **Absolute expiry**: each connection arms a timer for its session's `expires_at` and closes with `session_expired` when it fires, independent of activity. Idle expiry cannot occur while the connection is open, because the open connection refreshes `last_used_at`.
 - **HTTPS**: every request validates the session in PostgreSQL.
 

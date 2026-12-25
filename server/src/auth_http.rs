@@ -72,8 +72,15 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut response =
-            (self.status, Json(serde_json::json!({ "error": self.code }))).into_response();
+        let mut body = serde_json::json!({
+            "code": self.code,
+            "message": self.code.replace('_', " "),
+            "retryable": self.retry_after.is_some(),
+        });
+        if let Some(seconds) = self.retry_after {
+            body["retry_after_ms"] = seconds.saturating_mul(1000).into();
+        }
+        let mut response = (self.status, Json(body)).into_response();
         if let Some(seconds) = self.retry_after
             && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
         {
@@ -437,4 +444,33 @@ async fn connect_ticket(
     let (_kind, _token, session) = require_session(&state.auth, &headers).await?;
     let (ticket, expires_in) = state.auth.issue_ticket(session.id, session.account_id);
     Ok(Json(ConnectTicketResponse { ticket, expires_in }).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn shared_error_envelope() {
+        let response = ApiError::ambiguous_credentials().into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"code":"ambiguous_credentials", "message":"ambiguous credentials", "retryable":false})
+        );
+
+        let response = ApiError::rate_limited(3).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "3");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"code":"rate_limited", "message":"rate limited", "retryable":true, "retry_after_ms":3000})
+        );
+    }
 }

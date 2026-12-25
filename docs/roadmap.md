@@ -68,3 +68,41 @@ The probe uses a plain WebSocket on loopback and shares its cursor and event han
 The application now has a local `#general` channel, operator-provisioned device sessions, authorized send and history, and a SolidJS client backed by Rust/WASM. The v1 WebSocket adapter carries application request IDs and resume cursors. The PostgreSQL integration check exercised concurrent identical sends, rejection of conflicting reuse, sequence order, and history after a cursor. A two-client Chrome smoke test verified invalid-token rejection, live delivery, duplicate acknowledgement without duplicate messages, reconnect after a server restart, and history recovery from a cursor.
 
 The application WebTransport adapter, native client packaging, production WSS, and end-user account registration remain separate implementation work.
+
+### 2026-12-23 · Spec 003 slice 2
+
+On macOS arm64 with Rust 1.100.1, workspace check, Clippy with warnings denied, formatting, and the non-ignored workspace tests passed. Coverage includes snapshot chunk sizing, version and sequence merging, and transaction visibility boundaries. The PostgreSQL integration tests for isolation, subscription timing, version allocation and tombstone purge are present but could not be executed locally.
+
+Snapshots project existing `#general` channel membership as community membership with empty role lists, and use an empty username for legacy accounts whose username is NULL. Snapshots are built in memory. The v2 bus is exercised through a same-process test publisher; production mutation publication and the access hand-off barrier are later slices.
+
+### 2026-12-24 · Spec 003 slices 1–2 follow-up
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed. The auth HTTP error envelope is covered by a running test, including retry delay. SQL-backed tests cover a user deleted during snapshot construction, a delayed upsert after a snapshot that reflects deletion, and upgrading populated legacy messages to stored timestamps. PostgreSQL and Docker were unavailable locally, so those database tests remain ignored and unexecuted. Legacy message timestamps use the migration transaction time; history serializes stored timestamps in UTC.
+
+### 2026-12-24 · Spec 003 slice 3
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (5 chat-core and 8 server tests). The database-free history tests exercise contiguous cache lookahead, duplicate merging, and the exact serialized byte boundary. Thirteen PostgreSQL history tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally. History keeps latest pages in ascending display order, traverses explicit before cursors in descending order, and refreshes the requested SQL range on cache invalidation. At this slice, uncached conversations retained only their sequence watermark.
+
+### 2026-12-24 · Spec 003 slice 4
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (7 chat-core and 8 server tests). The chat-core WASM target also passed cargo check. Eight new PostgreSQL dedup and request-status tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally.
+
+The v2 request layer stores the original acknowledgement and target metadata transactionally with the message append, and signals the affected audience on an uncertain commit. The v2 Rust pending queue accepts platform clock readings and actual transport hand-off notifications. Server-driven resnapshot and the final authorization barrier were completed in slices 5 and 6.
+
+### 2026-12-24 · Spec 003 slice 6 access barrier and browser cutover (complete)
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (7 chat-core and 14 server tests). Eleven additional PostgreSQL access tests compile and remain ignored and unexecuted. PostgreSQL is unavailable locally. The registry retains stable entries, blocks private hand-off while a change is unresolved, and uses scope-locked generation-specific reconciliation. The same-process membership writer is exercised through test fixtures pending production permission handlers.
+
+The browser and storage cutover (slice 6 and F3) is complete. V2 is the active sync contract. The browser obtains a fresh cookie-authenticated connect ticket on each connection and uses the v2 Rust snapshot, history recovery and pending-send state. The server accepts only v2 sessions, so all live messages use the same event bus. The legacy message request ID column and old persistence helpers remain temporarily for populated-schema compatibility and upgrade tests. New requests deduplicate through the v2 request table. Authenticated HTTPS browser smoke testing and populated PostgreSQL upgrade validation remain pending.
+
+### 2026-12-24 · Spec 003 blocking review fixes
+
+The v2 transport now abandons pending writes when hand-off is cancelled, and membership changes and message mutations serialize on the community scope. Live and snapshot hand-offs check entity audiences under the access barrier. Unknown-commit recovery waits for resolution of the original transaction before invalidating history and requesting a replacement snapshot. Explicit resnapshot requests restart the snapshot at most once per ten seconds per connection, with a retry delay for excess requests.
+
+Workspace check, Clippy with warnings denied, formatting, and workspace tests passed (8 chat-core and 16 server tests). The WASM target and frontend production build passed. The 55 PostgreSQL tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally.
+
+### 2026-12-24 · Spec 003 non-blocking review fixes
+
+Cold history reads now populate the server cache. The cache retains at most 64 conversations using least-recently-used eviction, including watermark-only entries, and at most 1,000 messages per conversation. Database-free tests exercise cold population, subsequent cache hits, recency updates, eviction and the message limit.
+
+On macOS arm64, workspace check, Clippy with warnings denied, formatting, and workspace tests passed (8 chat-core and 19 server tests). The 55 PostgreSQL tests compile and remain ignored and unexecuted because PostgreSQL is unavailable locally. One repeat run encountered a connection reset in the existing `hello_deadline` test; a subsequent full workspace test run passed.

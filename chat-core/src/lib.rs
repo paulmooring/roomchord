@@ -42,3 +42,6 @@ pub fn valid_body(body: &str) -> bool {
 
 mod client;
 pub use client::Client;
+
+pub mod v2;
+pub use v2::BrowserClient;

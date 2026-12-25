@@ -28,22 +28,24 @@ impl CertStore {
         *self.live.write().unwrap() = Some(Arc::new(key));
     }
 
-    // Used by the ACME manager in slice 2.
-    #[allow(dead_code)]
     pub fn set_challenge(&self, key: Option<CertifiedKey>) {
         *self.acme_challenge.write().unwrap() = key.map(Arc::new);
     }
 
-    #[allow(deprecated)] // Decision 028 uses the ring provider.
     pub fn load_pem(&self, cert: &[u8], key: &[u8]) -> Result<()> {
+        self.set_live(Self::parse_pem(cert, key)?);
+        Ok(())
+    }
+
+    #[allow(deprecated)] // Decision 028 uses the ring provider.
+    pub fn parse_pem(cert: &[u8], key: &[u8]) -> Result<CertifiedKey> {
         let chain = rustls_pemfile::certs(&mut &cert[..]).collect::<std::io::Result<Vec<_>>>()?;
         ensure!(!chain.is_empty(), "empty certificate chain");
         let key = rustls_pemfile::private_key(&mut &key[..])?.context("missing private key")?;
         let certified =
             CertifiedKey::from_der(chain, key, &rustls::crypto::ring::default_provider())?;
         certified.keys_match()?;
-        self.set_live(certified);
-        Ok(())
+        Ok(certified)
     }
 
     pub fn reload_pem(&self, cert_path: &Path, key_path: &Path) -> Result<()> {

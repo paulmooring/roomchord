@@ -1,4 +1,4 @@
-use std::{env, time::Duration};
+use std::{env, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -9,6 +9,7 @@ use axum::{
 };
 use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
 
+mod acme;
 mod admission;
 mod auth;
 mod auth_http;
@@ -86,7 +87,37 @@ async fn main() -> Result<()> {
         )
         .merge(auth_http::router(auth, config.trusted_proxy));
 
-    listener::serve(app, config).await
+    let acme = if let config::TransportMode::Acme {
+        domain,
+        email,
+        state_dir,
+        directory_url,
+    } = &config.transport_mode
+    {
+        let store = Arc::new(cert_store::CertStore::new(Some(domain.clone())));
+        let manager = acme::AcmeManager::new(
+            state_dir.clone(),
+            domain.clone(),
+            email.clone(),
+            directory_url.clone(),
+            store.clone(),
+        )?;
+        Some((store, manager))
+    } else {
+        None
+    };
+    let tcp = tokio::net::TcpListener::bind(config.listen_addr)
+        .await
+        .context("bind TCP listener")?;
+    let acme_store = acme.map(|(store, manager)| {
+        tokio::spawn(async move {
+            if let Err(error) = manager.run().await {
+                tracing::error!(%error, "ACME manager stopped");
+            }
+        });
+        store
+    });
+    listener::serve(app, config, tcp, acme_store).await
 }
 
 async fn health(State(pool): State<PgPool>) -> StatusCode {

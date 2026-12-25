@@ -166,10 +166,12 @@ fn redirect_app(origin: String) -> Router {
     })
 }
 
-pub async fn serve(app: Router, config: Config) -> Result<()> {
-    let tcp = TcpListener::bind(config.listen_addr)
-        .await
-        .context("bind TCP listener")?;
+pub async fn serve(
+    app: Router,
+    config: Config,
+    tcp: TcpListener,
+    acme_store: Option<Arc<CertStore>>,
+) -> Result<()> {
     let app = routes(app, &config)?.into_make_service_with_connect_info::<SocketAddr>();
     let mut tasks = FuturesUnordered::new();
     if let Some(address) = config.http_redirect_addr {
@@ -210,15 +212,9 @@ pub async fn serve(app: Router, config: Config) -> Result<()> {
                 axum::serve(listener.tap_io(|_| {}), app).await
             }));
         }
-        TransportMode::Acme {
-            domain,
-            email,
-            state_dir,
-            directory_url,
-        } => {
-            // Issuance and persisted certificate restoration are slice 2.
-            tracing::info!(%domain, %email, ?state_dir, %directory_url, "ACME listener awaiting certificate manager");
-            let listener = TlsListener::new(tcp, Arc::new(CertStore::new(Some(domain))))?;
+        TransportMode::Acme { .. } => {
+            let listener =
+                TlsListener::new(tcp, acme_store.context("missing ACME certificate store")?)?;
             tasks.push(tokio::spawn(async move {
                 axum::serve(listener.tap_io(|_| {}), app).await
             }));

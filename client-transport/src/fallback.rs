@@ -47,7 +47,11 @@ impl FallbackTransport {
         if try_wt {
             let attempt = timeout(WT_TIMEOUT, async {
                 let session = WebTransportSession::connect(&wt_uri, &roots).await?;
-                handshake(TransportSession::WebTransport(Box::new(session)), &ticket.ticket).await
+                handshake(
+                    TransportSession::WebTransport(Box::new(session)),
+                    &ticket.ticket,
+                )
+                .await
             })
             .await;
             match attempt {
@@ -68,7 +72,10 @@ impl FallbackTransport {
         let session = WebSocketSession::connect(&ws_uri, &roots).await?;
         timeout(
             Duration::from_secs(chat_core::v2::HELLO_TIMEOUT_SECS),
-            handshake(TransportSession::WebSocket(Box::new(session)), &ticket.ticket),
+            handshake(
+                TransportSession::WebSocket(Box::new(session)),
+                &ticket.ticket,
+            ),
         )
         .await?
     }

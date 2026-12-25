@@ -14,7 +14,7 @@ use crate::revocation::LiveGuard;
 use anyhow::{Result, ensure};
 use axum::{
     extract::{
-        State,
+        ConnectInfo, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -30,6 +30,8 @@ use crate::{auth::Auth, messages, revocation::Revocation, store};
 #[derive(Clone)]
 pub struct Chat {
     pool: PgPool,
+    admission: crate::admission::Admission,
+    trusted_proxy: bool,
     origin: HeaderValue,
     events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
     requests: request::RequestLayer,
@@ -58,6 +60,8 @@ impl Chat {
             request::RequestLayer::new(pool.clone(), events.clone(), history_cache.clone());
         Self {
             pool,
+            admission: crate::admission::Admission::new(32, 4096),
+            trusted_proxy: false,
             requests,
             origin,
             events,
@@ -78,10 +82,17 @@ impl Chat {
             response_gate: None,
         }
     }
+
+    pub fn with_admission(mut self, per_ip: u32, total: u32, trusted_proxy: bool) -> Self {
+        self.admission = crate::admission::Admission::new(per_ip, total);
+        self.trusted_proxy = trusted_proxy;
+        self
+    }
 }
 
 pub async fn upgrade(
     State(chat): State<Chat>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -91,11 +102,15 @@ pub async fn upgrade(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let ip = crate::auth_http::client_ip(&headers, peer, chat.trusted_proxy);
+    let Some(permit) = chat.admission.reserve(ip) else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     upgrade
         .max_frame_size(v2::ADAPTER_CAP)
         .max_message_size(v2::ADAPTER_CAP)
         .on_upgrade(move |mut socket| async move {
-            if let Err(error) = v2::dispatch(&chat, &mut socket).await {
+            if let Err(error) = v2::dispatch(&chat, &mut socket, permit).await {
                 tracing::debug!(%error, "chat connection ended");
             }
         })

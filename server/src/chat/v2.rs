@@ -16,6 +16,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 struct Transport<'a> {
     socket: &'a mut WebSocket,
     pending: bool,
+    permit: crate::admission::Permit,
 }
 
 impl Transport<'_> {
@@ -157,10 +158,15 @@ fn request_id(value: &Value) -> Option<Uuid> {
         .and_then(|id| id.parse().ok())
 }
 
-pub(super) async fn dispatch(chat: &Chat, socket: &mut WebSocket) -> Result<()> {
+pub(super) async fn dispatch(
+    chat: &Chat,
+    socket: &mut WebSocket,
+    permit: crate::admission::Permit,
+) -> Result<()> {
     let mut transport = Transport {
         socket,
         pending: false,
+        permit,
     };
     dispatch_transport(chat, &mut transport).await
 }
@@ -325,6 +331,7 @@ async fn run_session(
         },
     )
     .await?;
+    socket.permit.welcome();
     stage(chat, "subscribe");
     let mut coordinator = Backpressure::new();
     let mut subscription = chat.events.subscribe();
@@ -849,7 +856,14 @@ mod tests {
         let app = axum::Router::new()
             .route("/chat", axum::routing::get(super::super::upgrade))
             .with_state(chat);
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
         connect_async(format!("ws://{address}/chat"))
             .await
             .unwrap()
@@ -943,7 +957,10 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/test")
             .unwrap();
-        let mut client = connect(chat(pool)).await;
+        let chat = chat(pool).with_admission(1, 1, false);
+        let mut client = connect(chat.clone()).await;
+        let ip = "127.0.0.1".parse().unwrap();
+        assert!(chat.admission.reserve(ip).is_none());
         tokio::time::advance(Duration::from_secs(9)).await;
         send(
             &mut client,
@@ -953,6 +970,18 @@ mod tests {
         assert_eq!(response(&mut client).await["code"], "not_ready");
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(!matches!(client.next().await, Some(Ok(Frame::Text(_)))));
+        assert!(chat.admission.reserve(ip).is_some());
+        let client = connect(chat.clone()).await;
+        assert!(chat.admission.reserve(ip).is_none());
+        drop(client);
+        // Wait for the socket EOF to be observed by the server task.
+        for _ in 0..100 {
+            if chat.admission.reserve(ip).is_some() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("EOF did not release connection admission");
     }
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]

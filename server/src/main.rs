@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr, time::Duration};
+use std::{env, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -8,13 +8,15 @@ use axum::{
     routing::get,
 };
 use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
-use tokio::net::TcpListener;
 
+mod admission;
 mod auth;
 mod auth_http;
+mod cert_store;
 mod chat;
 mod cli;
 mod config;
+mod listener;
 mod messages;
 mod revocation;
 mod store;
@@ -44,9 +46,6 @@ async fn main() -> Result<()> {
         Some(_) => bail!("usage: server [admin create-owner|signup-code|reset-password]"),
     }
 
-    let listener = TcpListener::bind(("127.0.0.1", 3000))
-        .await
-        .context("bind development HTTP listener")?;
     let origin = HeaderValue::from_str(&config.chat_origin).context("invalid CHAT_ORIGIN")?;
 
     let auth = auth::Auth::new(
@@ -77,22 +76,17 @@ async fn main() -> Result<()> {
         .route("/health", get(health).with_state(pool.clone()))
         .route(
             "/chat",
-            get(chat::upgrade).with_state(chat::Chat::new(
-                pool.clone(),
-                origin,
-                auth.clone(),
-                revocation,
-            )),
+            get(chat::upgrade).with_state(
+                chat::Chat::new(pool.clone(), origin, auth.clone(), revocation).with_admission(
+                    config.transport_max_pre_auth_per_ip,
+                    config.transport_max_connections,
+                    config.trusted_proxy,
+                ),
+            ),
         )
         .merge(auth_http::router(auth, config.trusted_proxy));
 
-    tracing::info!(address = %listener.local_addr()?, "development server listening");
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .context("serve HTTP")
+    listener::serve(app, config).await
 }
 
 async fn health(State(pool): State<PgPool>) -> StatusCode {

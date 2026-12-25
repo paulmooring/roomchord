@@ -10,6 +10,8 @@ use tokio::time::{Instant, timeout_at};
 // frames/messages are framing failures handled by the WebSocket adapter.
 pub(super) const ADAPTER_CAP: usize = 2 * v2::MAX_FRAME_BYTES;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(25);
+const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 // A cancelled send may leave bytes buffered inside tungstenite. Once a send
 // starts, teardown is forbidden until that send has successfully flushed.
@@ -21,14 +23,14 @@ struct Transport<'a> {
 }
 
 enum Socket<'a> {
-    Ws(&'a mut WebSocket),
+    Ws(&'a mut WebSocket, watch::Sender<Instant>),
     Wt(Box<crate::transport::wt::Control>),
 }
 
 impl Transport<'_> {
     async fn send_json(&mut self, json: axum::body::Bytes) -> Result<()> {
         match &mut self.socket {
-            Socket::Ws(socket) => {
+            Socket::Ws(socket, _) => {
                 tracked_send(
                     &mut self.pending,
                     socket.send(Message::Text(json.try_into()?)),
@@ -134,8 +136,12 @@ pub(crate) fn decode(text: &str) -> Inbound {
 
 async fn receive(socket: &mut Socket<'_>) -> Inbound {
     match socket {
-        Socket::Ws(socket) => loop {
-            match socket.recv().await {
+        Socket::Ws(socket, activity) => loop {
+            let message = socket.recv().await;
+            if matches!(message, Some(Ok(_))) {
+                activity.send_replace(Instant::now());
+            }
+            match message {
                 Some(Ok(Message::Text(text))) => return decode(text.as_str()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 None | Some(Ok(Message::Close(_))) => return Inbound::Closed,
@@ -171,7 +177,7 @@ async fn close(socket: &mut Transport<'_>, code: ErrorCode) -> Result<()> {
     }
     teardown_if_clean(socket.pending, async {
         write(socket, &error(code, None)).await?;
-        if let Socket::Ws(socket) = &mut socket.socket {
+        if let Socket::Ws(socket, _) = &mut socket.socket {
             socket.send(Message::Close(None)).await?;
         }
         Ok(())
@@ -191,18 +197,61 @@ pub(super) async fn dispatch(
     socket: &mut WebSocket,
     permit: crate::admission::Permit,
 ) -> Result<()> {
+    let (activity, mut idle) = watch::channel(Instant::now());
     let mut transport = Transport {
-        socket: Socket::Ws(socket),
+        socket: Socket::Ws(socket, activity),
         pending: false,
         permit,
         requests: tokio::task::JoinSet::new(),
     };
-    dispatch_transport(
-        chat,
-        &mut transport,
-        Instant::now() + Duration::from_secs(v2::HELLO_TIMEOUT_SECS),
-    )
+    tokio::select! {
+        biased;
+        _ = watch_idle(&mut idle) => {},
+        result = dispatch_transport(
+            chat,
+            &mut transport,
+            Instant::now() + Duration::from_secs(v2::HELLO_TIMEOUT_SECS),
+        ) => return result,
+    }
+    transport.requests.shutdown().await;
+    teardown_if_clean(transport.pending, async {
+        if let Socket::Ws(socket, _) = &mut transport.socket {
+            socket.send(Message::Close(None)).await?;
+        }
+        Ok(())
+    })
     .await
+}
+
+async fn watch_idle(activity: &mut watch::Receiver<Instant>) {
+    loop {
+        let deadline = *activity.borrow_and_update() + WS_IDLE_TIMEOUT;
+        tokio::select! {
+            biased;
+            _ = activity.changed() => {},
+            _ = tokio::time::sleep_until(deadline) => return,
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn websocket_idle_deadline_tracks_inbound_activity() {
+    let (activity, mut idle) = watch::channel(Instant::now());
+    let watchdog = watch_idle(&mut idle);
+    tokio::pin!(watchdog);
+    assert!(
+        timeout(Duration::from_secs(59), &mut watchdog)
+            .await
+            .is_err()
+    );
+    activity.send_replace(Instant::now());
+    assert!(
+        timeout(Duration::from_secs(59), &mut watchdog)
+            .await
+            .is_err()
+    );
+    assert!(timeout(Duration::from_secs(2), &mut watchdog).await.is_ok());
 }
 
 pub(crate) async fn dispatch_wt(
@@ -412,6 +461,8 @@ async fn run_session(
     let mut subscription = chat.events.subscribe();
     let mut touch = tokio::time::interval(Duration::from_secs(3600));
     touch.tick().await;
+    let mut ping = tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut rebuilds = 0;
     'resync: loop {
         changes.borrow_and_update();
@@ -438,6 +489,11 @@ async fn run_session(
                         continue 'resync;
                     }
                 }
+                _ = ping.tick(), if matches!(socket.socket, Socket::Ws(..)) => {
+                    if let Socket::Ws(ws, _) = &mut socket.socket {
+                        timeout(WRITE_TIMEOUT, tracked_send(&mut socket.pending, ws.send(Message::Ping(Default::default())))).await??;
+                    }
+                }
                 _ = touch.tick() => {
                     if chat.auth.validate_session_id(session.id).await?.is_none() {
                         return invalid_session(chat, session.id).await.map(Some);
@@ -448,13 +504,13 @@ async fn run_session(
                     Inbound::Closed => return Ok(None),
                     Inbound::Error(code, true, _) => return Ok(Some(code)),
                     Inbound::Error(code, false, id) => {
-                        let stream = match &mut socket.socket { Socket::Wt(control) => control.response.take(), Socket::Ws(_) => None };
+                        let stream = match &mut socket.socket { Socket::Wt(control) => control.response.take(), Socket::Ws(..) => None };
                         respond(socket, stream, &error(code, id)).await?;
                     },
                     Inbound::Json(value) => {
                         let stream = match &mut socket.socket {
                             Socket::Wt(control) => control.response.take(),
-                            Socket::Ws(_) => None,
+                            Socket::Ws(..) => None,
                         };
                         if value["type"] == "resnapshot"
                             && let Ok(ClientMessage::Resnapshot { request_id }) = serde_json::from_value::<ClientMessage>(value.clone())

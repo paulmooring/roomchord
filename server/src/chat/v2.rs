@@ -688,7 +688,7 @@ async fn current_audience(
     .fetch_optional(&chat.pool)
     .await?;
     let rows: Vec<(Uuid, bool)> = sqlx::query_as(
-        "SELECT a.id, a.deleted_at IS NULL FROM channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL"
+        "SELECT a.id, a.deleted_at IS NULL FROM public_channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL"
     ).bind(channel).fetch_all(&chat.pool).await?;
     let (members, deleted_members): (Vec<_>, Vec<_>) =
         rows.into_iter().partition(|(_, active)| *active);
@@ -1259,6 +1259,70 @@ mod tests {
         }
         panic!("EOF did not release connection admission");
     }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn bootstrapped_owner_snapshot_and_message(pool: PgPool) -> Result<()> {
+        let password = "a secure test password";
+        let hash = crate::auth::hash_password(password)?;
+        crate::cli::bootstrap_owner(&pool, "Ada", "ada", &hash, "Named").await?;
+        let account: Uuid = sqlx::query_scalar(
+            "SELECT owner_account_id FROM communities WHERE name = 'Named' AND approval_required",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let channel = crate::store::access_for_account(&pool, account)
+            .await?
+            .unwrap()
+            .channel_id;
+        let chat = chat(pool.clone());
+        let (session, _) = chat
+            .auth
+            .login("ada", password, "test")
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mut client = connect(chat.clone()).await;
+        let (ticket, _) = chat.auth.issue_ticket(session.id, account);
+        send(&mut client, hello(&ticket, 2)).await;
+        assert_eq!(response(&mut client).await["type"], "welcome");
+        let mut visible = false;
+        loop {
+            let frame = response(&mut client).await;
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+            if let Some(conversations) = frame["conversations"].as_array() {
+                visible |= conversations.iter().any(|c| c["id"] == channel.to_string());
+            }
+        }
+        assert!(visible);
+        let request_id = Uuid::now_v7();
+        send(&mut client, json!({"type":"send_message","request_id":request_id,"conversation_id":channel,"body":"hello"})).await;
+        loop {
+            let frame = response(&mut client).await;
+            if frame["type"] == "ack" {
+                assert_eq!(frame["request_id"], request_id.to_string());
+                assert_eq!(frame["seq"], 1);
+                break;
+            }
+            assert_eq!(frame["type"], "event");
+        }
+        let history_id = Uuid::now_v7();
+        send(
+            &mut client,
+            json!({"type":"history","request_id":history_id,"conversation_id":channel,"limit":10}),
+        )
+        .await;
+        loop {
+            let frame = response(&mut client).await;
+            if frame["request_id"] == history_id.to_string() {
+                assert_eq!(frame["type"], "history_page");
+                assert_eq!(frame["messages"][0]["body"], "hello");
+                break;
+            }
+            assert_eq!(frame["type"], "event");
+        }
+        Ok(())
+    }
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
     async fn snapshot_filters_buffered_and_delayed_events(pool: PgPool) -> Result<()> {
@@ -1332,10 +1396,7 @@ mod tests {
         let session = Uuid::now_v7();
         let community = Uuid::now_v7();
         let channel = Uuid::now_v7();
-        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
-            .bind(community)
-            .execute(&pool)
-            .await?;
+        crate::store::fixture_community(&pool, community, "local").await?;
         sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
             .bind(channel)
             .bind(community)
@@ -1346,7 +1407,7 @@ mod tests {
                 .bind(id)
                 .execute(&pool)
                 .await?;
-            sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+            sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1), $2)")
                 .bind(channel)
                 .bind(id)
                 .execute(&pool)
@@ -1448,7 +1509,7 @@ mod tests {
             .collect();
         actual.sort();
         let expected: Vec<(Uuid, String, i64)> = sqlx::query_as(
-            "SELECT id, display_name, version FROM accounts WHERE deleted_at IS NULL ORDER BY id",
+            "SELECT a.id, a.display_name, a.version FROM accounts a JOIN community_members m ON a.id = m.account_id WHERE a.deleted_at IS NULL AND m.deleted_at IS NULL ORDER BY a.id",
         )
         .fetch_all(&pool)
         .await?;
@@ -1862,7 +1923,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO channel_members (channel_id, account_id) SELECT $1, unnest($2::uuid[])",
+            "INSERT INTO community_members (community_id, account_id) SELECT (SELECT community_id FROM channels WHERE id = $1), unnest($2::uuid[])",
         )
         .bind(channel)
         .bind(&members)
@@ -2518,9 +2579,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
-            .bind(community)
-            .execute(&pool)
+        crate::store::fixture_community(&pool, community, "local")
             .await
             .unwrap();
         sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
@@ -2529,7 +2588,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1), $2)")
             .bind(channel)
             .bind(account)
             .execute(&pool)

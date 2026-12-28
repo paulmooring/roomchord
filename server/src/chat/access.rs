@@ -152,10 +152,10 @@ impl AccessRegistry {
             let mut tx = scope_transaction(pool, scope).await?;
             for account in &accounts {
                 if gain {
-                    sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1,$2) ON CONFLICT (channel_id, account_id) DO UPDATE SET deleted_at = NULL")
+                    sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1),$2) ON CONFLICT (community_id, account_id) DO UPDATE SET deleted_at = NULL")
                         .bind(channel).bind(account).execute(&mut *tx).await?;
                 } else {
-                    sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+                    sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
                         .bind(channel).bind(account).execute(&mut *tx).await?;
                 }
             }
@@ -219,7 +219,7 @@ async fn members<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     channel: Option<Uuid>,
 ) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar("SELECT m.account_id FROM channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
+    sqlx::query_scalar("SELECT m.account_id FROM public_channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
         .bind(channel).fetch_all(executor).await
 }
 
@@ -319,9 +319,7 @@ mod tests {
     async fn fixture(pool: &PgPool) -> (Uuid, Uuid, Vec<Uuid>) {
         let scope = Uuid::now_v7();
         let channel = Uuid::now_v7();
-        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
-            .bind(scope)
-            .execute(pool)
+        crate::store::fixture_community(pool, scope, "local")
             .await
             .unwrap();
         sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1,$2,'general')")
@@ -355,7 +353,7 @@ mod tests {
         assert!(!entry.state.read().await.initialized);
         for gain in [false, true] {
             let mut tx = scope_transaction(&pool, scope).await.unwrap();
-            sqlx::query("UPDATE channel_members SET deleted_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE channel_id = $1 AND account_id = $2")
+            sqlx::query("UPDATE community_members SET deleted_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
                 .bind(channel).bind(account).bind(gain).execute(&mut *tx).await.unwrap();
             let mut state = entry.write().await.unwrap();
             mark_stale(&pool, scope, account, &entry, &mut state);
@@ -396,7 +394,7 @@ mod tests {
         let entry = registry.initialize(&pool, account).await.unwrap();
         sqlx::query("CREATE FUNCTION delay_membership_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675309); RETURN NEW; END $$")
             .execute(&pool).await.unwrap();
-        sqlx::query("CREATE CONSTRAINT TRIGGER delay_membership_commit AFTER UPDATE ON channel_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_membership_commit()")
+        sqlx::query("CREATE CONSTRAINT TRIGGER delay_membership_commit AFTER UPDATE ON community_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_membership_commit()")
             .execute(&pool).await.unwrap();
         let mut blocker = pool.acquire().await.unwrap();
         sqlx::query("SELECT pg_advisory_lock(8675309)")
@@ -408,7 +406,7 @@ mod tests {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut guard = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut guard);
@@ -452,7 +450,7 @@ mod tests {
             .unwrap();
         let entry = registry.initialize(&pool, account).await.unwrap();
         let mut tx = scope_transaction(&pool, scope).await.unwrap();
-        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut guard = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut guard);
@@ -510,7 +508,7 @@ mod tests {
             .unwrap();
         let entry = registry.initialize(&pool, account).await.unwrap();
         let mut tx = scope_transaction(&pool, scope).await.unwrap();
-        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut state = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut state);
@@ -531,9 +529,7 @@ mod tests {
         let (scope, channel, accounts) = fixture(&pool).await;
         let other_scope = Uuid::now_v7();
         let other_channel = Uuid::now_v7();
-        sqlx::query("INSERT INTO communities (id,slug) VALUES ($1,'other')")
-            .bind(other_scope)
-            .execute(&pool)
+        crate::store::fixture_community(&pool, other_scope, "other")
             .await
             .unwrap();
         sqlx::query("INSERT INTO channels (id,community_id,name) VALUES ($1,$2,'general')")
@@ -560,9 +556,7 @@ mod tests {
         let account = accounts[0];
         let other_scope = Uuid::now_v7();
         let other_channel = Uuid::now_v7();
-        sqlx::query("INSERT INTO communities (id,slug) VALUES ($1,'other')")
-            .bind(other_scope)
-            .execute(&pool)
+        crate::store::fixture_community(&pool, other_scope, "other")
             .await
             .unwrap();
         sqlx::query("INSERT INTO channels (id,community_id,name) VALUES ($1,$2,'general')")
@@ -578,7 +572,7 @@ mod tests {
             .unwrap();
         let entry = registry.initialize(&pool, account).await.unwrap();
         let mut tx = scope_transaction(&pool, scope).await.unwrap();
-        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut state = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut state);

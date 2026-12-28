@@ -305,7 +305,7 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1), $2)")
             .bind(channel)
             .bind(id)
             .execute(pool)
@@ -317,9 +317,7 @@ mod tests {
     async fn setup(pool: PgPool) -> (RequestLayer, Uuid, Uuid) {
         let community = Uuid::now_v7();
         let channel = Uuid::now_v7();
-        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
-            .bind(community)
-            .execute(&pool)
+        crate::store::fixture_community(&pool, community, "local")
             .await
             .unwrap();
         sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
@@ -487,7 +485,7 @@ mod tests {
         let mut tx = layer.pool.begin().await.unwrap();
         sqlx::query("SELECT g.id FROM communities g JOIN channels c ON c.community_id = g.id WHERE c.id = $1 FOR NO KEY UPDATE OF g")
             .bind(channel).execute(&mut *tx).await.unwrap();
-        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE channel_id = $1 AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let worker = tokio::spawn({
             let layer = layer.clone();
@@ -569,8 +567,11 @@ mod tests {
                 .unwrap(),
             RequestOutcome::Conflict { .. }
         ));
+        let other = Uuid::now_v7();
+        sqlx::query("INSERT INTO channels (id, community_id, name, access_mode) SELECT $1, community_id, 'other', 'scoped' FROM channels WHERE id = $2")
+            .bind(other).bind(channel).execute(&layer.pool).await.unwrap();
         assert!(matches!(
-            send(&layer, account, Uuid::now_v7(), id).await,
+            send(&layer, account, other, id).await,
             RequestOutcome::Conflict { .. }
         ));
         assert!(matches!(
@@ -640,7 +641,7 @@ mod tests {
         let (layer, account, channel) = setup(pool).await;
         let id = Uuid::now_v7();
         send(&layer, account, channel, id).await;
-        sqlx::query("UPDATE channel_members SET deleted_at = now() WHERE account_id = $1")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE account_id = $1")
             .bind(account)
             .execute(&layer.pool)
             .await

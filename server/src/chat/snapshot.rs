@@ -62,7 +62,7 @@ pub(super) async fn build(
     };
     let channel: Option<(Uuid, Uuid, String, String, i64, i64, i64)> = sqlx::query_as(
         "SELECT c.id, g.id, c.name, g.slug, c.version, g.version, coalesce(s.last_sequence, 0)
-         FROM channel_members m JOIN channels c ON c.id = m.channel_id
+         FROM public_channel_members m JOIN channels c ON c.id = m.channel_id
          JOIN communities g ON g.id = c.community_id
          LEFT JOIN message_sequences s ON s.channel_id = c.id
          WHERE m.account_id = $1 AND g.slug = 'local' AND c.name = 'general'
@@ -89,7 +89,7 @@ pub(super) async fn build(
             last_seq,
         });
         let members: Vec<(Uuid, String, i64, i64)> = sqlx::query_as(
-            "SELECT a.id, a.display_name, a.version, m.version FROM channel_members m
+            "SELECT a.id, a.display_name, a.version, m.version FROM public_channel_members m
              JOIN accounts a ON a.id = m.account_id
              WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY a.id"
         ).bind(id).fetch_all(&mut **tx).await?;

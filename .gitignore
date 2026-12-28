@@ -9,6 +9,8 @@
 .env
 .env.*
 !.env.example
+.venv/
+.python-version
 # Editor and OS files
 .DS_Store
 *.swp

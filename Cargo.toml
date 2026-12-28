@@ -1,5 +1,5 @@
 [workspace]
-members = ["chat-core", "server"]
+members = ["chat-core", "client-transport", "server"]
 resolver = "3"
 
 [workspace.package]

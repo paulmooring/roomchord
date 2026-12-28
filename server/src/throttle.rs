@@ -252,7 +252,7 @@ impl Throttle {
     }
 }
 
-fn ip_key(ip: IpAddr) -> IpAddr {
+pub(crate) fn ip_key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(address) => {
             let mut octets = address.octets();

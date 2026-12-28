@@ -218,7 +218,7 @@ async fn require_session(
     Ok((kind, token, session))
 }
 
-fn client_ip(headers: &HeaderMap, addr: SocketAddr, trusted_proxy: bool) -> IpAddr {
+pub(crate) fn client_ip(headers: &HeaderMap, addr: SocketAddr, trusted_proxy: bool) -> IpAddr {
     if trusted_proxy
         && let Some(value) = headers
             .get("x-forwarded-for")

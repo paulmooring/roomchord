@@ -1,0 +1,11 @@
+# .dockerignore for the Roomchord production image
+target/
+**/node_modules/
+**/dist/
+web/src/generated/
+.env
+.env.*
+.git
+.aider*
+*.swp
+.DS_Store

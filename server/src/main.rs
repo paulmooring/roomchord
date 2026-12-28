@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr, time::Duration};
+use std::{env, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -8,17 +8,21 @@ use axum::{
     routing::get,
 };
 use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
-use tokio::net::TcpListener;
 
+mod acme;
+mod admission;
 mod auth;
 mod auth_http;
+mod cert_store;
 mod chat;
 mod cli;
 mod config;
+mod listener;
 mod messages;
 mod revocation;
 mod store;
 mod throttle;
+mod transport;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -44,9 +48,6 @@ async fn main() -> Result<()> {
         Some(_) => bail!("usage: server [admin create-owner|signup-code|reset-password]"),
     }
 
-    let listener = TcpListener::bind(("127.0.0.1", 3000))
-        .await
-        .context("bind development HTTP listener")?;
     let origin = HeaderValue::from_str(&config.chat_origin).context("invalid CHAT_ORIGIN")?;
 
     let auth = auth::Auth::new(
@@ -73,26 +74,47 @@ async fn main() -> Result<()> {
     let revocation = revocation::Revocation::new(pool.clone());
     revocation.start();
 
+    let chat = chat::Chat::new(pool.clone(), origin, auth.clone(), revocation).with_admission(
+        config.transport_max_pre_auth_per_ip,
+        config.transport_max_connections,
+        config.trusted_proxy,
+    );
     let app = Router::new()
         .route("/health", get(health).with_state(pool.clone()))
-        .route(
-            "/chat",
-            get(chat::upgrade).with_state(chat::Chat::new(
-                pool.clone(),
-                origin,
-                auth.clone(),
-                revocation,
-            )),
-        )
+        .route("/chat", get(chat::upgrade).with_state(chat.clone()))
         .merge(auth_http::router(auth, config.trusted_proxy));
 
-    tracing::info!(address = %listener.local_addr()?, "development server listening");
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .context("serve HTTP")
+    let acme = if let config::TransportMode::Acme {
+        domain,
+        email,
+        state_dir,
+        directory_url,
+    } = &config.transport_mode
+    {
+        let store = Arc::new(cert_store::CertStore::new(Some(domain.clone())));
+        let manager = acme::AcmeManager::new(
+            state_dir.clone(),
+            domain.clone(),
+            email.clone(),
+            directory_url.clone(),
+            store.clone(),
+        )?;
+        Some((store, manager))
+    } else {
+        None
+    };
+    let tcp = tokio::net::TcpListener::bind(config.listen_addr)
+        .await
+        .context("bind TCP listener")?;
+    let acme_store = acme.map(|(store, manager)| {
+        tokio::spawn(async move {
+            if let Err(error) = manager.run().await {
+                tracing::error!(%error, "ACME manager stopped");
+            }
+        });
+        store
+    });
+    listener::serve(app, config, tcp, acme_store, chat).await
 }
 
 async fn health(State(pool): State<PgPool>) -> StatusCode {

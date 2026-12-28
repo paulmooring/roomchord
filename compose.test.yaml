@@ -1,0 +1,23 @@
+# Disposable PostgreSQL for the Roomchord test suite.
+#
+# Usage:
+#   docker compose -f compose.test.yaml up -d   # start postgres
+#   docker compose -f compose.test.yaml down     # stop and remove (no persistent volume)
+#
+# This project is intentionally separate from the root compose.yaml (the
+# persistent dev database) and is torn down after every test run.
+services:
+  postgres:
+    image: postgres:19.0
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+      POSTGRES_DB: chat
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "chat", "-d", "chat"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports:
+      - "127.0.0.1:5433:5432"
+    # No named volume: fully disposable. Data is lost on `down`.

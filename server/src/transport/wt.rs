@@ -375,11 +375,11 @@ mod tests {
     async fn live_listener_framing_and_path() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let (client, address, task) = fixture(32).await;
-            let bad_url: url::Url = format!("https://localhost:{}/wrong", address.port())
+            let bad_url: url::Url = format!("https://127.0.0.1:{}/wrong", address.port())
                 .parse()
                 .unwrap();
             assert!(matches!(client.connect(bad_url).await, Err(web_transport_quinn::ClientError::HttpError(web_transport_quinn::ConnectError::ErrorStatus(response))) if response.status == StatusCode::NOT_FOUND));
-            let url: url::Url = format!("https://localhost:{}/chat", address.port())
+            let url: url::Url = format!("https://127.0.0.1:{}/chat", address.port())
                 .parse()
                 .unwrap();
             let request = web_transport_quinn::proto::ConnectRequest::new(url.clone())
@@ -428,7 +428,7 @@ mod tests {
     async fn live_frame_boundaries() {
         tokio::time::timeout(Duration::from_secs(15), async {
             let (client, address, task) = fixture(32).await;
-            let url: url::Url = format!("https://localhost:{}/chat", address.port())
+            let url: url::Url = format!("https://127.0.0.1:{}/chat", address.port())
                 .parse()
                 .unwrap();
             let session = client.connect(url.clone()).await.unwrap();
@@ -478,7 +478,7 @@ mod tests {
     async fn live_admission_and_stream_capacity() {
         tokio::time::timeout(Duration::from_secs(15), async {
             let (client, address, task) = fixture(1).await;
-            let url: url::Url = format!("https://localhost:{}/chat", address.port())
+            let url: url::Url = format!("https://127.0.0.1:{}/chat", address.port())
                 .parse()
                 .unwrap();
             let session = client.connect(url.clone()).await.unwrap();
@@ -526,7 +526,7 @@ mod tests {
     async fn live_rejects_application_uni_and_trailing_request() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let (client, address, task) = fixture(32).await;
-            let url: url::Url = format!("https://localhost:{}/chat", address.port())
+            let url: url::Url = format!("https://127.0.0.1:{}/chat", address.port())
                 .parse()
                 .unwrap();
             for uni in [false, true] {
@@ -562,7 +562,7 @@ mod tests {
             let store = Arc::new(CertStore::new(None));
             store.load_pem(cert.cert.pem().as_bytes(), cert.signing_key.serialize_pem().as_bytes()).unwrap();
             let endpoint = bind("127.0.0.1:0".parse().unwrap(), store).unwrap();
-            let url: url::Url = format!("https://localhost:{}/chat", endpoint.local_addr().unwrap().port()).parse().unwrap();
+            let url: url::Url = format!("https://127.0.0.1:{}/chat", endpoint.local_addr().unwrap().port()).parse().unwrap();
             let mut server = web_transport_quinn::Server::new(endpoint);
             let mut transport = quinn::TransportConfig::default();
             transport.stream_receive_window(1024u32.into());
@@ -602,42 +602,46 @@ mod tests {
 
     #[tokio::test]
     async fn zero_quic_uni_credit_prevents_http3_settings() {
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let store = Arc::new(CertStore::new(None));
-        store
-            .load_pem(
-                cert.cert.pem().as_bytes(),
-                cert.signing_key.serialize_pem().as_bytes(),
-            )
-            .unwrap();
-        let mut config = server_config(store).unwrap();
-        let mut transport = quinn::TransportConfig::default();
-        transport.max_concurrent_uni_streams(0u32.into());
-        config.transport_config(Arc::new(transport));
-        let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
-        let client = web_transport_quinn::ClientBuilder::new()
-            .with_server_certificates(vec![cert.cert.der().clone()])
-            .unwrap();
-        let url: url::Url = format!(
-            "https://localhost:{}/chat",
-            endpoint.local_addr().unwrap().port()
-        )
-        .parse()
-        .unwrap();
-        let (client_result, server_result) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(1), client.connect(url)),
-            async {
-                // TLS succeeds; the HTTP/3 SETTINGS exchange cannot complete.
-                let connection = endpoint.accept().await.unwrap().await.unwrap();
-                tokio::time::timeout(
-                    Duration::from_millis(500),
-                    web_transport_quinn::Request::accept(connection),
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let store = Arc::new(CertStore::new(None));
+            store
+                .load_pem(
+                    cert.cert.pem().as_bytes(),
+                    cert.signing_key.serialize_pem().as_bytes(),
                 )
-                .await
-            }
-        );
-        assert!(server_result.is_err());
-        // Dropping the timed-out server handshake can close the client early.
-        assert!(!matches!(client_result, Ok(Ok(_))));
+                .unwrap();
+            let mut config = server_config(store).unwrap();
+            let mut transport = quinn::TransportConfig::default();
+            transport.max_concurrent_uni_streams(0u32.into());
+            config.transport_config(Arc::new(transport));
+            let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+            let client = web_transport_quinn::ClientBuilder::new()
+                .with_server_certificates(vec![cert.cert.der().clone()])
+                .unwrap();
+            let url: url::Url = format!(
+                "https://127.0.0.1:{}/chat",
+                endpoint.local_addr().unwrap().port()
+            )
+            .parse()
+            .unwrap();
+            let (client_result, server_result) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(1), client.connect(url)),
+                async {
+                    // TLS succeeds; the HTTP/3 SETTINGS exchange cannot complete.
+                    let connection = endpoint.accept().await.unwrap().await.unwrap();
+                    tokio::time::timeout(
+                        Duration::from_millis(500),
+                        web_transport_quinn::Request::accept(connection),
+                    )
+                    .await
+                }
+            );
+            assert!(server_result.is_err());
+            // Dropping the timed-out server handshake can close the client early.
+            assert!(!matches!(client_result, Ok(Ok(_))));
+        })
+        .await
+        .unwrap();
     }
 }

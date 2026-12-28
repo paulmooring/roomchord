@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -13,9 +13,10 @@ use crate::store;
 
 #[derive(Default)]
 pub(super) struct AccessState {
-    pub channel_id: Option<Uuid>,
+    pub community_permissions: HashMap<Uuid, crate::rbac::Permissions>,
+    pub visible_conversation_ids: HashSet<Uuid>,
+    pub peers: HashSet<Uuid>,
     pub epoch: u64,
-    members: Vec<Uuid>,
     initialized: bool,
     generation: u64,
     stale_scope: Option<Uuid>,
@@ -71,10 +72,19 @@ impl AccessEntry {
         mark_stale(pool, Uuid::now_v7(), account, self, &mut state);
     }
 
-    fn refresh(&self, state: &mut AccessState, channel: Option<Uuid>, members: Vec<Uuid>) {
-        if state.channel_id != channel || state.members != members {
-            state.channel_id = channel;
-            state.members = members;
+    fn refresh(&self, state: &mut AccessState, policy: store::PolicyAccess) {
+        let visible: HashSet<_> = policy
+            .channel_permissions
+            .iter()
+            .filter_map(|(&id, &mask)| (mask & crate::rbac::VIEW_CHANNEL != 0).then_some(id))
+            .collect();
+        if state.community_permissions != policy.community_permissions
+            || state.visible_conversation_ids != visible
+            || state.peers != policy.peers
+        {
+            state.community_permissions = policy.community_permissions;
+            state.visible_conversation_ids = visible;
+            state.peers = policy.peers;
             state.epoch += 1;
         }
         state.initialized = true;
@@ -126,14 +136,29 @@ impl AccessRegistry {
                 continue;
             }
             if !state.initialized {
-                let channel = store::access_for_account(&mut *connection, account)
-                    .await?
-                    .map(|a| a.channel_id);
-                let members = members(&mut *connection, channel).await?;
-                entry.refresh(&mut state, channel, members);
+                let policy = store::policy_access(&mut *connection, account).await?;
+                entry.refresh(&mut state, policy);
             }
             return Ok(entry.clone());
         }
+    }
+
+    #[cfg(test)]
+    pub async fn commit_policy_change(
+        &self,
+        pool: &PgPool,
+        scope: Uuid,
+        account: Uuid,
+        tx: Transaction<'static, Postgres>,
+    ) -> Result<()> {
+        let entry = self.get_or_create(account);
+        let mut state = entry.write().await?;
+        ensure!(state.stale_scope.is_none(), "access already stale");
+        mark_stale(pool, scope, account, &entry, &mut state);
+        tx.commit().await?;
+        drop(state);
+        drop(entry.read().await?);
+        Ok(())
     }
 
     // Membership writers are currently only exercised by same-process tests.
@@ -215,15 +240,19 @@ fn mark_stale(
     });
 }
 
+#[cfg(test)]
 async fn members<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     channel: Option<Uuid>,
 ) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar("SELECT m.account_id FROM public_channel_members m JOIN accounts a ON a.id = m.account_id WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
+    sqlx::query_scalar("SELECT m.account_id FROM community_members m JOIN channels c ON c.community_id = m.community_id JOIN accounts a ON a.id = m.account_id WHERE c.id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
         .bind(channel).fetch_all(executor).await
 }
 
-async fn scope_transaction(pool: &PgPool, scope: Uuid) -> Result<Transaction<'static, Postgres>> {
+pub(super) async fn scope_transaction(
+    pool: &PgPool,
+    scope: Uuid,
+) -> Result<Transaction<'static, Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '10s'")
         .execute(&mut *tx)
@@ -254,12 +283,9 @@ async fn reconcile(
                 let mut state = entry.write().await?;
                 if state.generation == generation && state.stale_scope == Some(scope) {
                     if state.initialized {
-                        let channel = store::access_for_account(&mut *tx, account)
-                            .await?
-                            .map(|a| a.channel_id);
-                        let members = members(&mut *tx, channel).await?;
+                        let policy = store::policy_access(&mut *tx, account).await?;
                         tx.commit().await?;
-                        entry.refresh(&mut state, channel, members);
+                        entry.refresh(&mut state, policy);
                     } else {
                         tx.commit().await?;
                         state.stale_scope = None;
@@ -290,7 +316,7 @@ mod tests {
         let entry = registry.get_or_create(account);
         assert!(Arc::ptr_eq(&entry, &registry.get_or_create(account)));
         let mut state = entry.write().await.unwrap();
-        entry.refresh(&mut state, Some(Uuid::now_v7()), vec![]);
+        entry.refresh(&mut state, store::PolicyAccess::default());
         state.stale_scope = Some(Uuid::now_v7());
         state.generation += 1;
         drop(state);
@@ -375,8 +401,13 @@ mod tests {
                 .unwrap();
             assert!(Arc::ptr_eq(&entry, &connected));
             assert_eq!(
-                connected.read().await.unwrap().channel_id,
-                gain.then_some(channel)
+                connected
+                    .read()
+                    .await
+                    .unwrap()
+                    .visible_conversation_ids
+                    .contains(&channel),
+                gain
             );
         }
     }
@@ -431,11 +462,11 @@ mod tests {
             .unwrap();
         drop(blocker);
         let state = entry.read().await.unwrap();
-        let actual = store::access_for_account(&pool, account)
-            .await
-            .unwrap()
-            .map(|a| a.channel_id);
-        assert_eq!(state.channel_id, actual);
+        let actual = store::policy_access(&pool, account).await.unwrap();
+        assert_eq!(
+            state.visible_conversation_ids.contains(&channel),
+            actual.visible(channel)
+        );
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -462,7 +493,14 @@ mod tests {
                 .is_err()
         );
         drop(tx);
-        assert_eq!(entry.read().await.unwrap().channel_id, Some(channel));
+        assert!(
+            entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -486,7 +524,14 @@ mod tests {
             );
         }
         drop(reader);
-        assert_eq!(entry.read().await.unwrap().channel_id, Some(channel));
+        assert!(
+            entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
         assert!(entry.state.read().await.stale_scope.is_none());
         assert!(
             store::access_for_account(&pool, account)
@@ -520,7 +565,14 @@ mod tests {
                 .is_err()
         );
         drop(state);
-        assert!(entry.read().await.unwrap().channel_id.is_none());
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -593,7 +645,14 @@ mod tests {
         assert!(!change.is_finished());
         tx.commit().await.unwrap();
         change.await.unwrap().unwrap();
-        assert!(entry.read().await.unwrap().channel_id.is_none());
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
         let mut state = entry.write().await.unwrap();
         state.generation += 1;
         state.stale_scope = Some(other_scope);

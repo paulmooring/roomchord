@@ -164,10 +164,35 @@ pub struct Membership {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Role {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_kind: Option<String>,
     pub id: Uuid,
     pub community_id: Uuid,
     pub name: String,
     pub permissions: Value,
+    pub version: i64,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RoleScope {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub role_id: Uuid,
+    pub scope_type: String,
+    pub scope_id: Uuid,
+    pub permissions: Vec<String>,
+    pub version: i64,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JoinRequest {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub account_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub status: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<String>,
     pub version: i64,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -196,6 +221,10 @@ pub struct SnapshotLists {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<Role>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_scopes: Vec<RoleScope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub join_requests: Vec<JoinRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_states: Vec<ReadState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<User>,
@@ -214,6 +243,10 @@ pub enum EventKind {
     MembershipRemoved,
     RoleUpserted,
     RoleRemoved,
+    RoleScopeUpserted,
+    RoleScopeRemoved,
+    JoinRequestUpserted,
+    JoinRequestRemoved,
     ReadStateUpserted,
     UserUpserted,
     UserRemoved,

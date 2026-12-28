@@ -143,9 +143,11 @@ impl RequestLayer {
             ).bind(account).bind(request_id).fetch_one(&mut *tx).await?;
             let result = if stored_hash != hash.as_slice() {
                 RequestOutcome::Conflict { request_id }
-            } else if store::access_for_account(&mut *tx, account)
-                .await?
-                .is_some_and(|a| a.channel_id == target)
+            } else if serde_json::from_value::<Uuid>(response["conversation_id"].clone()).ok()
+                == Some(target)
+                && store::policy_access(&mut *tx, account)
+                    .await?
+                    .visible(target)
             {
                 RequestOutcome::Duplicate {
                     request_id,
@@ -157,12 +159,26 @@ impl RequestLayer {
             tx.rollback().await?;
             return Ok(result);
         }
-        let Some(access) = store::access_for_account(&mut *tx, account)
-            .await?
-            .filter(|a| a.channel_id == target)
-        else {
+        let policy = store::policy_access(&mut *tx, account).await?;
+        if !policy
+            .channel_permissions
+            .get(&target)
+            .copied()
+            .is_some_and(crate::rbac::can_send)
+        {
             tx.rollback().await?;
             return Ok(RequestOutcome::Forbidden);
+        }
+        let author = sqlx::query_scalar(
+            "SELECT display_name FROM accounts WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(account)
+        .fetch_one(&mut *tx)
+        .await?;
+        let access = store::Access {
+            account_id: account,
+            channel_id: target,
+            author,
         };
         let message = op(&mut tx, &access, &body).await?;
         let response = serde_json::to_value(ServerMessage::Ack {
@@ -201,6 +217,7 @@ impl RequestLayer {
         }
         let _ = self.events.send(BusEvent {
             xid,
+            routing: super::snapshot::Audience::Conversation(target),
             audience,
             message: event,
         });
@@ -230,6 +247,7 @@ impl RequestLayer {
         self.cache.clear(target);
         let _ = self.events.send(BusEvent {
             xid,
+            routing: super::snapshot::Audience::Conversation(target),
             audience,
             message: json!({"type":"event","kind":"resync_required"}),
         });
@@ -253,23 +271,24 @@ impl RequestLayer {
         let rows: Vec<(Uuid, Value)> = sqlx::query_as(
             "SELECT request_id, response FROM request_dedup WHERE account_id = $1 AND request_id = ANY($2)",
         ).bind(account).bind(ids).fetch_all(&self.pool).await?;
-        let access = store::access_for_account(&self.pool, account).await?;
+        let access = store::policy_access(&self.pool, account).await?;
         let mut results = Vec::with_capacity(ids.len());
         for &request_id in ids {
             let (status, response, target) = match rows.iter().find(|(id, _)| *id == request_id) {
                 None => (RequestStatus::NotFound, None, None),
                 Some((_, stored)) => {
-                    let target: Uuid = serde_json::from_value(stored["conversation_id"].clone())?;
-                    if access.as_ref().is_some_and(|a| a.channel_id == target) {
+                    let target =
+                        serde_json::from_value::<Uuid>(stored["conversation_id"].clone()).ok();
+                    if target.is_some_and(|target| access.visible(target)) {
                         (
                             RequestStatus::Completed,
                             Some(Box::new(serde_json::from_value(
                                 stored["response"].clone(),
                             )?)),
-                            Some(target),
+                            target,
                         )
                     } else {
-                        (RequestStatus::Forbidden, None, Some(target))
+                        (RequestStatus::Forbidden, None, target)
                     }
                 }
             };

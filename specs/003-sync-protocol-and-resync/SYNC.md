@@ -13,7 +13,9 @@ Parent: [README](./README.md) · Decision 027 · Wire format: [DESIGN.md](./DESI
   | `participant` | `(conversation_id, account_id)` | participation in a `dm` / `group_dm` conversation (absent for channels and threads) | `conversation_id` |
   | `membership` | `(community_id, account_id)` | the account's roles in that community | `community_id` |
   | `role` | `role_id` | name, permissions | `community_id` |
-  | `read_state` | `(conversation_id, account_id)` | `read_seq` | owning `account_id` only |
+  | `role_scope` | `role_scope_id` | community_id, role_id, scope_type, scope_id, permissions[] | active community members |
+  | `join_request` | `join_request_id` | community_id, account_id, username, display_name, status, created_at, reviewed_at? | applicant or current approve_members holder |
+  | `read_state` | `(conversation_id, account_id)` | `read_seq` | owning `account_id` with conversation visibility |
   | `user` | `account_id` | display name, other public profile fields | accounts sharing a community or DM/group-DM with `account_id` (plus `account_id` itself) |
 
   `last_seq` changes with every message and is not versioned: within one snapshot's lifetime, the client takes the maximum it has seen (from the snapshot, `message_created` or history).

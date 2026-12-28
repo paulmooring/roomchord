@@ -20,6 +20,7 @@ pub(super) enum SessionState {
 
 pub(super) struct OutboundItem {
     pub xid: u64,
+    pub routing: super::snapshot::Audience,
     pub encoded: Bytes,
 }
 
@@ -155,6 +156,7 @@ mod tests {
     fn item(bytes: usize) -> OutboundItem {
         OutboundItem {
             xid: 1,
+            routing: crate::chat::snapshot::Audience::Missing,
             encoded: vec![0; bytes].into(),
         }
     }

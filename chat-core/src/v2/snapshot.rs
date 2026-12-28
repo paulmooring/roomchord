@@ -70,6 +70,8 @@ impl SnapshotState {
         add!(participants, "participant");
         add!(memberships, "membership");
         add!(roles, "role");
+        add!(role_scopes, "role_scope");
+        add!(join_requests, "join_request");
         add!(read_states, "read_state");
         add!(users, "user");
         Ok(())
@@ -95,6 +97,10 @@ impl SnapshotState {
             EventKind::MembershipRemoved => ("membership", true),
             EventKind::RoleUpserted => ("role", false),
             EventKind::RoleRemoved => ("role", true),
+            EventKind::RoleScopeUpserted => ("role_scope", false),
+            EventKind::RoleScopeRemoved => ("role_scope", true),
+            EventKind::JoinRequestUpserted => ("join_request", false),
+            EventKind::JoinRequestRemoved => ("join_request", true),
             EventKind::ReadStateUpserted => ("read_state", false),
             EventKind::UserUpserted => ("user", false),
             EventKind::UserRemoved => ("user", true),
@@ -115,6 +121,14 @@ impl SnapshotState {
         let key = wire_key(expected, &entity.key)?;
         let version = version.ok_or(SnapshotError)?;
         if removed {
+            if matches!(expected, "role_scope" | "join_request")
+                && !data
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .is_some_and(|data| data.is_empty())
+            {
+                return Err(SnapshotError);
+            }
             if self.versions.get(&key).is_none_or(|known| version > *known) {
                 self.versions.insert(key.clone(), version);
                 self.entities.remove(&key);
@@ -123,6 +137,16 @@ impl SnapshotState {
             let data = data.ok_or(SnapshotError)?;
             if entity_key(expected, &data)? != key || data["version"].as_i64() != Some(version) {
                 return Err(SnapshotError);
+            }
+            match expected {
+                "role_scope" => {
+                    serde_json::from_value::<RoleScope>(data.clone()).map_err(|_| SnapshotError)?;
+                }
+                "join_request" => {
+                    serde_json::from_value::<JoinRequest>(data.clone())
+                        .map_err(|_| SnapshotError)?;
+                }
+                _ => {}
             }
             self.upsert(expected, data)?;
         }
@@ -340,4 +364,114 @@ mod tests {
             assert_eq!(client.state.last_seq(id), Some(15));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn new_role_scope_event_is_versioned() {
+    use serde_json::json;
+    let id = Uuid::now_v7();
+    let community = Uuid::now_v7();
+    let snapshot = Uuid::now_v7();
+    let account =
+        json!({"account_id":id,"username":"ada","display_name":"Ada","is_instance_owner":false});
+    for (kind, list, item) in [
+        (
+            "role_scope",
+            "role_scopes",
+            json!({"id":id,"community_id":community,"role_id":id,"scope_type":"channel","scope_id":id,"permissions":["view_channel"],"version":1}),
+        ),
+        (
+            "join_request",
+            "join_requests",
+            json!({"id":id,"community_id":community,"account_id":id,"username":"ada","display_name":"Ada","status":"pending","created_at":"2026-12-28T00:00:00Z","version":1}),
+        ),
+    ] {
+        let mut reducer = SnapshotReducer::default();
+        let begin = json!({"type":"snapshot_begin","snapshot_id":snapshot,"account":account});
+        let mut chunk = json!({"type":"snapshot_chunk","snapshot_id":snapshot,"index":0});
+        chunk[list] = json!([item]);
+        let end = json!({"type":"snapshot_end","snapshot_id":snapshot,"chunk_count":1});
+        let apply = |reducer: &mut SnapshotReducer, value: Value| {
+            reducer.receive(serde_json::from_value(value).unwrap())
+        };
+        let event = |removed: bool, version: i64| {
+            let mut data = item.clone();
+            data["version"] = json!(version);
+            json!({"type":"event","kind":format!("{kind}_{}",if removed {"removed"} else {"upserted"}),"entity":{"type":kind,"key":id},"version":version,"data":if removed {json!({})} else {data}})
+        };
+        apply(&mut reducer, begin.clone()).unwrap();
+        apply(&mut reducer, chunk.clone()).unwrap();
+        assert_eq!(reducer.state.entities().count(), 0);
+        apply(&mut reducer, end.clone()).unwrap();
+        assert_eq!(reducer.state.entities().count(), 1);
+        apply(&mut reducer, event(true, 2)).unwrap();
+        for version in [1, 2] {
+            apply(&mut reducer, event(false, version)).unwrap();
+        }
+        assert_eq!(reducer.state.entities().count(), 0);
+        apply(&mut reducer, begin.clone()).unwrap();
+        apply(&mut reducer, chunk.clone()).unwrap();
+        apply(&mut reducer, event(false, 3)).unwrap();
+        apply(
+            &mut reducer,
+            json!({"type":"snapshot_aborted","snapshot_id":snapshot}),
+        )
+        .unwrap();
+        apply(&mut reducer, event(false, 2)).unwrap();
+        assert_eq!(reducer.state.entities().count(), 0);
+        apply(&mut reducer, event(false, 3)).unwrap();
+        assert_eq!(reducer.state.entities().count(), 1);
+        apply(&mut reducer, event(true, 3)).unwrap();
+        assert_eq!(reducer.state.entities().count(), 1);
+        apply(&mut reducer, begin.clone()).unwrap();
+        apply(&mut reducer, chunk.clone()).unwrap();
+        apply(&mut reducer, end.clone()).unwrap();
+        assert_eq!(reducer.state.entities().next().unwrap().1["version"], 1);
+        let mut mismatched = event(false, 4);
+        mismatched["data"]["version"] = json!(5);
+        assert!(apply(&mut reducer, mismatched).is_err());
+
+        // Freeze the pre-slice role shape and event-kind fallback.
+        #[derive(Deserialize)]
+        struct LegacyRole {
+            id: Uuid,
+            community_id: Uuid,
+            name: String,
+            permissions: Value,
+            version: i64,
+        }
+        #[derive(Deserialize)]
+        struct LegacyLists {
+            #[serde(default)]
+            roles: Vec<LegacyRole>,
+            #[serde(default)]
+            communities: Vec<Community>,
+        }
+        #[derive(Deserialize, PartialEq, Debug)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyEvent {
+            RoleUpserted,
+            #[serde(other)]
+            Unknown,
+        }
+        chunk["roles"] = json!([{"id":id,"community_id":community,"system_kind":"user","name":"User","permissions":["view_channel"],"version":7}]);
+        chunk["communities"] = json!([{"id":community,"name":"Home","settings":{"approval_required":true},"version":8}]);
+        let legacy: LegacyLists = serde_json::from_value(chunk).unwrap();
+        assert_eq!(legacy.roles.len(), 1);
+        let role = &legacy.roles[0];
+        assert_eq!(
+            (role.id, role.community_id, role.name.as_str(), role.version),
+            (id, community, "User", 7)
+        );
+        assert_eq!(role.permissions, json!(["view_channel"]));
+        assert_eq!(legacy.communities[0].settings["approval_required"], true);
+        let legacy: LegacyEvent = serde_json::from_value(event(false, 5)["kind"].clone()).unwrap();
+        assert_eq!(legacy, LegacyEvent::Unknown);
+    }
+    let old: SnapshotLists=serde_json::from_value(json!({"communities":[{"id":community,"name":"Home","settings":{},"version":1}],"roles":[{"id":id,"community_id":community,"name":"User","permissions":[],"version":1}]})).unwrap();
+    assert!(old.role_scopes.is_empty() && old.join_requests.is_empty());
+    assert!(old.roles[0].system_kind.is_none());
+    let serialized = serde_json::to_value(old).unwrap();
+    assert!(serialized.get("role_scopes").is_none() && serialized.get("join_requests").is_none());
 }

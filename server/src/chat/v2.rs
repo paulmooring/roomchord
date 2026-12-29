@@ -2861,6 +2861,438 @@ mod tests {
         member_mutations(pool, true).await;
     }
 
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_https_invitation_flow(pool: PgPool) -> Result<()> {
+        https_invitation_flow(pool, false).await
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_https_invitation_flow(pool: PgPool) -> Result<()> {
+        https_invitation_flow(pool, true).await
+    }
+
+    #[allow(deprecated)]
+    async fn https_invitation_flow(pool: PgPool, wt: bool) -> Result<()> {
+        use axum::{
+            body::Bytes,
+            http::{Request, StatusCode},
+            serve::ListenerExt,
+        };
+        use http_body_util::{BodyExt, Full};
+        let (mut chat, ordinary, channel) = history_fixture(pool.clone()).await;
+        let commit_gate = Arc::new(tokio::sync::Semaphore::new(100));
+        chat.requests.after_commit = Some(commit_gate.clone());
+        let (scope,owner):(Uuid,Uuid)=sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1").bind(channel).fetch_one(&pool).await?;
+        activate_fixture_owner(&pool, scope, owner).await;
+        let applicant = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Applicant','Applicant','applicant')").bind(applicant).execute(&pool).await?;
+        let owner_secret = crate::auth::new_token();
+        let applicant_secret = crate::auth::new_token();
+        for (account, secret) in [(owner, &owner_secret), (applicant, &applicant_secret)] {
+            sqlx::query("INSERT INTO sessions(id,account_id,token_hash,device_label,expires_at) VALUES($1,$2,$3,'test',now()+interval '1 day')").bind(Uuid::now_v7()).bind(account).bind(crate::auth::token_hash(secret)).execute(&pool).await?;
+        }
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let store = Arc::new(crate::cert_store::CertStore::new(None));
+        store.load_pem(
+            cert.cert.pem().as_bytes(),
+            cert.signing_key.serialize_pem().as_bytes(),
+        )?;
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = tcp.local_addr()?;
+        let listener = crate::listener::TlsListener::new(tcp, store)?;
+        let app = crate::auth_http::router(chat.auth.clone(), false, chat.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener.tap_io(|_| {}),
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone())?;
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                "localhost".try_into()?,
+                tokio::net::TcpStream::connect(addr).await?,
+            )
+            .await?;
+        let (mut http, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await?;
+        let connection = tokio::spawn(connection);
+        let request = |path: &str, secret: &str, body: Value| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", "localhost")
+                .header("x-roomchord-client", "native");
+            if !secret.is_empty() {
+                builder = builder.header("authorization", format!("Bearer {secret}"));
+            }
+            builder
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap()
+        };
+        let mod_account = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Mod')")
+            .bind(mod_account)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(mod_account)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO member_roles(community_id,account_id,role_id) SELECT $1,$2,id FROM roles WHERE community_id=$1 AND system_kind='mod'").bind(scope).bind(mod_account).execute(&pool).await?;
+        let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut reviewer = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        reviewer.finish_snapshot().await;
+        let (_, ticket) = wt_ticket(&chat, mod_account, 3600).await;
+        let mut moderator = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        moderator.finish_snapshot().await;
+        let (_, ticket) = wt_ticket(&chat, ordinary, 3600).await;
+        let mut user = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        user.finish_snapshot().await;
+        let (_, ticket) = wt_ticket(&chat, applicant, 3600).await;
+        let mut candidate = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        candidate.finish_snapshot().await;
+        let outsider = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Outsider','Outsider','outsider')").bind(outsider).execute(&pool).await?;
+        let outsider_secret = crate::auth::new_token();
+        sqlx::query("INSERT INTO sessions(id,account_id,token_hash,device_label,expires_at) VALUES($1,$2,$3,'test',now()+interval '1 day')").bind(Uuid::now_v7()).bind(outsider).bind(crate::auth::token_hash(&outsider_secret)).execute(&pool).await?;
+        let (_, ticket) = wt_ticket(&chat, outsider, 3600).await;
+        let mut unrelated = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        unrelated.finish_snapshot().await;
+        let mut events = chat.events.subscribe();
+        let path = format!("/api/v1/communities/{scope}/invites");
+        for approve in [false, true] {
+            let response = http
+                .send_request(request(
+                    &path,
+                    &owner_secret,
+                    json!({"kind":"direct","username":"Applicant"}),
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let invite: Value =
+                serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+            let response = http
+                .send_request(request(
+                    &format!(
+                        "/api/v1/invites/incoming/{}/accept",
+                        invite["id"].as_str().unwrap()
+                    ),
+                    &applicant_secret,
+                    Value::Null,
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let status: Value =
+                serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+            assert_eq!(status["status"], "pending");
+            let event = reviewer.next().await;
+            assert_eq!(event["kind"], "join_request_upserted");
+            assert_eq!(event["data"]["status"], "pending");
+            assert_eq!(candidate.next().await, event);
+            assert_eq!(moderator.next().await, event);
+            let history = || json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":10});
+            assert_eq!(
+                mutation_reply(&mut candidate, history()).await["code"],
+                "forbidden"
+            );
+            let response = http
+                .send_request(request(
+                    &format!(
+                        "/api/v1/communities/{scope}/join-requests/{}/{}",
+                        event["data"]["id"].as_str().unwrap(),
+                        if approve { "approve" } else { "reject" }
+                    ),
+                    &owner_secret,
+                    Value::Null,
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            response.into_body().collect().await?;
+            if !approve {
+                let pending_event = events.recv().await?;
+                assert_eq!(pending_event.message["data"]["status"], "pending");
+                let mut delayed = events.recv().await?;
+                assert_eq!(delayed.message["data"]["status"], "rejected");
+                let event = reviewer.next().await;
+                assert_eq!(event["data"]["status"], "rejected");
+                assert_eq!(candidate.next().await, event);
+                assert_eq!(moderator.next().await, event);
+                assert_eq!(
+                    mutation_reply(&mut candidate, history()).await["code"],
+                    "forbidden"
+                );
+                // A later allowed event establishes that the unrelated member
+                // saw neither private request event on its control writer.
+                assert_eq!(mutation_reply(&mut reviewer,json!({"type":"send_message","request_id":Uuid::now_v7(),"conversation_id":channel,"body":"visible"})).await["type"],"ack");
+                assert_eq!(user.next().await["kind"], "message_created");
+                assert_eq!(reviewer.next().await["kind"], "message_created");
+                assert_eq!(moderator.next().await["kind"], "message_created");
+                // The outsider's own later event fences both earlier private
+                // events on the same control writer.
+                let response = http
+                    .send_request(request(
+                        &path,
+                        &owner_secret,
+                        json!({"kind":"direct","username":"Outsider"}),
+                    ))
+                    .await?;
+                assert_eq!(response.status(), StatusCode::CREATED);
+                let invite: Value =
+                    serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+                let response = http
+                    .send_request(request(
+                        &format!(
+                            "/api/v1/invites/incoming/{}/accept",
+                            invite["id"].as_str().unwrap()
+                        ),
+                        &outsider_secret,
+                        Value::Null,
+                    ))
+                    .await?;
+                assert_eq!(response.status(), StatusCode::OK);
+                response.into_body().collect().await?;
+                let event = unrelated.next().await;
+                assert_eq!(event["kind"], "join_request_upserted");
+                assert_eq!(event["data"]["account_id"], json!(outsider));
+                assert_eq!(reviewer.next().await, event);
+                assert_eq!(moderator.next().await, event);
+                drop(candidate);
+                let (_, ticket) = wt_ticket(&chat, applicant, 3600).await;
+                candidate = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+                let mut rejected = false;
+                loop {
+                    let frame = candidate.next().await;
+                    if frame["type"] == "snapshot_end" {
+                        break;
+                    }
+                    if let Some(rows) = frame["join_requests"].as_array() {
+                        rejected |= rows.iter().any(|row| row["status"] == "rejected");
+                    }
+                    assert!(frame["communities"].as_array().is_none_or(Vec::is_empty));
+                }
+                assert!(rejected);
+                // Simulate delayed publication of the actual committed event
+                // to the reconnecting applicant. Its snapshot already saw it.
+                delayed.audience = vec![applicant];
+                chat.events.send(delayed)?;
+            } else {
+                for client in [&mut candidate, &mut reviewer, &mut user, &mut moderator] {
+                    let mut saw_member = false;
+                    loop {
+                        let frame = client.next().await;
+                        if let Some(rows) = frame["memberships"].as_array() {
+                            saw_member |=
+                                rows.iter().any(|row| row["account_id"] == json!(applicant));
+                        }
+                        if frame["type"] == "snapshot_end" {
+                            break;
+                        }
+                    }
+                    assert!(saw_member);
+                }
+                assert_eq!(
+                    mutation_reply(&mut candidate, history()).await["type"],
+                    "history_page"
+                );
+            }
+        }
+        assert_eq!(mutation_reply(&mut reviewer,json!({"type":"update_community","request_id":Uuid::now_v7(),"community_id":scope,"settings":{"approval_required":false}})).await["type"],"community_updated");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM join_requests WHERE account_id=$1 AND status='pending'"
+            )
+            .bind(outsider)
+            .fetch_one(&pool)
+            .await?,
+            1
+        );
+        // An immediate registration must have access on its very first
+        // connection, and existing peers must see the new roster.
+        let response = http
+            .send_request(request(
+                &path,
+                &owner_secret,
+                json!({"kind":"link","max_uses":1}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let invite: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let token = invite["share_url"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        let response=http.send_request(request("/api/v1/auth/register","",json!({"username":"Newcomer","password":"a test password","device_label":"test","invite_token":token}))).await?;
+        // Registration uses the native client marker without a credential.
+        assert_eq!(response.status(), StatusCode::OK);
+        let registration: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let secret = registration["token"].as_str().unwrap();
+        let response = http
+            .send_request(request("/api/v1/auth/connect-ticket", secret, Value::Null))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let ticket: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let mut newcomer =
+            Slice2Client::connect(chat.clone(), ticket["ticket"].as_str().unwrap(), wt).await;
+        let new_account: Uuid =
+            sqlx::query_scalar("SELECT id FROM accounts WHERE username_lower='newcomer'")
+                .fetch_one(&pool)
+                .await?;
+        for client in [
+            &mut newcomer,
+            &mut reviewer,
+            &mut user,
+            &mut candidate,
+            &mut moderator,
+        ] {
+            let mut saw_member = false;
+            loop {
+                let frame = client.next().await;
+                if let Some(rows) = frame["memberships"].as_array() {
+                    saw_member |= rows
+                        .iter()
+                        .any(|row| row["account_id"] == json!(new_account));
+                }
+                if frame["type"] == "snapshot_end" {
+                    break;
+                }
+            }
+            assert!(saw_member);
+        }
+        let existing = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Existing','Existing','existing')").bind(existing).execute(&pool).await?;
+        let secret = crate::auth::new_token();
+        sqlx::query("INSERT INTO sessions(id,account_id,token_hash,device_label,expires_at) VALUES($1,$2,$3,'test',now()+interval '1 day')").bind(Uuid::now_v7()).bind(existing).bind(crate::auth::token_hash(&secret)).execute(&pool).await?;
+        let (_, ticket) = wt_ticket(&chat, existing, 3600).await;
+        let mut existing_client = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        existing_client.finish_snapshot().await;
+        let response = http
+            .send_request(request(
+                &path,
+                &owner_secret,
+                json!({"kind":"direct","username":"Existing"}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let invite: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let response = http
+            .send_request(request(
+                &format!(
+                    "/api/v1/invites/incoming/{}/accept",
+                    invite["id"].as_str().unwrap()
+                ),
+                &secret,
+                Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let status: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(status["status"], "member");
+        for client in [
+            &mut existing_client,
+            &mut newcomer,
+            &mut reviewer,
+            &mut user,
+            &mut candidate,
+            &mut moderator,
+        ] {
+            let mut saw_member = false;
+            loop {
+                let frame = client.next().await;
+                if let Some(rows) = frame["memberships"].as_array() {
+                    saw_member |= rows.iter().any(|row| row["account_id"] == json!(existing));
+                }
+                if frame["type"] == "snapshot_end" {
+                    break;
+                }
+            }
+            assert!(saw_member);
+        }
+        assert_eq!(mutation_reply(&mut existing_client,json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":10})).await["type"],"history_page");
+        // Close the actual HTTPS connection while the detached worker
+        // holds the commit barrier. Its peers must still get the new snapshot.
+        let disconnected = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Disconnected','Disconnected','disconnected')").bind(disconnected).execute(&pool).await?;
+        let secret = crate::auth::new_token();
+        sqlx::query("INSERT INTO sessions(id,account_id,token_hash,device_label,expires_at) VALUES($1,$2,$3,'test',now()+interval '1 day')").bind(Uuid::now_v7()).bind(disconnected).bind(crate::auth::token_hash(&secret)).execute(&pool).await?;
+        let response = http
+            .send_request(request(
+                &path,
+                &owner_secret,
+                json!({"kind":"direct","username":"Disconnected"}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let invite: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let id: Uuid = serde_json::from_value(invite["id"].clone())?;
+        commit_gate
+            .try_acquire_many(commit_gate.available_permits() as u32)?
+            .forget();
+        let accept = request(
+            &format!("/api/v1/invites/incoming/{id}/accept"),
+            &secret,
+            Value::Null,
+        );
+        let caller = tokio::spawn(async move { http.send_request(accept).await });
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let uses: i32 =
+                    sqlx::query_scalar("SELECT uses_count FROM invitations WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                if uses == 1 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(!caller.is_finished());
+        connection.abort();
+        let _ = connection.await;
+        caller.abort();
+        assert!(matches!(caller.await, Err(_) | Ok(Err(_))));
+        commit_gate.add_permits(1);
+        let mut saw_member = false;
+        loop {
+            let frame = reviewer.next().await;
+            if let Some(rows) = frame["memberships"].as_array() {
+                saw_member |= rows
+                    .iter()
+                    .any(|row| row["account_id"] == json!(disconnected));
+            }
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+        }
+        assert!(saw_member);
+        server.abort();
+        Ok(())
+    }
+
     async fn mutation_reply(client: &mut Slice2Client, request: Value) -> Value {
         let id = request["request_id"].clone();
         if let Some(mut stream) = client.request(request).await {
@@ -3947,6 +4379,25 @@ mod tests {
         chat.chunk_gate = Some(chunk_gate.clone());
         let mut client = Slice2Client::connect(chat.clone(), &ticket, wt).await;
         wait_stage(&mut observed, "snapshot").await;
+        let actual_applicant = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Actual applicant')")
+            .bind(actual_applicant)
+            .execute(&pool)
+            .await?;
+        let mutation = chat
+            .invitation(
+                community,
+                actual_applicant,
+                store::InviteOperation::Accept {
+                    id: invite,
+                    identity: store::InviteIdentity::Link(vec![1u8; 32]),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(mutation.response["status"], "pending");
+        wait_stage(&mut observed, "buffered").await;
+
         publish_join_fixture(&chat, other, false).await?;
         wait_stage(&mut observed, "buffered").await;
         publish_join_fixture(&chat, other, true).await?;

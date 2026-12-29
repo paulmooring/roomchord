@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/health", get(health).with_state(pool.clone()))
         .route("/chat", get(chat::upgrade).with_state(chat.clone()))
-        .merge(auth_http::router(auth, config.trusted_proxy));
+        .merge(auth_http::router(auth, config.trusted_proxy, chat.clone()));
 
     let acme = if let config::TransportMode::Acme {
         domain,

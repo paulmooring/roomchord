@@ -408,6 +408,28 @@ mod tests {
         let account = uuid::Uuid::now_v7();
         sqlx::query("INSERT INTO accounts (id, display_name, username, username_lower, password_hash) VALUES ($1, 'Ada', 'Ada', 'ada', $2)")
             .bind(account).bind(crate::auth::hash_password(password)?).execute(&pool).await?;
+        let community = uuid::Uuid::now_v7();
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO communities(id,slug,name,owner_account_id) VALUES($1,'local','Home',$2)",
+        )
+        .bind(community)
+        .bind(account)
+        .execute(&mut *tx)
+        .await?;
+        let owner_role = crate::cli::seed_roles(&mut tx, community).await?;
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(community)
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO member_roles(community_id,account_id,role_id) VALUES($1,$2,$3)")
+            .bind(community)
+            .bind(account)
+            .bind(owner_role)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let store = Arc::new(CertStore::new(None));
         store.load_pem(
@@ -422,15 +444,15 @@ mod tests {
             pool.clone(),
             HeaderValue::from_static("https://localhost"),
             auth.clone(),
-            crate::revocation::Revocation::new(pool),
+            crate::revocation::Revocation::new(pool.clone()),
         )
         .with_admission(1, 2, false);
         let app = Router::new()
             .route(
                 "/chat",
-                axum::routing::get(crate::chat::upgrade).with_state(chat),
+                axum::routing::get(crate::chat::upgrade).with_state(chat.clone()),
             )
-            .merge(crate::auth_http::router(auth, false));
+            .merge(crate::auth_http::router(auth.clone(), false, chat));
         let task = tokio::spawn(async move {
             axum::serve(
                 listener.tap_io(|_| {}),
@@ -454,6 +476,15 @@ mod tests {
             .await?;
         let (mut client, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
         tokio::spawn(conn);
+        let preview = HttpRequest::builder()
+            .uri("/api/v1/invites/invalid")
+            .header("host", "localhost")
+            .body(Full::new(Bytes::new()))?;
+        let response = client.send_request(preview).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body["code"], "invalid_invite");
         let login = HttpRequest::builder()
             .method("POST")
             .uri("/api/v1/auth/login")
@@ -506,6 +537,651 @@ mod tests {
                 break;
             }
         }
+        let request = |method: &str,
+                       path: &str,
+                       credential: Option<(&str, &str)>,
+                       body: serde_json::Value| {
+            let mut builder = HttpRequest::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "untrusted.example");
+            if let Some((kind, secret)) = credential {
+                builder = builder.header("x-roomchord-client", kind);
+                if kind == "web" {
+                    builder = builder.header(header::COOKIE, secret);
+                } else if !secret.is_empty() {
+                    builder = builder.header(header::AUTHORIZATION, format!("Bearer {secret}"));
+                }
+            }
+            builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap()
+        };
+        let owner = Some(("web", cookie));
+        let invites = format!("/api/v1/communities/{community}/invites");
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                owner,
+                serde_json::json!({"kind":"link","max_uses":1}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let invite: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let token = invite["share_url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("https://localhost/invite/")
+            .unwrap();
+        let preview_path = format!("/api/v1/invites/{token}");
+        let response = client
+            .send_request(request("GET", &preview_path, None, serde_json::Value::Null))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let preview: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(
+            preview,
+            serde_json::json!({"community_name":"Home","approval_required":true})
+        );
+        let response = client
+            .send_request(request("GET", &invites, owner, serde_json::Value::Null))
+            .await?;
+        let list = response.into_body().collect().await?.to_bytes();
+        assert!(!String::from_utf8_lossy(&list).contains(token));
+        assert!(!String::from_utf8_lossy(&list).contains("token_hash"));
+        let stored: Vec<u8> =
+            sqlx::query_scalar("SELECT token_hash FROM invitations WHERE community_id=$1")
+                .bind(community)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(stored, crate::auth::token_hash(token));
+        let attempts = auth.hash_attempts();
+        let response=client.send_request(request("POST","/api/v1/auth/register",Some(("native","")),serde_json::json!({"username":"Invalid","password":password,"device_label":"native","invite_token":"invalid"}))).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        response.into_body().collect().await?;
+        assert_eq!(auth.hash_attempts(), attempts);
+        let registration = serde_json::json!({"username":"Applicant","password":password,"device_label":"native","invite_token":token});
+        let response = client
+            .send_request(request(
+                "POST",
+                "/api/v1/auth/register",
+                Some(("native", "")),
+                registration,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(auth.hash_attempts(), attempts + 1);
+        let registered: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let secret = registered["token"].as_str().unwrap();
+        let applicant: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM accounts WHERE username_lower='applicant'")
+                .fetch_one(&pool)
+                .await?;
+        let pending: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM join_requests WHERE account_id=$1 AND status='pending'",
+        )
+        .bind(applicant)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM community_members WHERE account_id=$1"
+            )
+            .bind(applicant)
+            .fetch_one(&pool)
+            .await?,
+            0
+        );
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("{preview_path}/accept"),
+                Some(("native", secret)),
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let status: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(status, serde_json::json!({"status":"pending"}));
+        let queue_path = format!("/api/v1/communities/{community}/join-requests");
+        let response = client
+            .send_request(request("GET", &queue_path, owner, serde_json::Value::Null))
+            .await?;
+        let queue: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(queue.as_array().unwrap().len(), 1);
+        assert_eq!(queue[0]["id"], pending.to_string());
+        let response = client
+            .send_request(request(
+                "GET",
+                &queue_path,
+                Some(("native", secret)),
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        response.into_body().collect().await?;
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await?
+            .context("missing pending event")??;
+        let event: serde_json::Value = serde_json::from_str(event.to_text()?)?;
+        assert_eq!(event["kind"], "join_request_upserted");
+        assert_eq!(event["data"]["id"], pending.to_string());
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("/api/v1/communities/{community}/join-requests/{pending}/approve"),
+                owner,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("{preview_path}/accept"),
+                Some(("native", secret)),
+                serde_json::Value::Null,
+            ))
+            .await?;
+        let status: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(status, serde_json::json!({"status":"member"}));
+        let roles: Vec<String>=sqlx::query_scalar("SELECT r.system_kind FROM member_roles m JOIN roles r ON r.id=m.role_id WHERE m.account_id=$1").bind(applicant).fetch_all(&pool).await?;
+        assert_eq!(roles, ["user"]);
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT uses_count FROM invitations WHERE community_id=$1"
+            )
+            .bind(community)
+            .fetch_one(&pool)
+            .await?,
+            1
+        );
+        let response = client
+            .send_request(request(
+                "GET",
+                "/api/v1/invites/incoming",
+                Some(("native", secret)),
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request("GET", &preview_path, None, serde_json::Value::Null))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let error: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(error["code"], "invalid_invite");
+        let code = crate::auth::new_code();
+        sqlx::query("INSERT INTO signup_codes(id,code_hash,expires_at) VALUES($1,$2,clock_timestamp()+interval '1 day')").bind(uuid::Uuid::now_v7()).bind(crate::auth::code_hash(&code)).execute(&pool).await?;
+        let registration = serde_json::json!({"username":"Other","password":password,"device_label":"web","code":code});
+        let response = client
+            .send_request(request(
+                "POST",
+                "/api/v1/auth/register",
+                Some(("web", "")),
+                registration.clone(),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let other_cookie = response.headers()[header::SET_COOKIE]
+            .to_str()?
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert!(body.get("token").is_none());
+        let other = Some(("web", other_cookie.as_str()));
+        let response = client
+            .send_request(request("GET", &invites, other, serde_json::Value::Null))
+            .await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request("GET", &invites, None, serde_json::Value::Null))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        response.into_body().collect().await?;
+        let mut mixed = request("GET", &invites, owner, serde_json::Value::Null);
+        mixed.headers_mut().insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {secret}"))?,
+        );
+        let response = client.send_request(mixed).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(error["code"], "ambiguous_credentials");
+        let mut duplicate = request("GET", &invites, owner, serde_json::Value::Null);
+        duplicate
+            .headers_mut()
+            .append(header::COOKIE, HeaderValue::from_str(cookie)?);
+        let response = client.send_request(duplicate).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        response.into_body().collect().await?;
+        let mut wrong = request(
+            "GET",
+            &invites,
+            Some(("native", "")),
+            serde_json::Value::Null,
+        );
+        wrong
+            .headers_mut()
+            .insert(header::COOKIE, HeaderValue::from_str(cookie)?);
+        let response = client.send_request(wrong).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        response.into_body().collect().await?;
+        let other_id: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM accounts WHERE username_lower='other'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM community_members WHERE account_id=$1"
+            )
+            .bind(other_id)
+            .fetch_one(&pool)
+            .await?,
+            0
+        );
+        let mut both = registration.clone();
+        both["invite_token"] = serde_json::json!(token);
+        let response = client
+            .send_request(request(
+                "POST",
+                "/api/v1/auth/register",
+                Some(("native", "")),
+                both,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(error["code"], "bad_request");
+        let response = client
+            .send_request(request(
+                "POST",
+                "/api/v1/auth/register",
+                Some(("native", "")),
+                registration,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                owner,
+                serde_json::json!({"kind":"direct","username":" oThEr "}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let direct: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert!(direct.get("share_url").is_none());
+        let direct_id = direct["id"].as_str().unwrap();
+        let direct_base = format!("/api/v1/invites/incoming/{direct_id}");
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("{direct_base}/accept"),
+                Some(("native", secret)),
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request(
+                "GET",
+                "/api/v1/invites/incoming",
+                other,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        let list: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["id"], direct_id);
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("{direct_base}/accept"),
+                other,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().collect().await?;
+        let pending: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM join_requests WHERE account_id=$1 AND status='pending'",
+        )
+        .bind(other_id)
+        .fetch_one(&pool)
+        .await?;
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("/api/v1/communities/{community}/join-requests/{pending}/reject"),
+                owner,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!("{direct_base}/decline"),
+                other,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response.into_body().collect().await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT status FROM join_requests WHERE id=$1")
+                .bind(pending)
+                .fetch_one(&pool)
+                .await?,
+            "rejected"
+        );
+        let request_id = uuid::Uuid::now_v7();
+        ws.send(Message::Text(serde_json::json!({"type":"update_community","request_id":request_id,"community_id":community,"settings":{"approval_required":false}}).to_string().into())).await?;
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await?
+                .context("missing settings response")??;
+            let body: serde_json::Value = serde_json::from_str(frame.to_text()?)?;
+            if body["request_id"] == request_id.to_string() {
+                assert_eq!(body["type"], "community_updated");
+                break;
+            }
+        }
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                owner,
+                serde_json::json!({"kind":"direct","username":"other"}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let direct: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let response = client
+            .send_request(request(
+                "POST",
+                &format!(
+                    "/api/v1/invites/incoming/{}/accept",
+                    direct["id"].as_str().unwrap()
+                ),
+                other,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        let status: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(status, serde_json::json!({"status":"member"}));
+        // Ordinary members see and manage only their own invitations.
+        let user = Some(("native", secret));
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                user,
+                serde_json::json!({"kind":"link","expires_in":null}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let own: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert!(own["expires_at"].is_null());
+        let own_id = own["id"].as_str().unwrap();
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                owner,
+                serde_json::json!({"kind":"link"}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let owner_invite: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let response = client
+            .send_request(request("GET", &invites, user, serde_json::Value::Null))
+            .await?;
+        let list: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["id"], own_id);
+        assert!(list[0].get("share_url").is_none());
+        let response = client
+            .send_request(request(
+                "DELETE",
+                &format!("{invites}/{}", owner_invite["id"].as_str().unwrap()),
+                user,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        response.into_body().collect().await?;
+        let roles: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM roles WHERE community_id=$1 AND system_kind IN ('user','mod')",
+        )
+        .bind(community)
+        .fetch_all(&pool)
+        .await?;
+        let request_id = uuid::Uuid::now_v7();
+        ws.send(Message::Text(serde_json::json!({"type":"set_member_roles","request_id":request_id,"community_id":community,"account_id":other_id,"role_ids":roles}).to_string().into())).await?;
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await?
+                .context("missing role response")??;
+            let body: serde_json::Value = serde_json::from_str(frame.to_text()?)?;
+            if body["request_id"] == request_id.to_string() {
+                assert_eq!(body["type"], "member_roles_updated");
+                break;
+            }
+        }
+        let response = client
+            .send_request(request("GET", &invites, other, serde_json::Value::Null))
+            .await?;
+        let list: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        let response = client
+            .send_request(request(
+                "DELETE",
+                &format!("{invites}/{own_id}"),
+                other,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response.into_body().collect().await?;
+        let expired_id = uuid::Uuid::parse_str(owner_invite["id"].as_str().unwrap())?;
+        sqlx::query(
+            "UPDATE invitations SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        )
+        .bind(expired_id)
+        .execute(&pool)
+        .await?;
+        let foreign = uuid::Uuid::now_v7();
+        crate::store::fixture_community(&pool, foreign, "foreign").await?;
+        let inactive_token = crate::auth::new_code();
+        let foreign_invite = uuid::Uuid::now_v7();
+        sqlx::query("INSERT INTO invitations(id,community_id,created_by_account_id,kind,token_hash) VALUES($1,$2,$3,'link',$4)").bind(foreign_invite).bind(foreign).bind(account).bind(crate::auth::token_hash(&inactive_token)).execute(&pool).await?;
+        let response = client
+            .send_request(request(
+                "DELETE",
+                &format!("{invites}/{foreign_invite}"),
+                owner,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        response.into_body().collect().await?;
+        sqlx::query("UPDATE communities SET deleted_at=clock_timestamp() WHERE id=$1")
+            .bind(foreign)
+            .execute(&pool)
+            .await?;
+        let missing_token = crate::auth::new_code();
+        for invalid in [
+            own["share_url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap(),
+            owner_invite["share_url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap(),
+            inactive_token.as_str(),
+            missing_token.as_str(),
+        ] {
+            let response = client
+                .send_request(request(
+                    "GET",
+                    &format!("/api/v1/invites/{invalid}"),
+                    None,
+                    serde_json::Value::Null,
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            let error: serde_json::Value =
+                serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+            assert_eq!(
+                error,
+                serde_json::json!({"code":"invalid_invite","message":"invalid invite","retryable":false})
+            );
+        }
+        for _ in 0..8 {
+            let response = client
+                .send_request(request(
+                    "POST",
+                    &invites,
+                    owner,
+                    serde_json::json!({"kind":"direct","username":"absent"}),
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            response.into_body().collect().await?;
+        }
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                owner,
+                serde_json::json!({"kind":"direct","username":"absent"}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+        let error: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(error["code"], "rate_limited");
+        assert_eq!(error["retryable"], true);
+        assert!(error["retry_after_ms"].as_u64().unwrap() > 0);
+        for _ in 0..23 {
+            let response = client
+                .send_request(request(
+                    "GET",
+                    "/api/v1/invites/invalid",
+                    None,
+                    serde_json::Value::Null,
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            response.into_body().collect().await?;
+        }
+        let response = client
+            .send_request(request(
+                "GET",
+                "/api/v1/invites/invalid",
+                None,
+                serde_json::Value::Null,
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        response.into_body().collect().await?;
+        let response = client
+            .send_request(request("GET", &queue_path, other, serde_json::Value::Null))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let queue: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(queue, serde_json::json!([]));
+        let response = client
+            .send_request(request(
+                "POST",
+                &invites,
+                owner,
+                serde_json::json!({"kind":"link","max_uses":1}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let invite: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        let token = invite["share_url"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        let response=client.send_request(request("POST","/api/v1/auth/register",Some(("web","")),serde_json::json!({"username":"WebJoin","password":password,"device_label":"web","invite_token":token}))).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE].to_str()?.to_owned();
+        for attribute in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+            assert!(cookie.split("; ").any(|part| part == attribute));
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert!(body.get("token").is_none());
+        let account: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM accounts WHERE username_lower='webjoin'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM community_members WHERE account_id=$1 AND deleted_at IS NULL"
+            )
+            .bind(account)
+            .fetch_one(&pool)
+            .await?,
+            1
+        );
+        let response = client
+            .send_request(request(
+                "POST",
+                "/api/v1/auth/register",
+                Some(("web", "")),
+                serde_json::json!({"username":"Missing","password":password,"device_label":"web"}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(error["code"], "bad_request");
         task.abort();
         Ok(())
     }

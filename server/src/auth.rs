@@ -26,13 +26,18 @@ pub enum AuthError {
     InvalidUsername(&'static str),
     InvalidPassword(&'static str),
     InvalidCode,
+    InvalidInvite,
+    Forbidden,
+    NotFound,
+    Conflict,
+    BadRequest,
     UsernameTaken,
     Busy,
     Internal(anyhow::Error),
 }
 
 impl AuthError {
-    fn internal(error: impl Into<anyhow::Error>) -> Self {
+    pub(crate) fn internal(error: impl Into<anyhow::Error>) -> Self {
         Self::Internal(error.into())
     }
 }
@@ -147,6 +152,8 @@ pub struct Auth {
     pub throttle: Arc<Throttle>,
     gate: HashGate,
     tickets: Arc<TicketStore>,
+    #[cfg(test)]
+    hash_attempts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Auth {
@@ -161,6 +168,8 @@ impl Auth {
             throttle: Arc::new(Throttle::new(throttle_capacity)),
             gate: HashGate::new(max_concurrent_hashes, max_hash_waiters),
             tickets: Arc::new(TicketStore::new()),
+            #[cfg(test)]
+            hash_attempts: Default::default(),
         }
     }
 
@@ -298,28 +307,7 @@ impl Auth {
         }
 
         let account_id = Uuid::now_v7();
-        let inserted = sqlx::query(
-            "INSERT INTO accounts
-                (id, display_name, username, username_lower, password_hash, credential_epoch)
-             VALUES ($1, $2, $3, $4, $5, 0)",
-        )
-        .bind(account_id)
-        .bind(&original)
-        .bind(&original)
-        .bind(&normalized)
-        .bind(password_hash)
-        .execute(&mut *tx)
-        .await;
-
-        if let Err(error) = inserted {
-            if let sqlx::Error::Database(db) = &error
-                && db.code().as_deref() == Some("23505")
-            {
-                tx.rollback().await.ok();
-                return Err(AuthError::UsernameTaken);
-            }
-            return Err(error.into());
-        }
+        insert_account(&mut tx, account_id, &original, &normalized, &password_hash).await?;
 
         let (session_id, token) = create_session_tx(&mut tx, account_id, device_label).await?;
         tx.commit().await?;
@@ -683,7 +671,7 @@ impl Auth {
         .await
     }
 
-    async fn session_info(
+    pub(crate) async fn session_info(
         &self,
         session_id: Uuid,
         current: bool,
@@ -723,7 +711,15 @@ impl Auth {
         }
     }
 
-    async fn hash_with_gate(&self, password: &str) -> Result<String, AuthError> {
+    #[cfg(test)]
+    pub fn hash_attempts(&self) -> usize {
+        self.hash_attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) async fn hash_with_gate(&self, password: &str) -> Result<String, AuthError> {
+        #[cfg(test)]
+        self.hash_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let password = password.to_owned();
         match self.gate.run(move || hash_password(&password)).await {
             Ok(result) => result.map_err(AuthError::internal),
@@ -737,7 +733,39 @@ impl Auth {
     }
 }
 
-async fn create_session_tx(
+pub(crate) async fn insert_account(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    original: &str,
+    normalized: &str,
+    password_hash: &str,
+) -> Result<(), AuthError> {
+    let inserted = sqlx::query(
+        "INSERT INTO accounts
+                (id, display_name, username, username_lower, password_hash, credential_epoch)
+             VALUES ($1, $2, $3, $4, $5, 0)",
+    )
+    .bind(account_id)
+    .bind(original)
+    .bind(original)
+    .bind(normalized)
+    .bind(password_hash)
+    .execute(&mut **tx)
+    .await;
+
+    if let Err(error) = inserted {
+        if let sqlx::Error::Database(db) = &error
+            && db.code().as_deref() == Some("23505")
+        {
+            return Err(AuthError::UsernameTaken);
+        }
+        return Err(error.into());
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn create_session_tx(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     device_label: &str,

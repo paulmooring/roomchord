@@ -539,6 +539,432 @@ fn membership_event(membership: &chat_core::v2::Membership) -> serde_json::Value
         "community_id":membership.community_id,"account_id":membership.account_id}},"version":membership.version,"data":membership})
 }
 
+use crate::auth::{self, AuthError};
+use serde_json::{Value, json};
+
+const ACTIVE_INVITE: &str = "i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > clock_timestamp()) AND (i.max_uses IS NULL OR i.uses_count < i.max_uses)";
+const INVITE_FIELDS: &str = "jsonb_build_object('id',i.id,'community_id',i.community_id,'kind',i.kind,'created_by_account_id',i.created_by_account_id,'target_account_id',i.target_account_id,'max_uses',i.max_uses,'uses_count',i.uses_count,'expires_at',i.expires_at,'created_at',i.created_at)";
+
+#[derive(Clone)]
+pub enum InviteIdentity {
+    Link(Vec<u8>),
+    Direct(Uuid, Uuid),
+}
+
+impl InviteIdentity {
+    pub fn link(token: &str) -> Result<Self, AuthError> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        if URL_SAFE_NO_PAD
+            .decode(token)
+            .ok()
+            .filter(|v| v.len() == 16)
+            .is_none()
+        {
+            return Err(AuthError::InvalidInvite);
+        }
+        Ok(Self::Link(auth::token_hash(token)))
+    }
+
+    pub async fn discover(
+        &self,
+        pool: &PgPool,
+        redeemable: bool,
+    ) -> Result<(Uuid, Uuid, Value), AuthError> {
+        let (digest, id, recipient) = self.parts();
+        let query = format!("SELECT i.community_id,i.id,jsonb_build_object('community_name',g.name,'approval_required',g.approval_required)
+            FROM invitations i JOIN communities g ON g.id=i.community_id
+            WHERE g.deleted_at IS NULL AND (($1::bytea IS NOT NULL AND i.kind='link' AND i.token_hash=$1)
+            OR (i.kind='direct' AND i.id=$2 AND i.target_account_id=$3)) {}",
+            if redeemable { format!("AND {ACTIVE_INVITE}") } else { String::new() });
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(digest)
+            .bind(id)
+            .bind(recipient)
+            .fetch_optional(pool)
+            .await?
+            .ok_or(AuthError::InvalidInvite)
+    }
+
+    fn parts(&self) -> (Option<&[u8]>, Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::Link(digest) => (Some(digest), None, None),
+            Self::Direct(id, recipient) => (None, Some(*id), Some(*recipient)),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum InviteOperation {
+    Create {
+        kind: String,
+        username: Option<String>,
+        digest: Option<Vec<u8>>,
+        expires: Option<i32>,
+        max_uses: Option<i32>,
+    },
+    Revoke(Uuid),
+    Decline(Uuid),
+    Accept {
+        id: Uuid,
+        identity: InviteIdentity,
+    },
+    Register {
+        id: Uuid,
+        identity: InviteIdentity,
+        original: String,
+        normalized: String,
+        hash: String,
+        device: String,
+    },
+    Review {
+        id: Uuid,
+        approve: bool,
+    },
+}
+
+pub struct InviteMutation {
+    pub response: Value,
+    pub session: Option<(Uuid, String)>,
+    pub affected: Vec<Uuid>,
+    pub audience: Vec<Uuid>,
+    pub events: Vec<InviteEvent>,
+}
+
+pub enum InviteEvent {
+    Join(chat_core::v2::JoinRequest),
+    Membership(chat_core::v2::Membership),
+    User(chat_core::v2::User),
+}
+
+pub async fn invite_list(
+    pool: &PgPool,
+    actor: Uuid,
+    scope: Option<Uuid>,
+    requests: bool,
+) -> Result<Value, AuthError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let result = if let Some(scope) = scope {
+        let permissions = policy_access(&mut *tx, actor)
+            .await?
+            .community_permissions
+            .get(&scope)
+            .copied()
+            .ok_or(AuthError::Forbidden)?;
+        let reviewer = permissions & crate::rbac::APPROVE_MEMBERS != 0;
+        if requests {
+            if !reviewer {
+                return Err(AuthError::Forbidden);
+            }
+            let ids: Vec<Uuid> = sqlx::query_scalar("SELECT j.id FROM join_requests j JOIN accounts a ON a.id=j.account_id WHERE j.community_id=$1 AND j.status='pending' AND j.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY j.id").bind(scope).fetch_all(&mut *tx).await?;
+            let mut rows = Vec::new();
+            for id in ids {
+                rows.push(join_request(&mut tx, id).await?);
+            }
+            json!(rows)
+        } else {
+            let query = format!(
+                "SELECT {INVITE_FIELDS} FROM invitations i WHERE i.community_id=$1 AND ($2 OR i.created_by_account_id=$3) AND {ACTIVE_INVITE} ORDER BY i.id"
+            );
+            json!(
+                sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(query))
+                    .bind(scope)
+                    .bind(reviewer)
+                    .bind(actor)
+                    .fetch_all(&mut *tx)
+                    .await?
+            )
+        }
+    } else {
+        let query = format!(
+            "SELECT {INVITE_FIELDS} || jsonb_build_object('community_name',g.name) FROM invitations i JOIN communities g ON g.id=i.community_id JOIN accounts a ON a.id=i.target_account_id WHERE i.kind='direct' AND i.target_account_id=$1 AND g.deleted_at IS NULL AND a.deleted_at IS NULL AND {ACTIVE_INVITE} ORDER BY i.id"
+        );
+        json!(
+            sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(query))
+                .bind(actor)
+                .fetch_all(&mut *tx)
+                .await?
+        )
+    };
+    tx.commit().await?;
+    Ok(result)
+}
+
+async fn join_request(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+) -> Result<chat_core::v2::JoinRequest, AuthError> {
+    let (
+        community_id,
+        account_id,
+        username,
+        display_name,
+        status,
+        created_at,
+        reviewed_at,
+        version,
+    ) = sqlx::query_as(
+        r#"SELECT j.community_id,j.account_id,coalesce(a.username,''),a.display_name,j.status,
+        to_char(j.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        to_char(j.reviewed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),j.version
+        FROM join_requests j JOIN accounts a ON a.id=j.account_id WHERE j.id=$1"#,
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(chat_core::v2::JoinRequest {
+        id,
+        community_id,
+        account_id,
+        username,
+        display_name,
+        status,
+        created_at,
+        reviewed_at,
+        version,
+    })
+}
+
+// The common order with slice 3 is community scope, membership rows (including
+// tombstones) by account ID, active roles by ID, then assignments by account
+// and role ID. Invitations additionally lock involved existing account rows
+// by ID, then the scoped invite or join request. New account/session and all
+// membership/assignment FK writes finish before the access barrier.
+pub async fn mutate_invite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: Uuid,
+    actor: Uuid,
+    operation: &InviteOperation,
+) -> Result<InviteMutation, AuthError> {
+    let approval: bool = sqlx::query_scalar("SELECT approval_required FROM communities WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE")
+        .bind(scope).fetch_optional(&mut **tx).await?.ok_or_else(|| match operation {
+            InviteOperation::Accept { .. } | InviteOperation::Register { .. } => AuthError::InvalidInvite,
+            _ => AuthError::NotFound,
+        })?;
+    let _: Vec<Uuid> = sqlx::query_scalar("SELECT account_id FROM community_members WHERE community_id=$1 ORDER BY account_id FOR UPDATE").bind(scope).fetch_all(&mut **tx).await?;
+    let _: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM roles WHERE community_id=$1 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
+    )
+    .bind(scope)
+    .fetch_all(&mut **tx)
+    .await?;
+    let _: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT account_id,role_id FROM member_roles WHERE community_id=$1 ORDER BY account_id,role_id FOR UPDATE")
+        .bind(scope).fetch_all(&mut **tx).await?;
+    let members: Vec<Uuid> = sqlx::query_scalar("SELECT m.account_id FROM community_members m JOIN accounts a ON a.id=m.account_id WHERE m.community_id=$1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id").bind(scope).fetch_all(&mut **tx).await?;
+    let registering = matches!(operation, InviteOperation::Register { .. });
+    if !registering {
+        // Auth transactions lock accounts before sessions and never acquire a
+        // community scope. Acquire involved account rows in ID order before
+        // invite/request writes, so account liveness stays stable through commit.
+        let username = match operation {
+            InviteOperation::Create { username, .. } => username.as_deref(),
+            _ => None,
+        };
+        let request_id = match operation {
+            InviteOperation::Review { id, .. } => Some(*id),
+            _ => None,
+        };
+        let active: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM accounts WHERE deleted_at IS NULL AND
+             (id=$1 OR username_lower=$2 OR id=(SELECT account_id FROM join_requests
+              WHERE id=$3 AND community_id=$4 AND deleted_at IS NULL))
+             ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(actor)
+        .bind(username)
+        .bind(request_id)
+        .bind(scope)
+        .fetch_all(&mut **tx)
+        .await?;
+        if !active.contains(&actor) {
+            return Err(AuthError::Forbidden);
+        }
+    }
+    let access = policy_access(&mut **tx, actor).await?;
+    let mask = access
+        .community_permissions
+        .get(&scope)
+        .copied()
+        .unwrap_or_default();
+    let reviewer = mask & crate::rbac::APPROVE_MEMBERS != 0;
+    let creator = mask & crate::rbac::CREATE_INVITE != 0;
+    let mut result = InviteMutation {
+        response: Value::Null,
+        session: None,
+        affected: vec![],
+        audience: vec![],
+        events: vec![],
+    };
+    let mut applicant = actor;
+    let mut join = false;
+    match operation {
+        InviteOperation::Create {
+            kind,
+            username,
+            digest,
+            expires,
+            max_uses,
+        } => {
+            if !creator {
+                return Err(AuthError::Forbidden);
+            }
+            let target: Option<Uuid> = if let Some(username) = username {
+                let id = sqlx::query_scalar(
+                    "SELECT id FROM accounts WHERE username_lower=$1 AND deleted_at IS NULL",
+                )
+                .bind(username)
+                .fetch_optional(&mut **tx)
+                .await?
+                .ok_or(AuthError::NotFound)?;
+                if members.contains(&id) {
+                    return Err(AuthError::Conflict);
+                }
+                Some(id)
+            } else {
+                None
+            };
+            let id = Uuid::now_v7();
+            sqlx::query("INSERT INTO invitations(id,community_id,created_by_account_id,kind,target_account_id,token_hash,max_uses,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(secs=>$8::float8))")
+                .bind(id).bind(scope).bind(actor).bind(kind).bind(target).bind(digest).bind(max_uses).bind(expires).execute(&mut **tx).await?;
+            let query = format!("SELECT {INVITE_FIELDS} FROM invitations i WHERE id=$1");
+            result.response = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await?;
+        }
+        InviteOperation::Revoke(id) | InviteOperation::Decline(id) => {
+            let decline = matches!(operation, InviteOperation::Decline(_));
+            if !decline && !creator && !reviewer {
+                return Err(AuthError::Forbidden);
+            }
+            let changed = sqlx::query("UPDATE invitations SET revoked_at=coalesce(revoked_at,clock_timestamp()) WHERE id=$1 AND community_id=$2 AND (($3 AND kind='direct' AND target_account_id=$4) OR (NOT $3 AND ($5 OR created_by_account_id=$4)))")
+                .bind(id).bind(scope).bind(decline).bind(actor).bind(reviewer).execute(&mut **tx).await?.rows_affected();
+            if changed == 0 {
+                return Err(AuthError::NotFound);
+            }
+        }
+        InviteOperation::Review { id, approve } => {
+            if !reviewer {
+                return Err(AuthError::Forbidden);
+            }
+            let (target, status): (Uuid,String) = sqlx::query_as("SELECT j.account_id,j.status FROM join_requests j JOIN accounts a ON a.id=j.account_id WHERE j.id=$1 AND j.community_id=$2 AND j.deleted_at IS NULL AND a.deleted_at IS NULL FOR UPDATE OF j").bind(id).bind(scope).fetch_optional(&mut **tx).await?.ok_or(AuthError::NotFound)?;
+            if status != "pending" {
+                return Err(AuthError::Conflict);
+            }
+            applicant = target;
+            sqlx::query("UPDATE join_requests SET status=$2,reviewed_by_account_id=$3,reviewed_at=clock_timestamp() WHERE id=$1")
+                .bind(id).bind(if *approve {"approved"} else {"rejected"}).bind(actor).execute(&mut **tx).await?;
+            result
+                .events
+                .push(InviteEvent::Join(join_request(tx, *id).await?));
+            join = *approve && !members.contains(&applicant);
+        }
+        InviteOperation::Accept { id, identity }
+        | InviteOperation::Register { id, identity, .. } => {
+            let (digest, direct_id, recipient) = identity.parts();
+            if recipient.is_some_and(|recipient| recipient != actor)
+                || direct_id.is_some_and(|direct_id| direct_id != *id)
+                || (registering && digest.is_none())
+            {
+                return Err(AuthError::InvalidInvite);
+            }
+            let known: Option<Uuid> = sqlx::query_scalar("SELECT id FROM invitations WHERE id=$1 AND community_id=$2 AND ((kind='link' AND token_hash=$3) OR (kind='direct' AND target_account_id=$4)) FOR UPDATE")
+                .bind(id).bind(scope).bind(digest).bind(recipient).fetch_optional(&mut **tx).await?;
+            if known.is_none() {
+                return Err(AuthError::InvalidInvite);
+            }
+            if !registering {
+                if members.contains(&actor) {
+                    result.response = json!({"status":"member"});
+                    return Ok(result);
+                }
+                let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM join_requests WHERE community_id=$1 AND account_id=$2 AND status='pending' AND deleted_at IS NULL)").bind(scope).bind(actor).fetch_one(&mut **tx).await?;
+                if pending {
+                    result.response = json!({"status":"pending"});
+                    return Ok(result);
+                }
+            }
+            let query = format!(
+                "UPDATE invitations i SET uses_count=uses_count+1 WHERE id=$1 AND community_id=$2 AND ((kind='link' AND token_hash=$3) OR (kind='direct' AND target_account_id=$4)) AND {ACTIVE_INVITE}"
+            );
+            if sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(id)
+                .bind(scope)
+                .bind(digest)
+                .bind(recipient)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected()
+                == 0
+            {
+                return Err(AuthError::InvalidInvite);
+            }
+            if let InviteOperation::Register {
+                original,
+                normalized,
+                hash,
+                device,
+                ..
+            } = operation
+            {
+                auth::insert_account(tx, actor, original, normalized, hash).await?;
+                result.session = Some(auth::create_session_tx(tx, actor, device).await?);
+            }
+            if approval {
+                let request = Uuid::now_v7();
+                sqlx::query("INSERT INTO join_requests(id,community_id,account_id,invitation_id,status) VALUES($1,$2,$3,$4,'pending')").bind(request).bind(scope).bind(actor).bind(id).execute(&mut **tx).await?;
+                result
+                    .events
+                    .push(InviteEvent::Join(join_request(tx, request).await?));
+                result.response = json!({"status":"pending"});
+            } else {
+                join = true;
+                result.response = json!({"status":"member"});
+            }
+        }
+    }
+    if join {
+        let user: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user' AND deleted_at IS NULL").bind(scope).fetch_one(&mut **tx).await?;
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2) ON CONFLICT(community_id,account_id) DO UPDATE SET deleted_at=NULL,joined_at=clock_timestamp()").bind(scope).bind(applicant).execute(&mut **tx).await?;
+        replace_roles(tx, scope, applicant, &[user]).await?;
+        result.events.push(InviteEvent::Membership(
+            membership(tx, scope, applicant).await?,
+        ));
+        let (display_name, version) =
+            sqlx::query_as("SELECT display_name,version FROM accounts WHERE id=$1")
+                .bind(applicant)
+                .fetch_one(&mut **tx)
+                .await?;
+        result.events.push(InviteEvent::User(chat_core::v2::User {
+            account_id: applicant,
+            display_name,
+            version,
+        }));
+        result.affected = members.clone();
+        result.affected.push(applicant);
+    }
+    if !result.events.is_empty() {
+        if join {
+            result.audience = members;
+        } else {
+            for member in members {
+                if policy_access(&mut **tx, member)
+                    .await?
+                    .community_permissions
+                    .get(&scope)
+                    .is_some_and(|mask| mask & crate::rbac::APPROVE_MEMBERS != 0)
+                {
+                    result.audience.push(member);
+                }
+            }
+        }
+        result.audience.push(applicant);
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

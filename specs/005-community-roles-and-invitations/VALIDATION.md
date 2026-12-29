@@ -344,3 +344,131 @@ noted above. The races force both contenders to overlap and assert the
 legal outcome and persisted state of whichever wins, without forcing
 each winner in separate runs. No invitation, approval or UI slice was
 started, and Spec 005 remains open.
+
+## Slice 4 — Invitations and approval flow
+
+Implemented on the slice 3 baseline `2c9a584` of
+`spec/005-community-roles-and-invitations`. Spec 005 remains open.
+Migration 0006 and the v2 protocol types are unchanged.
+
+The HTTPS router receives a clone of the production Chat with its existing
+registry, request layer and event bus. Link capabilities are generated from
+16 random bytes and encoded as unpadded URL-safe base64. The SHA-256 digest
+of that encoding is the database lookup key. Share URLs use the configured
+origin. All authentication and invitation responses carry `Cache-Control:
+no-store` and `Referrer-Policy: no-referrer`. Deployments using the trusted
+reverse-proxy mode need access-log redaction for token-bearing
+`/api/v1/invites/{token}` and `/api/v1/invites/{token}/accept` paths.
+The built-in listener does not log request paths or bodies.
+
+### Transaction order
+
+The nonlocking discovery/preflight cannot redeem an invitation. Registration
+validates the link before entering the existing hash gate, then takes the
+same scope-first path as acceptance. Each write takes the active community
+row `FOR NO KEY UPDATE`, all scoped membership rows (including tombstones)
+by ascending account ID, active roles by ascending role ID, and existing
+role assignments by account ID and role ID. This is the order used by
+slice 3, extended to include tombstoned memberships. Involved existing
+account rows are then locked by ascending account ID, followed by the
+scoped invitation or join-request row. Account/session creation and
+membership/assignment FK writes are completed before the access barrier.
+Expiry is checked with `clock_timestamp()` after the scope and invite locks.
+The linked signup path and review path do not use the v2 dedup ledger.
+
+Immediate acceptance, registration and approval obtain the affected
+registry entries (including existing peers), capture final row versions
+and top-level xid before taking the registry locks, mark stale before
+commit, then refresh on the retained database connection. The existing
+Completion guard handles uncertain commit and refresh failure. Pending
+and rejected requests use the same commit/publication guard with no
+access-state mutation. Its recovery audience is the applicant and
+eligible reviewers. The actual writer still checks its current
+access state against the typed routing metadata. HTTP workers are
+detached from connection cancellation.
+
+### Evidence
+
+PostgreSQL 19.0 (Debian 19.0-2.pgdg13+1, aarch64 Linux, GCC 14.2.0)
+from the existing disposable `roomchord-test` Compose project.
+SQLx created isolated databases with
+`DATABASE_URL=postgres://chat:chat@127.0.0.1:5433/chat`.
+The full test runs used `RUST_TEST_THREADS=4`.
+
+The original TLS fixture was extended with the invalid-link preview
+assertion before implementing the route. On `2c9a584` it returned an empty
+404 body and failed to parse the required JSON error (red). It passes
+with the new endpoint (green). Additional transaction and transport
+assertions were added and run in focused green tests as the implementation
+was expanded. A separate pre-implementation red run was not recorded for
+each assertion.
+
+The TLS HTTPS fixture exercised the browser cookie attributes and native
+bearer response, including both invite registration modes, legacy signup
+code alias, neither/both credential errors, mixed or duplicate cookie
+credentials, no-client denial, target-only direct lookup, active management
+and incoming lists, Owner/Mod/User/nonmember access, reviewer queue and
+review, wrong recipient and wrong-scope revocation, both approval settings,
+explicit null link expiry, and both limiters. Malformed, unknown, consumed,
+expired, revoked and inactive-community previews returned the same error.
+The fixture compared the persisted hash with the returned link and
+checked that lists omitted the capability and digest. An observable hash
+gate counter stayed unchanged on invalid invitation registration and
+advanced on a valid registration. Verified persisted session/account,
+invite uses, requests, membership and default User grant.
+
+The invitation transaction tests used a scope-blocking observer to
+overlap registration versus accept and two distinct existing accounts
+on the last use, duplicate pending accepts, competing approve/reject, accept versus revoke, direct
+accept/decline and duplicated direct accept, and invite redemption versus
+a v2 settings update. Assertions check permitted committed outcomes,
+usage counts, membership/request state and exactly-once bus effects.
+The races assert the outcome of whichever contender wins; they do not
+force both winner orders in separate executions. A registration preflight succeeded, followed by expiry while the worker
+waited on a scope lock; no account or session was created. Duplicate username,
+injected session-write failure and injected membership-write failure
+rolled back the claimed use, account/session and join effects. A
+tombstoned membership with an old Mod assignment rejoined with only
+User; the initialized applicant and owner peer access refreshed.
+
+The two-connection recovery test cancelled a caller after commit,
+cancelled an invitation worker during an advisory-gated COMMIT, and
+temporarily renamed the channels table after commit to cause a
+policy-refresh SQL failure. Safe reads remained blocked while stale,
+no speculative event was published, and independent recovery delivered
+account-routed resyncs reflecting the final persisted state.
+
+The paired `wss_https_invitation_flow` and `wt_https_invitation_flow`
+tests used real TLS HTTPS on the same Chat as real TLS WSS and Quinn
+WebTransport. The latter exercised both control and request streams.
+Pending and rejected requests reached live Owner, Mod and applicant
+clients. Later eligible events fenced them off from unrelated User and
+nonmember clients. History was forbidden while pending or rejected;
+the applicant saw the rejected request on reconnect. A delayed copy
+of the actual committed rejection event was suppressed by the reconnect
+snapshot watermark. Approval and immediate accept resnapshotted the
+applicant and existing peers, immediate registration had membership on
+first connect, and history worked after membership. A real HTTPS
+connection was disconnected after commit while the worker was blocked
+at the commit gate; the live reviewer still received the new roster.
+The existing paired staged-mod-demotion tests now include a real
+invitation-generated join-request event buffered before demotion and
+verify the private data is dropped while the actor's own request remains
+eligible. Prior slice writer and dedup regressions were included in the
+full suites.
+
+### Final checks
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Pass |
+| `cargo check --workspace --locked` | Pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Pass |
+| `cargo check -p chat-core --target wasm32-unknown-unknown --locked` | Pass |
+| `cargo test --workspace --locked` | Pass, 60 tests (10 chat-core, 48 server, 2 CLI), 92 ignored |
+| `RUST_TEST_THREADS=4 cargo test --workspace --locked -- --ignored` | Pass, 92 tests, 0 failures |
+
+The first normal test invocation omitted DATABASE_URL and eight database
+tests failed at SQLx setup with `EnvVar(NotPresent)`. The configured
+normal and ignored suites above passed. No unresolved test failures or
+database/transport blockers remain. No slice 5 work was started.

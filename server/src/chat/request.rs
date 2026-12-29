@@ -16,7 +16,7 @@ pub(super) struct RequestLayer {
     events: broadcast::Sender<BusEvent>,
     cache: HistoryCache,
     #[cfg(test)]
-    after_commit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    pub(super) after_commit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
 
 #[derive(Debug)]
@@ -528,6 +528,116 @@ pub(crate) async fn purge(pool: &PgPool) -> sqlx::Result<()> {
         .execute(pool)
         .await?;
     Ok(())
+}
+
+impl super::Chat {
+    pub(crate) async fn invitation(
+        &self,
+        scope: Uuid,
+        account: Uuid,
+        operation: store::InviteOperation,
+    ) -> Result<store::InviteMutation, crate::auth::AuthError> {
+        let chat = self.clone();
+        tokio::spawn(async move { chat.execute_invitation(scope, account, operation).await })
+            .await
+            .map_err(crate::auth::AuthError::internal)?
+    }
+
+    async fn execute_invitation(
+        &self,
+        scope: Uuid,
+        account: Uuid,
+        operation: store::InviteOperation,
+    ) -> Result<store::InviteMutation, crate::auth::AuthError> {
+        use super::{
+            access::{AccessBarrier, Completion},
+            snapshot::Audience,
+        };
+        use crate::auth::AuthError;
+        for _ in 0..3 {
+            let mut connection = self.pool.acquire().await?;
+            let mut tx = connection.begin().await?;
+            configure_transaction(&mut tx)
+                .await
+                .map_err(AuthError::internal)?;
+            sqlx::query("SET LOCAL lock_timeout = '4s'")
+                .execute(&mut *tx)
+                .await?;
+            let mut mutation = store::mutate_invite(&mut tx, scope, account, &operation).await?;
+            if mutation.events.is_empty() {
+                tx.commit().await?;
+                return Ok(mutation);
+            }
+            let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+                .fetch_one(&mut *tx)
+                .await?;
+            let xid = xid.parse().map_err(AuthError::internal)?;
+            let mut entries = match self
+                .access
+                .lock_affected(std::mem::take(&mut mutation.affected))
+                .await
+                .map_err(AuthError::internal)?
+            {
+                AccessBarrier::Stale(entry) => {
+                    tx.rollback().await?;
+                    drop(connection);
+                    drop(entry.read().await.map_err(AuthError::internal)?);
+                    continue;
+                }
+                AccessBarrier::Ready(entries) => entries,
+            };
+            let mut completion = Completion::mark(
+                &self.pool,
+                scope,
+                &mut entries,
+                self.events.clone(),
+                mutation.audience.clone(),
+                xid,
+            );
+            tx.commit().await?;
+            #[cfg(test)]
+            if let Some(gate) = &self.requests.after_commit {
+                gate.acquire().await.map_err(AuthError::internal)?.forget();
+            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                completion.refresh(&mut connection, &mut entries),
+            )
+            .await
+            .map_err(AuthError::internal)?
+            .map_err(AuthError::internal)?;
+            drop(entries);
+            drop(connection);
+            for event in std::mem::take(&mut mutation.events) {
+                let (routing, message) = match event {
+                    store::InviteEvent::Join(row) => (
+                        Audience::JoinRequest {
+                            community: scope,
+                            applicant: row.account_id,
+                            entity: row.id,
+                        },
+                        json!({"type":"event","kind":"join_request_upserted","entity":{"type":"join_request","key":row.id},"version":row.version,"data":row}),
+                    ),
+                    store::InviteEvent::Membership(row) => (
+                        Audience::Community(scope),
+                        json!({"type":"event","kind":"membership_upserted","entity":{"type":"membership","key":{"community_id":scope,"account_id":row.account_id}},"version":row.version,"data":row}),
+                    ),
+                    store::InviteEvent::User(row) => (
+                        Audience::User(row.account_id),
+                        json!({"type":"event","kind":"user_upserted","entity":{"type":"user","key":row.account_id},"version":row.version,"data":row}),
+                    ),
+                };
+                let _ = self.events.send(BusEvent {
+                    xid,
+                    routing,
+                    audience: mutation.audience.clone(),
+                    message,
+                });
+            }
+            return Ok(mutation);
+        }
+        Err(AuthError::Busy)
+    }
 }
 
 #[cfg(test)]
@@ -1441,7 +1551,7 @@ mod tests {
         let release = async {
             tokio::time::timeout(std::time::Duration::from_secs(3),async {
                 loop {
-                    let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE 'SELECT owner_account_id,name,approval_required,version FROM communities%' OR query LIKE 'INSERT INTO request_dedup (%')")
+                    let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE 'SELECT owner_account_id,name,approval_required,version FROM communities%' OR query LIKE 'SELECT approval_required FROM communities%' OR query LIKE 'INSERT INTO request_dedup (%')")
                         .fetch_one(observer).await.unwrap();
                     if waiting==2 {break}
                     tokio::task::yield_now().await;
@@ -1451,6 +1561,912 @@ mod tests {
         };
         let (a, b, ()) = tokio::join!(a, b, release);
         (a, b)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn invite_claim_and_review_contention(pool: PgPool) {
+        use crate::{
+            auth::{Auth, AuthError},
+            store::{InviteIdentity, InviteOperation},
+        };
+        let scope = Uuid::now_v7();
+        store::fixture_community(&pool, scope, "local")
+            .await
+            .unwrap();
+        let owner: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let first = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'First','First','first')").bind(first).execute(&pool).await.unwrap();
+        let work_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let chat = super::super::Chat::new(
+            work_pool.clone(),
+            axum::http::HeaderValue::from_static("https://localhost"),
+            Auth::new(work_pool.clone(), 1, 1, 100),
+            crate::revocation::Revocation::new(work_pool),
+        );
+        let mut bus = chat.events.subscribe();
+        let make_link = |digest: Vec<u8>| InviteOperation::Create {
+            kind: "link".into(),
+            username: None,
+            digest: Some(digest),
+            expires: None,
+            max_uses: Some(1),
+        };
+        let digest = vec![8; 32];
+        let row = chat
+            .invitation(scope, owner, make_link(digest.clone()))
+            .await
+            .unwrap()
+            .response;
+        let id = serde_json::from_value(row["id"].clone()).unwrap();
+        let identity = InviteIdentity::Link(digest);
+        let registration = Uuid::now_v7();
+        let (a, b) = overlap_scope_requests(
+            &pool,
+            scope,
+            chat.invitation(
+                scope,
+                first,
+                InviteOperation::Accept {
+                    id,
+                    identity: identity.clone(),
+                },
+            ),
+            chat.invitation(
+                scope,
+                registration,
+                InviteOperation::Register {
+                    id,
+                    identity: identity.clone(),
+                    original: "Second".into(),
+                    normalized: "second".into(),
+                    hash: "test hash".into(),
+                    device: "test".into(),
+                },
+            ),
+        )
+        .await;
+        let applicant = match (a, b) {
+            (Ok(_), Err(AuthError::InvalidInvite)) => first,
+            (Err(AuthError::InvalidInvite), Ok(_)) => registration,
+            _ => panic!("expected one last-use winner"),
+        };
+        let event = bus.recv().await.unwrap();
+        assert_eq!(event.message["kind"], "join_request_upserted");
+        assert_eq!(event.message["data"]["account_id"], json!(applicant));
+        assert!(bus.try_recv().is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM accounts WHERE id=$1")
+                .bind(registration)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            i64::from(applicant == registration)
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE account_id=$1")
+                .bind(registration)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            i64::from(applicant == registration)
+        );
+        let accept = || InviteOperation::Accept {
+            id,
+            identity: identity.clone(),
+        };
+        let (a, b) = overlap_scope_requests(
+            &pool,
+            scope,
+            chat.invitation(scope, applicant, accept()),
+            chat.invitation(scope, applicant, accept()),
+        )
+        .await;
+        assert_eq!(a.unwrap().response, json!({"status":"pending"}));
+        assert_eq!(b.unwrap().response, json!({"status":"pending"}));
+        assert!(bus.try_recv().is_err());
+        let request: Uuid = sqlx::query_scalar("SELECT id FROM join_requests WHERE account_id=$1")
+            .bind(applicant)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let (a, b) = overlap_scope_requests(
+            &pool,
+            scope,
+            chat.invitation(
+                scope,
+                owner,
+                InviteOperation::Review {
+                    id: request,
+                    approve: true,
+                },
+            ),
+            chat.invitation(
+                scope,
+                owner,
+                InviteOperation::Review {
+                    id: request,
+                    approve: false,
+                },
+            ),
+        )
+        .await;
+        let approved = match (a, b) {
+            (Ok(_), Err(AuthError::Conflict)) => true,
+            (Err(AuthError::Conflict), Ok(_)) => false,
+            _ => panic!("expected one reviewer winner"),
+        };
+        let event = bus.recv().await.unwrap();
+        assert_eq!(
+            event.message["data"]["status"],
+            if approved { "approved" } else { "rejected" }
+        );
+        if approved {
+            assert_eq!(
+                bus.recv().await.unwrap().message["kind"],
+                "membership_upserted"
+            );
+            assert_eq!(bus.recv().await.unwrap().message["kind"], "user_upserted");
+        }
+        assert!(bus.try_recv().is_err());
+        let (status, reviewer): (String, Uuid) =
+            sqlx::query_as("SELECT status,reviewed_by_account_id FROM join_requests WHERE id=$1")
+                .bind(request)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, if approved { "approved" } else { "rejected" });
+        assert_eq!(reviewer, owner);
+        assert_eq!(
+            store::policy_access(&pool, applicant)
+                .await
+                .unwrap()
+                .community_permissions
+                .contains_key(&scope),
+            approved
+        );
+        let digest = vec![9; 32];
+        let row = chat
+            .invitation(scope, owner, make_link(digest.clone()))
+            .await
+            .unwrap()
+            .response;
+        let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        let result = chat
+            .invitation(
+                scope,
+                Uuid::now_v7(),
+                InviteOperation::Register {
+                    id,
+                    identity: InviteIdentity::Link(digest),
+                    original: "First".into(),
+                    normalized: "first".into(),
+                    hash: "test".into(),
+                    device: "test".into(),
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(AuthError::UsernameTaken)));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(bus.try_recv().is_err());
+        // Distinct existing accounts also contend for the same final use.
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        for candidate in [first, second] {
+            sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Candidate')")
+                .bind(candidate)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let digest = vec![17; 32];
+        let row = chat
+            .invitation(scope, owner, make_link(digest.clone()))
+            .await
+            .unwrap()
+            .response;
+        let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        let claim = || InviteOperation::Accept {
+            id,
+            identity: InviteIdentity::Link(digest.clone()),
+        };
+        let (a, b) = overlap_scope_requests(
+            &pool,
+            scope,
+            chat.invitation(scope, first, claim()),
+            chat.invitation(scope, second, claim()),
+        )
+        .await;
+        let winner = match (a, b) {
+            (Ok(_), Err(AuthError::InvalidInvite)) => first,
+            (Err(AuthError::InvalidInvite), Ok(_)) => second,
+            _ => panic!("expected one existing-account winner"),
+        };
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM join_requests WHERE invitation_id=$1 AND status='pending'"
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            bus.recv().await.unwrap().message["data"]["account_id"],
+            json!(winner)
+        );
+        assert!(bus.try_recv().is_err());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn invitation_scope_waits_and_rollback(pool: PgPool) {
+        use crate::{
+            auth::{Auth, AuthError},
+            store::{InviteIdentity, InviteOperation},
+        };
+        let scope = Uuid::now_v7();
+        store::fixture_community(&pool, scope, "local")
+            .await
+            .unwrap();
+        let owner: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let applicant = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Applicant','Applicant','applicant')").bind(applicant).execute(&pool).await.unwrap();
+        let chat = super::super::Chat::new(
+            pool.clone(),
+            axum::http::HeaderValue::from_static("https://localhost"),
+            Auth::new(pool.clone(), 1, 1, 100),
+            crate::revocation::Revocation::new(pool.clone()),
+        );
+        let mut bus = chat.events.subscribe();
+        let create = |digest| InviteOperation::Create {
+            kind: "link".into(),
+            username: None,
+            digest: Some(vec![digest; 32]),
+            expires: None,
+            max_uses: Some(1),
+        };
+        let row = chat
+            .invitation(scope, owner, create(10))
+            .await
+            .unwrap()
+            .response;
+        let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        let identity = InviteIdentity::Link(vec![10; 32]);
+        assert!(identity.discover(&pool, true).await.is_ok());
+        let mut blocker = super::super::access::scope_transaction(&pool, scope)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE invitations SET expires_at=clock_timestamp()+interval '200 milliseconds' WHERE id=$1").bind(id).execute(&mut *blocker).await.unwrap();
+        let expired_registration = Uuid::now_v7();
+        let worker = tokio::spawn({
+            let chat = chat.clone();
+            async move {
+                chat.invitation(
+                    scope,
+                    expired_registration,
+                    InviteOperation::Register {
+                        id,
+                        identity,
+                        original: "Expired".into(),
+                        normalized: "expired".into(),
+                        hash: "test".into(),
+                        device: "test".into(),
+                    },
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3),async {
+            loop {
+                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT approval_required FROM communities%')").fetch_one(&pool).await.unwrap();
+                if waiting {break}
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        sqlx::query("SELECT pg_sleep(0.25)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        blocker.commit().await.unwrap();
+        assert!(matches!(
+            worker.await.unwrap(),
+            Err(AuthError::InvalidInvite)
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM accounts WHERE id=$1")
+                .bind(expired_registration)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE account_id=$1")
+                .bind(expired_registration)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(bus.try_recv().is_err());
+        let row = chat
+            .invitation(scope, owner, create(11))
+            .await
+            .unwrap()
+            .response;
+        let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        let (accepted, revoked) = overlap_scope_requests(
+            &pool,
+            scope,
+            chat.invitation(
+                scope,
+                applicant,
+                InviteOperation::Accept {
+                    id,
+                    identity: InviteIdentity::Link(vec![11; 32]),
+                },
+            ),
+            chat.invitation(scope, owner, InviteOperation::Revoke(id)),
+        )
+        .await;
+        revoked.unwrap();
+        let accepted = match accepted {
+            Ok(_) => true,
+            Err(AuthError::InvalidInvite) => false,
+            _ => panic!("unexpected accept error"),
+        };
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            i32::from(accepted)
+        );
+        if accepted {
+            assert_eq!(
+                bus.recv().await.unwrap().message["kind"],
+                "join_request_upserted"
+            );
+        }
+        assert!(bus.try_recv().is_err());
+        for (username, decline) in [("DirectOne", true), ("DirectTwo", false)] {
+            let direct = Uuid::now_v7();
+            sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,$2,$2,lower($2))").bind(direct).bind(username).execute(&pool).await.unwrap();
+            let row = chat
+                .invitation(
+                    scope,
+                    owner,
+                    InviteOperation::Create {
+                        kind: "direct".into(),
+                        username: Some(username.to_ascii_lowercase()),
+                        digest: None,
+                        expires: Some(604800),
+                        max_uses: Some(1),
+                    },
+                )
+                .await
+                .unwrap()
+                .response;
+            let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+            let accept = || InviteOperation::Accept {
+                id,
+                identity: InviteIdentity::Direct(id, direct),
+            };
+            let (a, b) = overlap_scope_requests(
+                &pool,
+                scope,
+                chat.invitation(scope, direct, accept()),
+                chat.invitation(
+                    scope,
+                    direct,
+                    if decline {
+                        InviteOperation::Decline(id)
+                    } else {
+                        accept()
+                    },
+                ),
+            )
+            .await;
+            b.unwrap();
+            let accepted = match a {
+                Ok(result) => {
+                    assert_eq!(result.response, json!({"status":"pending"}));
+                    true
+                }
+                Err(AuthError::InvalidInvite) if decline => false,
+                _ => panic!("unexpected direct accept result"),
+            };
+            let (uses, revoked): (i32, bool) = sqlx::query_as(
+                "SELECT uses_count,revoked_at IS NOT NULL FROM invitations WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(uses, i32::from(accepted));
+            assert_eq!(revoked, decline);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM join_requests WHERE account_id=$1 AND status='pending'"
+                )
+                .bind(direct)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+                i64::from(accepted)
+            );
+            if accepted {
+                assert_eq!(
+                    bus.recv().await.unwrap().message["kind"],
+                    "join_request_upserted"
+                );
+            }
+            assert!(bus.try_recv().is_err());
+        }
+        let row = chat
+            .invitation(scope, owner, create(12))
+            .await
+            .unwrap()
+            .response;
+        let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        sqlx::query("CREATE FUNCTION reject_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected session failure'; END $$").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_session BEFORE INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION reject_session()").execute(&pool).await.unwrap();
+        let account = Uuid::now_v7();
+        let rejected = chat
+            .invitation(
+                scope,
+                account,
+                InviteOperation::Register {
+                    id,
+                    identity: InviteIdentity::Link(vec![12; 32]),
+                    original: "New".into(),
+                    normalized: "new".into(),
+                    hash: "test".into(),
+                    device: "test".into(),
+                },
+            )
+            .await;
+        assert!(matches!(rejected, Err(AuthError::Internal(_))));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM accounts WHERE id=$1")
+                .bind(account)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(bus.try_recv().is_err());
+        sqlx::query("DROP TRIGGER reject_session ON sessions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let settings_account = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Settings race')")
+            .bind(settings_account)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let row = chat
+            .invitation(scope, owner, create(13))
+            .await
+            .unwrap()
+            .response;
+        let settings_invite: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        let request_id = Uuid::now_v7();
+        let request=serde_json::from_value(json!({"type":"update_community","request_id":request_id,"community_id":scope,"settings":{"approval_required":false}})).unwrap();
+        let (accept, settings) = overlap_scope_requests(
+            &pool,
+            scope,
+            chat.invitation(
+                scope,
+                settings_account,
+                InviteOperation::Accept {
+                    id: settings_invite,
+                    identity: InviteIdentity::Link(vec![13; 32]),
+                },
+            ),
+            chat.requests
+                .community(chat.access.clone(), owner, request_id, scope, request),
+        )
+        .await;
+        assert!(matches!(settings.unwrap(), RequestOutcome::Inserted { .. }));
+        let member = accept.unwrap().response["status"] == "member";
+        assert_eq!(
+            store::policy_access(&pool, settings_account)
+                .await
+                .unwrap()
+                .community_permissions
+                .contains_key(&scope),
+            member
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM join_requests WHERE account_id=$1 AND status='pending'"
+            )
+            .bind(settings_account)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            i64::from(!member)
+        );
+        let mut kinds = Vec::new();
+        for _ in 0..if member { 3 } else { 2 } {
+            kinds.push(
+                bus.recv().await.unwrap().message["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            if member {
+                vec!["community_upserted", "membership_upserted", "user_upserted"]
+            } else {
+                vec!["community_upserted", "join_request_upserted"]
+            }
+        );
+        assert!(bus.try_recv().is_err());
+        sqlx::query("CREATE FUNCTION reject_membership() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected membership failure'; END $$").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_membership BEFORE INSERT ON community_members FOR EACH ROW EXECUTE FUNCTION reject_membership()").execute(&pool).await.unwrap();
+        let account = Uuid::now_v7();
+        let rejected = chat
+            .invitation(
+                scope,
+                account,
+                InviteOperation::Register {
+                    id,
+                    identity: InviteIdentity::Link(vec![12; 32]),
+                    original: "New".into(),
+                    normalized: "new".into(),
+                    hash: "test".into(),
+                    device: "test".into(),
+                },
+            )
+            .await;
+        assert!(matches!(rejected, Err(AuthError::Internal(_))));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT uses_count FROM invitations WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM accounts WHERE id=$1")
+                .bind(account)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE account_id=$1")
+                .bind(account)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(bus.try_recv().is_err());
+        sqlx::query("DROP TRIGGER reject_membership ON community_members")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A tombstoned membership with an old elevated grant can never
+        // resurrect that grant when a new invitation is redeemed.
+        let rejoin = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Rejoin')")
+            .bind(rejoin)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO community_members(community_id,account_id,deleted_at) VALUES($1,$2,now())",
+        )
+        .bind(scope)
+        .bind(rejoin)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO member_roles(community_id,account_id,role_id) SELECT $1,$2,id FROM roles WHERE community_id=$1 AND system_kind='mod'").bind(scope).bind(rejoin).execute(&pool).await.unwrap();
+        let entry = chat.access.initialize(&pool, rejoin).await.unwrap();
+        let peer = chat.access.initialize(&pool, owner).await.unwrap();
+        assert!(!peer.read().await.unwrap().peers.contains(&rejoin));
+        let joined = chat
+            .invitation(
+                scope,
+                rejoin,
+                InviteOperation::Accept {
+                    id,
+                    identity: InviteIdentity::Link(vec![12; 32]),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(joined.response, json!({"status":"member"}));
+        assert_eq!(
+            entry.read().await.unwrap().community_permissions[&scope],
+            crate::rbac::USER
+        );
+        assert!(peer.read().await.unwrap().peers.contains(&rejoin));
+        let roles:Vec<String>=sqlx::query_scalar("SELECT r.system_kind FROM member_roles mr JOIN roles r ON r.id=mr.role_id WHERE mr.account_id=$1").bind(rejoin).fetch_all(&pool).await.unwrap();
+        assert_eq!(roles, ["user"]);
+        assert_eq!(
+            bus.recv().await.unwrap().message["kind"],
+            "membership_upserted"
+        );
+        assert_eq!(bus.recv().await.unwrap().message["kind"], "user_upserted");
+        assert!(bus.try_recv().is_err());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn invitation_commit_recovery_and_disconnect(pool: PgPool) {
+        use crate::{
+            auth::{Auth, AuthError},
+            store::{InviteIdentity, InviteOperation},
+        };
+        let scope = Uuid::now_v7();
+        store::fixture_community(&pool, scope, "local")
+            .await
+            .unwrap();
+        let owner: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE communities SET approval_required=false WHERE id=$1")
+            .bind(scope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let work_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut chat = super::super::Chat::new(
+            work_pool.clone(),
+            axum::http::HeaderValue::from_static("https://localhost"),
+            Auth::new(work_pool.clone(), 1, 1, 100),
+            crate::revocation::Revocation::new(work_pool),
+        );
+        let mut bus = chat.events.subscribe();
+        let owner_entry = chat.access.initialize(&chat.pool, owner).await.unwrap();
+        for mode in ["disconnect", "refresh", "commit"] {
+            let affected: i64 = sqlx::query_scalar("SELECT count(*)+1 FROM community_members WHERE community_id=$1 AND deleted_at IS NULL")
+                .bind(scope).fetch_one(&pool).await.unwrap();
+            let applicant = Uuid::now_v7();
+            sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Applicant')")
+                .bind(applicant)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let entry = chat.access.initialize(&chat.pool, applicant).await.unwrap();
+            let digest = crate::auth::token_hash(&crate::auth::new_code());
+            let row = chat
+                .invitation(
+                    scope,
+                    owner,
+                    InviteOperation::Create {
+                        kind: "link".into(),
+                        username: None,
+                        digest: Some(digest.clone()),
+                        expires: None,
+                        max_uses: Some(1),
+                    },
+                )
+                .await
+                .unwrap()
+                .response;
+            let id: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+            let op = InviteOperation::Accept {
+                id,
+                identity: InviteIdentity::Link(digest),
+            };
+            let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+            chat.requests.after_commit = Some(gate.clone());
+            if mode == "commit" {
+                sqlx::query("CREATE FUNCTION delay_invite_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(90504); RETURN NEW; END $$").execute(&pool).await.unwrap();
+                sqlx::query("CREATE CONSTRAINT TRIGGER delay_invite_commit AFTER INSERT ON community_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_invite_commit()").execute(&pool).await.unwrap();
+                let mut blocker = pool.acquire().await.unwrap();
+                sqlx::query("SELECT pg_advisory_lock(90504)")
+                    .execute(&mut *blocker)
+                    .await
+                    .unwrap();
+                let worker = tokio::spawn({
+                    let chat = chat.clone();
+                    async move { chat.execute_invitation(scope, applicant, op).await }
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(5),async {
+                    loop {
+                        let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query='COMMIT')").fetch_one(&pool).await.unwrap();
+                        if waiting {break}
+                        tokio::task::yield_now().await;
+                    }
+                }).await.unwrap();
+                worker.abort();
+                assert!(matches!(worker.await,Err(error) if error.is_cancelled()));
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(100), entry.read())
+                        .await
+                        .is_err()
+                );
+                assert!(bus.try_recv().is_err());
+                sqlx::query("SELECT pg_advisory_unlock(90504)")
+                    .execute(&mut *blocker)
+                    .await
+                    .unwrap();
+                drop(blocker);
+                for _ in 0..affected {
+                    let event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(event.message["kind"], "resync_required");
+                }
+                assert!(bus.try_recv().is_err());
+                let actual = store::policy_access(&pool, applicant).await.unwrap();
+                assert_eq!(
+                    entry.read().await.unwrap().community_permissions,
+                    actual.community_permissions
+                );
+                assert_eq!(
+                    owner_entry.read().await.unwrap().peers.contains(&applicant),
+                    actual.community_permissions.contains_key(&scope)
+                );
+                continue;
+            }
+            let worker = tokio::spawn({
+                let chat = chat.clone();
+                async move { chat.invitation(scope, applicant, op).await }
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let used: i32 =
+                        sqlx::query_scalar("SELECT uses_count FROM invitations WHERE id=$1")
+                            .bind(id)
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                    if used == 1 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), entry.read())
+                    .await
+                    .is_err()
+            );
+            assert!(bus.try_recv().is_err());
+            if mode == "disconnect" {
+                worker.abort();
+                assert!(matches!(worker.await,Err(error) if error.is_cancelled()));
+                gate.add_permits(1);
+                assert_eq!(
+                    bus.recv().await.unwrap().message["kind"],
+                    "membership_upserted"
+                );
+                assert_eq!(bus.recv().await.unwrap().message["kind"], "user_upserted");
+            } else {
+                sqlx::query("ALTER TABLE channels RENAME TO channels_unavailable")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                gate.add_permits(1);
+                assert!(matches!(worker.await.unwrap(), Err(AuthError::Internal(_))));
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(100), entry.read())
+                        .await
+                        .is_err()
+                );
+                assert!(bus.try_recv().is_err());
+                sqlx::query("ALTER TABLE channels_unavailable RENAME TO channels")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                // Recovery publishes a resnapshot for each affected member.
+                for _ in 0..affected {
+                    let event = tokio::time::timeout(std::time::Duration::from_secs(8), bus.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(event.message["kind"], "resync_required");
+                }
+            }
+            assert!(
+                entry
+                    .read()
+                    .await
+                    .unwrap()
+                    .community_permissions
+                    .contains_key(&scope)
+            );
+            assert!(owner_entry.read().await.unwrap().peers.contains(&applicant));
+            assert!(bus.try_recv().is_err());
+        }
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

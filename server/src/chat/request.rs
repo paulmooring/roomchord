@@ -1,11 +1,11 @@
 use super::{history_cache::HistoryCache, snapshot::BusEvent};
 use crate::{messages, store};
 use anyhow::Result;
-use chat_core::v2::{RequestStatus, ServerMessage, StatusResult};
+use chat_core::v2::{ClientMessage, RequestStatus, ServerMessage, StatusResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use std::{future::Future, pin::Pin};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -25,6 +25,82 @@ pub(super) enum RequestOutcome {
     Duplicate { request_id: Uuid, response: Value },
     Conflict { request_id: Uuid },
     Forbidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Conversation(Uuid),
+    Community(Uuid),
+}
+
+impl Target {
+    pub fn visible(self, access: &store::PolicyAccess) -> bool {
+        match self {
+            Self::Conversation(id) => access.visible(id),
+            Self::Community(id) => access.community_permissions.contains_key(&id),
+        }
+    }
+
+    pub fn allowed(self, state: &super::access::AccessState) -> bool {
+        match self {
+            Self::Conversation(id) => state.visible_conversation_ids.contains(&id),
+            Self::Community(id) => state.community_permissions.contains_key(&id),
+        }
+    }
+
+    fn stored(value: &Value, request_id: Uuid) -> Option<Self> {
+        let envelope = value.as_object()?;
+        if envelope.contains_key("conversation_id") == envelope.contains_key("community_id") {
+            return None;
+        }
+        let response: ServerMessage = serde_json::from_value(value["response"].clone()).ok()?;
+        let conversation = serde_json::from_value::<Uuid>(value["conversation_id"].clone()).ok();
+        let community = serde_json::from_value::<Uuid>(value["community_id"].clone()).ok();
+        match (conversation, community, response) {
+            (
+                Some(id),
+                None,
+                ServerMessage::Ack {
+                    request_id: rid, ..
+                },
+            ) if rid == request_id => Some(Self::Conversation(id)),
+            (
+                None,
+                Some(id),
+                ServerMessage::CommunityUpdated {
+                    request_id: rid,
+                    community,
+                },
+            ) if rid == request_id && community.id == id => Some(Self::Community(id)),
+            (
+                None,
+                Some(id),
+                ServerMessage::MemberRolesUpdated {
+                    request_id: rid,
+                    membership,
+                },
+            ) if rid == request_id && membership.community_id == id => Some(Self::Community(id)),
+            (
+                None,
+                Some(id),
+                ServerMessage::MemberRemoved {
+                    request_id: rid,
+                    community_id,
+                    ..
+                }
+                | ServerMessage::CommunityLeft {
+                    request_id: rid,
+                    community_id,
+                }
+                | ServerMessage::OwnershipTransferred {
+                    request_id: rid,
+                    community_id,
+                    ..
+                },
+            ) if rid == request_id && community_id == id => Some(Self::Community(id)),
+            _ => None,
+        }
+    }
 }
 
 type AppendOperation = for<'a> fn(
@@ -105,46 +181,20 @@ impl RequestLayer {
             body: &body,
         })?);
         let mut tx = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("SET LOCAL statement_timeout = '30s'")
-            .execute(&mut *tx)
-            .await?;
-        let version: String = sqlx::query_scalar("SHOW server_version_num")
-            .fetch_one(&mut *tx)
-            .await?;
-        if version.parse::<u32>()? >= 170000 {
-            sqlx::query("SET LOCAL transaction_timeout = '30s'")
-                .execute(&mut *tx)
-                .await?;
-        }
-        // Serialize with membership changes using their community scope lock.
+        configure_transaction(&mut tx).await?;
+        let stored = reserve(&mut tx, account, request_id, hash.as_slice()).await?;
+        // Reserve/read the dedup key before the first domain lock.
         let scope: Option<Uuid> = sqlx::query_scalar(
             "SELECT g.id FROM communities g JOIN channels c ON c.community_id = g.id WHERE c.id = $1 FOR NO KEY UPDATE OF g",
         ).bind(target).fetch_optional(&mut *tx).await?;
         let Some(scope) = scope else {
+            tx.rollback().await?;
             return Ok(RequestOutcome::Forbidden);
         };
-        let inserted = sqlx::query(
-            "INSERT INTO request_dedup (account_id, request_id, payload_hash, response)
-             VALUES ($1, $2, $3, 'null') ON CONFLICT DO NOTHING",
-        )
-        .bind(account)
-        .bind(request_id)
-        .bind(hash.as_slice())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
-        if !inserted {
-            let (stored_hash, response): (Vec<u8>, Value) = sqlx::query_as(
-                "SELECT payload_hash, response FROM request_dedup WHERE account_id = $1 AND request_id = $2 FOR UPDATE",
-            ).bind(account).bind(request_id).fetch_one(&mut *tx).await?;
+        if let Some((stored_hash, response)) = stored {
             let result = if stored_hash != hash.as_slice() {
                 RequestOutcome::Conflict { request_id }
-            } else if serde_json::from_value::<Uuid>(response["conversation_id"].clone()).ok()
-                == Some(target)
+            } else if Target::stored(&response, request_id) == Some(Target::Conversation(target))
                 && store::policy_access(&mut *tx, account)
                     .await?
                     .visible(target)
@@ -227,6 +277,126 @@ impl RequestLayer {
         })
     }
 
+    pub async fn community(
+        &self,
+        registry: super::access::AccessRegistry,
+        account: Uuid,
+        request_id: Uuid,
+        scope: Uuid,
+        request: ClientMessage,
+    ) -> Result<RequestOutcome> {
+        let layer = self.clone();
+        tokio::spawn(async move {
+            layer
+                .execute_community(registry, account, request_id, scope, request)
+                .await
+        })
+        .await?
+    }
+
+    async fn execute_community(
+        &self,
+        registry: super::access::AccessRegistry,
+        account: Uuid,
+        request_id: Uuid,
+        scope: Uuid,
+        request: ClientMessage,
+    ) -> Result<RequestOutcome> {
+        let mut payload = serde_json::to_value(&request)?;
+        payload.as_object_mut().unwrap().remove("request_id");
+        let hash = Sha256::digest(serde_json::to_vec(&payload)?);
+        for _ in 0..3 {
+            // Retain this connection across commit and refresh, so refresh
+            // never waits behind another transaction holding pool capacity.
+            let mut connection = self.pool.acquire().await?;
+            let mut tx = connection.begin().await?;
+            configure_transaction(&mut tx).await?;
+            if let Some((stored_hash, stored)) =
+                reserve(&mut tx, account, request_id, hash.as_slice()).await?
+            {
+                let outcome = if stored_hash != hash.as_slice() {
+                    RequestOutcome::Conflict { request_id }
+                } else if Target::stored(&stored, request_id) == Some(Target::Community(scope))
+                    && Target::Community(scope)
+                        .visible(&store::policy_access(&mut *tx, account).await?)
+                {
+                    RequestOutcome::Duplicate {
+                        request_id,
+                        response: stored["response"].clone(),
+                    }
+                } else {
+                    RequestOutcome::Forbidden
+                };
+                tx.rollback().await?;
+                return Ok(outcome);
+            }
+            sqlx::query("SET LOCAL lock_timeout = '4s'")
+                .execute(&mut *tx)
+                .await?;
+            let Some(mutation) =
+                store::mutate_community(&mut tx, account, &request, scope, request_id).await?
+            else {
+                tx.rollback().await?;
+                return Ok(RequestOutcome::Forbidden);
+            };
+            let response = serde_json::to_value(mutation.response)?;
+            sqlx::query(
+                "UPDATE request_dedup SET response=$3 WHERE account_id=$1 AND request_id=$2",
+            )
+            .bind(account)
+            .bind(request_id)
+            .bind(json!({"community_id":scope,"response":response}))
+            .execute(&mut *tx)
+            .await?;
+            let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+                .fetch_one(&mut *tx)
+                .await?;
+            let xid = xid.parse()?;
+            let mut entries = match registry.lock_affected(mutation.affected).await? {
+                super::access::AccessBarrier::Stale(entry) => {
+                    tx.rollback().await?;
+                    drop(connection);
+                    drop(entry.read().await?);
+                    continue;
+                }
+                super::access::AccessBarrier::Ready(entries) => entries,
+            };
+            let mut completion = super::access::Completion::mark(
+                &self.pool,
+                scope,
+                &mut entries,
+                self.events.clone(),
+                mutation.audience.clone(),
+                xid,
+            );
+            tx.commit().await?;
+            #[cfg(test)]
+            if let Some(gate) = &self.after_commit {
+                gate.acquire().await?.forget();
+            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                completion.refresh(&mut connection, &mut entries),
+            )
+            .await??;
+            drop(entries);
+            drop(connection);
+            for message in mutation.events {
+                let _ = self.events.send(BusEvent {
+                    xid,
+                    routing: super::snapshot::Audience::Community(scope),
+                    audience: mutation.audience.clone(),
+                    message,
+                });
+            }
+            return Ok(RequestOutcome::Inserted {
+                request_id,
+                response,
+            });
+        }
+        anyhow::bail!("access change retry limit exceeded")
+    }
+
     async fn recover_unknown(&self, scope: Uuid, target: Uuid, xid: u64, audience: Vec<Uuid>) {
         // The original transaction holds the scope lock through its final
         // outcome. Do not publish recovery until a new transaction can
@@ -267,7 +437,7 @@ impl RequestLayer {
         &self,
         account: Uuid,
         ids: &[Uuid],
-    ) -> Result<Vec<(StatusResult, Option<Uuid>)>> {
+    ) -> Result<Vec<(StatusResult, Option<Target>)>> {
         let rows: Vec<(Uuid, Value)> = sqlx::query_as(
             "SELECT request_id, response FROM request_dedup WHERE account_id = $1 AND request_id = ANY($2)",
         ).bind(account).bind(ids).fetch_all(&self.pool).await?;
@@ -277,9 +447,8 @@ impl RequestLayer {
             let (status, response, target) = match rows.iter().find(|(id, _)| *id == request_id) {
                 None => (RequestStatus::NotFound, None, None),
                 Some((_, stored)) => {
-                    let target =
-                        serde_json::from_value::<Uuid>(stored["conversation_id"].clone()).ok();
-                    if target.is_some_and(|target| access.visible(target)) {
+                    let target = Target::stored(stored, request_id);
+                    if target.is_some_and(|target| target.visible(&access)) {
                         (
                             RequestStatus::Completed,
                             Some(Box::new(serde_json::from_value(
@@ -305,6 +474,55 @@ impl RequestLayer {
     }
 }
 
+async fn configure_transaction(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '30s'")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '30s'")
+        .execute(&mut **tx)
+        .await?;
+    let version: String = sqlx::query_scalar("SHOW server_version_num")
+        .fetch_one(&mut **tx)
+        .await?;
+    if version.parse::<u32>()? >= 170000 {
+        sqlx::query("SET LOCAL transaction_timeout = '30s'")
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+// None means the reservation belongs to this transaction. The unique index
+// waits for conflicting transactions before returning their completed result.
+async fn reserve(
+    tx: &mut Transaction<'_, Postgres>,
+    account: Uuid,
+    request_id: Uuid,
+    hash: &[u8],
+) -> sqlx::Result<Option<(Vec<u8>, Value)>> {
+    let inserted = sqlx::query(
+        "INSERT INTO request_dedup (account_id, request_id, payload_hash, response)
+         VALUES ($1, $2, $3, 'null') ON CONFLICT DO NOTHING",
+    )
+    .bind(account)
+    .bind(request_id)
+    .bind(hash)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if inserted {
+        Ok(None)
+    } else {
+        Ok(Some(sqlx::query_as(
+            "SELECT payload_hash, response FROM request_dedup WHERE account_id = $1 AND request_id = $2 FOR UPDATE",
+        ).bind(account).bind(request_id).fetch_one(&mut **tx).await?))
+    }
+}
+
 pub(crate) async fn purge(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM request_dedup WHERE created_at < now() - interval '24 hours'")
         .execute(pool)
@@ -316,6 +534,47 @@ pub(crate) async fn purge(pool: &PgPool) -> sqlx::Result<()> {
 mod tests {
     use super::*;
     use crate::MIGRATOR;
+
+    #[test]
+    fn routing_envelopes_fail_closed_on_inconsistent_targets() {
+        let request_id = Uuid::now_v7();
+        let target = Uuid::now_v7();
+        let ack = json!({"type":"ack","request_id":request_id,"message_id":Uuid::now_v7(),"seq":1});
+        assert_eq!(
+            Target::stored(
+                &json!({"conversation_id":target,"response":ack}),
+                request_id
+            ),
+            Some(Target::Conversation(target))
+        );
+        assert_eq!(
+            Target::stored(
+                &json!({"conversation_id":target,"community_id":null,"response":ack}),
+                request_id
+            ),
+            None
+        );
+        assert_eq!(Target::stored(&json!({"response":ack}), request_id), None);
+        let left = json!({"type":"community_left","request_id":request_id,"community_id":target});
+        assert_eq!(
+            Target::stored(&json!({"community_id":target,"response":left}), request_id),
+            Some(Target::Community(target))
+        );
+        assert_eq!(
+            Target::stored(
+                &json!({"community_id":Uuid::now_v7(),"response":left}),
+                request_id
+            ),
+            None
+        );
+        assert_eq!(
+            Target::stored(
+                &json!({"community_id":target,"response":left}),
+                Uuid::now_v7()
+            ),
+            None
+        );
+    }
 
     async fn member(pool: &PgPool, channel: Uuid) -> Uuid {
         let id = Uuid::now_v7();
@@ -370,6 +629,1018 @@ mod tests {
             .await
             .unwrap();
         (messages, dedup)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn cross_type_dedup_reserves_before_scope_lock(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let mut blocker = super::super::access::scope_transaction(&layer.pool, scope)
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let sender = tokio::spawn({
+            let layer = layer.clone();
+            async move { send(&layer, account, channel, id).await }
+        });
+        // Observe send blocked at its first domain lock with the key reserved.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT g.id FROM communities%')")
+                    .fetch_one(&layer.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let competing = tokio::spawn({
+            let layer = layer.clone();
+            async move {
+                layer
+                    .community(
+                        Default::default(),
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO request_dedup (%')")
+                    .fetch_one(&layer.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        sqlx::query("SELECT 1")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        blocker.commit().await.unwrap();
+        assert!(matches!(
+            sender.await.unwrap(),
+            RequestOutcome::Inserted { .. }
+        ));
+        assert!(matches!(
+            competing.await.unwrap(),
+            RequestOutcome::Conflict { .. }
+        ));
+        assert_eq!(count(&layer).await, (1, 1));
+        // Reverse the winner: community mutation reserves, send waits.
+        let blocker = super::super::access::scope_transaction(&layer.pool, scope)
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let leaving = tokio::spawn({
+            let layer = layer.clone();
+            async move {
+                layer
+                    .community(
+                        Default::default(),
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT owner_account_id,name,approval_required,version FROM communities%')")
+                    .fetch_one(&layer.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let sender = tokio::spawn({
+            let layer = layer.clone();
+            async move { send(&layer, account, channel, id).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO request_dedup (%')")
+                    .fetch_one(&layer.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        blocker.commit().await.unwrap();
+        assert!(matches!(
+            leaving.await.unwrap(),
+            RequestOutcome::Inserted { .. }
+        ));
+        assert!(matches!(
+            sender.await.unwrap(),
+            RequestOutcome::Conflict { .. }
+        ));
+        assert_eq!(count(&layer).await, (1, 2));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn concurrent_leave_and_commit_rollback_reconcile(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        let id = Uuid::now_v7();
+        let leave = || ClientMessage::LeaveCommunity {
+            request_id: id,
+            community_id: scope,
+        };
+        let mut bus = layer.events.subscribe();
+        sqlx::query("CREATE FUNCTION reject_leave() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected commit failure'; END $$")
+            .execute(&layer.pool).await.unwrap();
+        sqlx::query("CREATE CONSTRAINT TRIGGER reject_leave AFTER UPDATE ON community_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_leave()")
+            .execute(&layer.pool).await.unwrap();
+        assert!(
+            layer
+                .community(registry.clone(), account, id, scope, leave())
+                .await
+                .is_err()
+        );
+        assert!(
+            entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
+        assert_eq!(count(&layer).await, (0, 0));
+        let recovery = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovery.message["kind"], "resync_required");
+        sqlx::query("DROP TRIGGER reject_leave ON community_members")
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        let (a, b) = tokio::join!(
+            layer.community(registry.clone(), account, id, scope, leave()),
+            layer.community(registry.clone(), account, id, scope, leave())
+        );
+        assert!(matches!(
+            (a.unwrap(), b.unwrap()),
+            (RequestOutcome::Inserted { .. }, RequestOutcome::Forbidden)
+                | (RequestOutcome::Forbidden, RequestOutcome::Inserted { .. })
+        ));
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
+        assert_eq!(count(&layer).await, (0, 1));
+        let event = bus.recv().await.unwrap();
+        assert_eq!(event.message["kind"], "membership_removed");
+        assert!(bus.try_recv().is_err());
+        let version: i64 = sqlx::query_scalar("SELECT version FROM community_members WHERE community_id=$1 AND account_id=$2 AND deleted_at IS NOT NULL")
+            .bind(scope).bind(account).fetch_one(&layer.pool).await.unwrap();
+        assert_eq!(event.message["version"], version);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn cancelled_after_commit_recovers_with_one_connection(pool: PgPool) {
+        let (mut layer, account, channel) = setup(pool.clone()).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        layer.pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        let (abort, mut closed) =
+            tokio::sync::watch::channel(chat_core::v2::ErrorCode::SlowConsumer);
+        let _registration = entry.track(abort);
+        let id = Uuid::now_v7();
+        layer.after_commit = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
+        let mut bus = layer.events.subscribe();
+        // Abort the detached transaction worker itself, rather than only its
+        // connection-owned caller, after observing the persisted result.
+        let task = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .execute_community(
+                        registry,
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let committed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if committed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), entry.read())
+                .await
+                .is_err()
+        );
+        assert!(bus.try_recv().is_err());
+        // Hold the next scope transaction independently of the original
+        // commit, whose lock_timeout also bounds deferred trigger waits.
+        let blocker = super::super::access::scope_transaction(&pool, scope)
+            .await
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let reconnect = tokio::spawn({
+            let registry = registry.clone();
+            let pool = pool.clone();
+            async move { registry.initialize(&pool, account).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(7), closed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*closed.borrow(), chat_core::v2::ErrorCode::Internal);
+        assert!(reconnect.await.unwrap().is_err());
+        assert!(bus.try_recv().is_err());
+        blocker.commit().await.unwrap();
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.message["kind"], "resync_required");
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
+        assert!(bus.try_recv().is_err());
+        assert_eq!(count(&layer).await, (0, 1));
+        assert!(matches!(
+            layer.status(account, &[id]).await.unwrap()[0].status,
+            RequestStatus::Forbidden
+        ));
+        layer.pool.close().await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn community_caller_disconnect_still_refreshes_and_publishes(pool: PgPool) {
+        let (mut layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        layer.after_commit = Some(gate.clone());
+        let id = Uuid::now_v7();
+        let mut bus = layer.events.subscribe();
+        let caller = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .community(
+                        registry,
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let committed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)",
+                )
+                .bind(id)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+                if committed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(bus.try_recv().is_err());
+        gate.add_permits(1);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.message["kind"], "membership_removed");
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
+        assert_eq!(count(&layer).await, (0, 1));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn post_commit_policy_query_failure_recovers_without_entity_events(pool: PgPool) {
+        let (mut layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        layer.after_commit = Some(gate.clone());
+        let id = Uuid::now_v7();
+        let mut bus = layer.events.subscribe();
+        let worker = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .community(
+                        registry,
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let committed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)",
+                )
+                .bind(id)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+                if committed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        sqlx::query("ALTER TABLE role_scopes RENAME TO withheld_role_scopes")
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        gate.add_permits(1);
+        assert!(worker.await.unwrap().is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), entry.read())
+                .await
+                .is_err()
+        );
+        assert!(bus.try_recv().is_err());
+        sqlx::query("ALTER TABLE withheld_role_scopes RENAME TO role_scopes")
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        let recovery = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovery.message["kind"], "resync_required");
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
+        assert!(bus.try_recv().is_err());
+        assert_eq!(count(&layer).await, (0, 1));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn uncertain_metadata_commit_resnapshots_unchanged_audience(pool: PgPool) {
+        let (layer, member, channel) = setup(pool).await;
+        let (scope,owner):(Uuid,Uuid)=sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+            .bind(channel).fetch_one(&layer.pool).await.unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(owner)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let owner_entry = registry.initialize(&layer.pool, owner).await.unwrap();
+        let member_entry = registry.initialize(&layer.pool, member).await.unwrap();
+        let epochs = (
+            owner_entry.read().await.unwrap().epoch,
+            member_entry.read().await.unwrap().epoch,
+        );
+        sqlx::query("CREATE FUNCTION delay_metadata() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675902); RETURN NEW; END $$").execute(&layer.pool).await.unwrap();
+        sqlx::query("CREATE CONSTRAINT TRIGGER delay_metadata AFTER UPDATE ON communities DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_metadata()").execute(&layer.pool).await.unwrap();
+        let mut blocker = layer.pool.acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(8675902)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let mut bus = layer.events.subscribe();
+        let worker = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .execute_community(
+                        registry,
+                        owner,
+                        id,
+                        scope,
+                        ClientMessage::UpdateCommunity {
+                            request_id: id,
+                            community_id: scope,
+                            name: Some("Changed".into()),
+                            settings: None,
+                        },
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            loop {
+                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE a.datname=current_database() AND l.locktype='advisory' AND NOT l.granted)").fetch_one(&layer.pool).await.unwrap();
+                if waiting {break}
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), bus.recv())
+                .await
+                .is_err()
+        );
+        sqlx::query("SELECT pg_advisory_unlock(8675902)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        drop(blocker);
+        let mut audiences = Vec::new();
+        for _ in 0..2 {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.message["kind"], "resync_required");
+            audiences.extend(event.audience);
+        }
+        audiences.sort_unstable();
+        let mut expected = vec![owner, member];
+        expected.sort_unstable();
+        assert_eq!(audiences, expected);
+        assert_eq!(
+            (
+                owner_entry.read().await.unwrap().epoch,
+                member_entry.read().await.unwrap().epoch
+            ),
+            epochs
+        );
+        let persisted: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)")
+                .bind(id)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        let name: String = sqlx::query_scalar("SELECT name FROM communities WHERE id=$1")
+            .bind(scope)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        assert_eq!(name == "Changed", persisted);
+        assert!(bus.try_recv().is_err());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn contended_access_barrier_rolls_back_before_retry(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        let guard = entry.read().await.unwrap();
+        let (abort, mut aborted) =
+            tokio::sync::watch::channel(chat_core::v2::ErrorCode::SlowConsumer);
+        let _registration = entry.track(abort);
+        let id = Uuid::now_v7();
+        let request = move || ClientMessage::LeaveCommunity {
+            request_id: id,
+            community_id: scope,
+        };
+        let mut bus = layer.events.subscribe();
+        let worker = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .community(registry, account, id, scope, request())
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), aborted.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*aborted.borrow(), chat_core::v2::ErrorCode::SlowConsumer);
+        // A writer abort signal is not proof of lock release. Holding the
+        // read guard through the final wait must prevent commit.
+        assert!(worker.await.unwrap().is_err());
+        assert!(guard.visible_conversation_ids.contains(&channel));
+        assert_eq!(count(&layer).await, (0, 0));
+        assert!(bus.try_recv().is_err());
+        drop(guard);
+        assert!(matches!(
+            layer
+                .community(registry, account, id, scope, request())
+                .await
+                .unwrap(),
+            RequestOutcome::Inserted { .. }
+        ));
+        assert_eq!(
+            bus.recv().await.unwrap().message["kind"],
+            "membership_removed"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn cancelled_community_commit_reconciles_final_outcome(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        sqlx::query("CREATE FUNCTION delay_leave() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675901); RETURN NEW; END $$")
+            .execute(&layer.pool).await.unwrap();
+        sqlx::query("CREATE CONSTRAINT TRIGGER delay_leave AFTER UPDATE ON community_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_leave()")
+            .execute(&layer.pool).await.unwrap();
+        let mut blocker = layer.pool.acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(8675901)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let mut bus = layer.events.subscribe();
+        let worker = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .execute_community(
+                        registry,
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE a.datname=current_database() AND l.locktype='advisory' AND NOT l.granted)")
+                    .fetch_one(&layer.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), entry.read())
+                .await
+                .is_err()
+        );
+        assert!(bus.try_recv().is_err());
+        sqlx::query("SELECT pg_advisory_unlock(8675901)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        drop(blocker);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.message["kind"], "resync_required");
+        let committed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)")
+                .bind(id)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        let actual = store::policy_access(&layer.pool, account).await.unwrap();
+        assert_eq!(actual.visible(channel), !committed);
+        assert_eq!(
+            entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel),
+            !committed
+        );
+        assert!(bus.try_recv().is_err());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn stale_entry_releases_transaction_and_retries_from_reservation(pool: PgPool) {
+        use super::super::access;
+        let (layer, account, channel) = setup(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let registry = access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, account).await.unwrap();
+        sqlx::query("CREATE SEQUENCE leave_attempts")
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE FUNCTION count_leave() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('leave_attempts'); RETURN NEW; END $$")
+            .execute(&layer.pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER count_leave BEFORE UPDATE ON community_members FOR EACH ROW EXECUTE FUNCTION count_leave()")
+            .execute(&layer.pool).await.unwrap();
+        let mut prior = access::scope_transaction(&layer.pool, scope).await.unwrap();
+        let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+            .fetch_one(&mut *prior)
+            .await
+            .unwrap();
+        let access::AccessBarrier::Ready(mut guards) =
+            registry.lock_affected(vec![account]).await.unwrap()
+        else {
+            panic!("expected clean lock")
+        };
+        let completion = access::Completion::mark(
+            &layer.pool,
+            scope,
+            &mut guards,
+            layer.events.clone(),
+            vec![account],
+            xid.parse().unwrap(),
+        );
+        prior.rollback().await.unwrap();
+        drop(guards);
+        let id = Uuid::now_v7();
+        let worker = tokio::spawn({
+            let layer = layer.clone();
+            let registry = registry.clone();
+            async move {
+                layer
+                    .community(
+                        registry,
+                        account,
+                        id,
+                        scope,
+                        ClientMessage::LeaveCommunity {
+                            request_id: id,
+                            community_id: scope,
+                        },
+                    )
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let attempted: bool = sqlx::query_scalar("SELECT is_called FROM leave_attempts")
+                    .fetch_one(&layer.pool)
+                    .await
+                    .unwrap();
+                if attempted {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // The retry must roll back the first reservation and release the
+        // community lock before it waits for the stale entry to reconcile.
+        let fence = access::scope_transaction(&layer.pool, scope).await.unwrap();
+        assert_eq!(count(&layer).await, (0, 0));
+        fence.commit().await.unwrap();
+        drop(completion);
+        assert!(matches!(
+            worker.await.unwrap(),
+            RequestOutcome::Inserted { .. }
+        ));
+        assert_eq!(count(&layer).await, (0, 1));
+        assert!(
+            !entry
+                .read()
+                .await
+                .unwrap()
+                .visible_conversation_ids
+                .contains(&channel)
+        );
+        let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM leave_attempts")
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        assert!(attempts >= 2);
+    }
+
+    // Start both transactions behind a third scope lock and observe their
+    // PostgreSQL lock waits before releasing it. The scope observer uses
+    // another pool so the workers can contend with just two connections.
+    async fn overlap_scope_requests<A, B>(
+        observer: &PgPool,
+        scope: Uuid,
+        a: impl Future<Output = A>,
+        b: impl Future<Output = B>,
+    ) -> (A, B) {
+        let blocker = super::super::access::scope_transaction(observer, scope)
+            .await
+            .unwrap();
+        let release = async {
+            tokio::time::timeout(std::time::Duration::from_secs(3),async {
+                loop {
+                    let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE 'SELECT owner_account_id,name,approval_required,version FROM communities%' OR query LIKE 'INSERT INTO request_dedup (%')")
+                        .fetch_one(observer).await.unwrap();
+                    if waiting==2 {break}
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            blocker.commit().await.unwrap();
+        };
+        let (a, b, ()) = tokio::join!(a, b, release);
+        (a, b)
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn competing_transfers_and_removal_serialize(pool: PgPool) {
+        let observer = pool.clone();
+        let (mut layer, first, channel) = setup(pool).await;
+        let (scope, owner): (Uuid,Uuid) = sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+            .bind(channel).fetch_one(&layer.pool).await.unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(owner)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO member_roles SELECT $1,$2,id FROM roles WHERE community_id=$1 AND system_kind='owner'").bind(scope).bind(owner).execute(&layer.pool).await.unwrap();
+        let second = member(&layer.pool, channel).await;
+        // Both request transactions may consume the entire pool. Refresh
+        // must reuse their connections while the access guards are held.
+        layer.pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with((*layer.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let registry = super::super::access::AccessRegistry::default();
+        let entry = registry.initialize(&layer.pool, owner).await.unwrap();
+        let first_entry = registry.initialize(&layer.pool, first).await.unwrap();
+        let second_entry = registry.initialize(&layer.pool, second).await.unwrap();
+        let third = member(&layer.pool, channel).await;
+        let (mod_role,user_role): (Uuid,Uuid) = sqlx::query_as(
+            "SELECT m.id,u.id FROM roles m JOIN roles u ON m.community_id=u.community_id WHERE m.community_id=$1 AND m.system_kind='mod' AND u.system_kind='user'")
+            .bind(scope).fetch_one(&layer.pool).await.unwrap();
+        let promotion_id = Uuid::now_v7();
+        let promotion = || ClientMessage::SetMemberRoles {
+            request_id: promotion_id,
+            community_id: scope,
+            account_id: first,
+            role_ids: vec![user_role, mod_role],
+        };
+        let before: i64 = sqlx::query_scalar("SELECT last_value FROM entity_version_seq")
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        let mut events = layer.events.subscribe();
+        let (a, b) = overlap_scope_requests(
+            &observer,
+            scope,
+            layer.community(registry.clone(), owner, promotion_id, scope, promotion()),
+            layer.community(registry.clone(), owner, promotion_id, scope, promotion()),
+        )
+        .await;
+        match (a.unwrap(), b.unwrap()) {
+            (
+                RequestOutcome::Inserted { response: a, .. },
+                RequestOutcome::Duplicate { response: b, .. },
+            )
+            | (
+                RequestOutcome::Duplicate { response: a, .. },
+                RequestOutcome::Inserted { response: b, .. },
+            ) => assert_eq!(a, b),
+            outcomes => panic!("unexpected promotion outcomes: {outcomes:?}"),
+        }
+        let after: i64 = sqlx::query_scalar("SELECT last_value FROM entity_version_seq")
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+        assert_eq!(after, before + 1);
+        assert_eq!(
+            events.recv().await.unwrap().message["kind"],
+            "membership_upserted"
+        );
+        assert!(events.try_recv().is_err());
+        let demote_id = Uuid::now_v7();
+        let remove_id = Uuid::now_v7();
+        let (demote, remove) = overlap_scope_requests(
+            &observer,
+            scope,
+            layer.community(
+                registry.clone(),
+                owner,
+                demote_id,
+                scope,
+                ClientMessage::SetMemberRoles {
+                    request_id: demote_id,
+                    community_id: scope,
+                    account_id: first,
+                    role_ids: vec![user_role],
+                },
+            ),
+            layer.community(
+                registry.clone(),
+                first,
+                remove_id,
+                scope,
+                ClientMessage::RemoveMember {
+                    request_id: remove_id,
+                    community_id: scope,
+                    account_id: third,
+                },
+            ),
+        )
+        .await;
+        assert!(matches!(demote.unwrap(), RequestOutcome::Inserted { .. }));
+        let removed = match remove.unwrap() {
+            RequestOutcome::Inserted { .. } => true,
+            RequestOutcome::Forbidden => false,
+            outcome => panic!("unexpected removal outcome: {outcome:?}"),
+        };
+        let tombstone: bool = sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM community_members WHERE community_id=$1 AND account_id=$2")
+            .bind(scope).bind(third).fetch_one(&layer.pool).await.unwrap();
+        assert_eq!(tombstone, removed);
+        assert_eq!(
+            first_entry.read().await.unwrap().community_permissions[&scope],
+            crate::rbac::USER
+        );
+        let transfer = |request_id, target| ClientMessage::TransferOwnership {
+            request_id,
+            community_id: scope,
+            target_account_id: target,
+        };
+        let a_id = Uuid::now_v7();
+        let b_id = Uuid::now_v7();
+        let (a, b) = overlap_scope_requests(
+            &observer,
+            scope,
+            layer.community(registry.clone(), owner, a_id, scope, transfer(a_id, first)),
+            layer.community(registry.clone(), owner, b_id, scope, transfer(b_id, second)),
+        )
+        .await;
+        let (winner, loser) = match (a.unwrap(), b.unwrap()) {
+            (RequestOutcome::Inserted { .. }, RequestOutcome::Forbidden) => (first, second),
+            (RequestOutcome::Forbidden, RequestOutcome::Inserted { .. }) => (second, first),
+            outcomes => panic!("unexpected transfer outcomes: {outcomes:?}"),
+        };
+        assert_eq!(
+            entry.read().await.unwrap().community_permissions[&scope],
+            crate::rbac::MOD
+        );
+        let winner_entry = if winner == first {
+            &first_entry
+        } else {
+            &second_entry
+        };
+        assert_eq!(
+            winner_entry.read().await.unwrap().community_permissions[&scope],
+            crate::rbac::OWNER
+        );
+        let transfer_id = Uuid::now_v7();
+        let removal_id = Uuid::now_v7();
+        let (a, b) = overlap_scope_requests(
+            &observer,
+            scope,
+            layer.community(
+                registry.clone(),
+                winner,
+                transfer_id,
+                scope,
+                transfer(transfer_id, loser),
+            ),
+            layer.community(
+                registry.clone(),
+                winner,
+                removal_id,
+                scope,
+                ClientMessage::RemoveMember {
+                    request_id: removal_id,
+                    community_id: scope,
+                    account_id: loser,
+                },
+            ),
+        )
+        .await;
+        let expected_owner = match (a.unwrap(), b.unwrap()) {
+            (RequestOutcome::Inserted { .. }, RequestOutcome::Forbidden) => loser,
+            (RequestOutcome::Forbidden, RequestOutcome::Inserted { .. }) => winner,
+            outcomes => panic!("unexpected transfer/removal outcomes: {outcomes:?}"),
+        };
+        let actual: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        assert_eq!(actual, expected_owner);
+        let mirrored: Vec<Uuid> = sqlx::query_scalar("SELECT mr.account_id FROM member_roles mr JOIN roles r ON r.id=mr.role_id WHERE mr.community_id=$1 AND r.system_kind='owner'")
+            .bind(scope).fetch_all(&layer.pool).await.unwrap();
+        assert_eq!(mirrored, vec![actual]);
+        let active: bool = sqlx::query_scalar("SELECT deleted_at IS NULL FROM community_members WHERE community_id=$1 AND account_id=$2")
+            .bind(scope).bind(loser).fetch_one(&layer.pool).await.unwrap();
+        assert_eq!(active, actual == loser);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

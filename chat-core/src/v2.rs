@@ -36,6 +36,12 @@ pub struct Peer {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct CommunitySettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_required: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     Hello {
@@ -54,6 +60,34 @@ pub enum ClientMessage {
         request_id: Uuid,
         conversation_id: Uuid,
         body: String,
+    },
+    UpdateCommunity {
+        request_id: Uuid,
+        community_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settings: Option<CommunitySettingsPatch>,
+    },
+    SetMemberRoles {
+        request_id: Uuid,
+        community_id: Uuid,
+        account_id: Uuid,
+        role_ids: Vec<Uuid>,
+    },
+    RemoveMember {
+        request_id: Uuid,
+        community_id: Uuid,
+        account_id: Uuid,
+    },
+    LeaveCommunity {
+        request_id: Uuid,
+        community_id: Uuid,
+    },
+    TransferOwnership {
+        request_id: Uuid,
+        community_id: Uuid,
+        target_account_id: Uuid,
     },
     Resnapshot {
         request_id: Uuid,
@@ -305,6 +339,28 @@ pub enum ServerMessage {
         message_id: Uuid,
         seq: i64,
     },
+    CommunityUpdated {
+        request_id: Uuid,
+        community: Community,
+    },
+    MemberRolesUpdated {
+        request_id: Uuid,
+        membership: Membership,
+    },
+    MemberRemoved {
+        request_id: Uuid,
+        community_id: Uuid,
+        account_id: Uuid,
+    },
+    CommunityLeft {
+        request_id: Uuid,
+        community_id: Uuid,
+    },
+    OwnershipTransferred {
+        request_id: Uuid,
+        community_id: Uuid,
+        owner_account_id: Uuid,
+    },
     ResnapshotStarted {
         request_id: Uuid,
     },
@@ -417,3 +473,13 @@ pub use retry::{Delivery, PendingRequests, RetryClock};
 
 mod browser;
 pub use browser::BrowserClient;
+
+#[cfg(test)]
+#[test]
+fn community_patch_preserves_false_and_omits_absent_fields() {
+    let id = Uuid::now_v7();
+    let value = serde_json::json!({"type":"update_community","request_id":id,
+        "community_id":id,"settings":{"approval_required":false}});
+    let request: ClientMessage = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+}

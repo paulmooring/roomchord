@@ -414,12 +414,12 @@ async fn welcomed(
         .access
         .initialize(&chat.pool, session.account_id)
         .await?;
-    let (abort, mut cancelled) = watch::channel(());
+    let (abort, mut cancelled) = watch::channel(ErrorCode::SlowConsumer);
     let _registration = entry.track(abort);
     let (failure, mut failed) = watch::channel(None);
     let result = tokio::select! {
         biased;
-        _ = cancelled.changed() => Ok(Some(ErrorCode::SlowConsumer)),
+        _ = cancelled.changed() => Ok(Some(*cancelled.borrow())),
         _ = failed.changed() => Ok(*failed.borrow()),
         result = run_session(chat, socket, session, &entry, &failure) => result,
     };
@@ -538,11 +538,11 @@ async fn run_session(
                                 let account = session.account_id;
                                 let failure = failure.clone();
                                 socket.requests.spawn(async move {
-                                    let (abort, mut cancelled) = watch::channel(());
+                                    let (abort, mut cancelled) = watch::channel(ErrorCode::SlowConsumer);
                                     let _registration = entry.track(abort);
                                     let result = tokio::select! {
                                         biased;
-                                        _ = cancelled.changed() => Some(ErrorCode::SlowConsumer),
+                                        _ = cancelled.changed() => Some(*cancelled.borrow()),
                                         result = execute_request(&chat, ResponseWriter::Wt(crate::transport::wt::RequestWriter::new(stream)), account, &entry, value) => {
                                             result.err().map(|err| {
                                                 if err.is::<tokio::time::error::Elapsed>() { ErrorCode::SlowConsumer } else { ErrorCode::Internal }
@@ -874,8 +874,15 @@ async fn execute_request(
 ) -> Result<()> {
     let id = request_id(&value);
     let request = serde_json::from_value::<ClientMessage>(value);
-    if matches!(&request, Ok(ClientMessage::SendMessage { .. }))
-        && id.is_some_and(|id| id.get_version_num() == 7)
+    if matches!(
+        &request,
+        Ok(ClientMessage::SendMessage { .. }
+            | ClientMessage::UpdateCommunity { .. }
+            | ClientMessage::SetMemberRoles { .. }
+            | ClientMessage::RemoveMember { .. }
+            | ClientMessage::LeaveCommunity { .. }
+            | ClientMessage::TransferOwnership { .. })
+    ) && id.is_some_and(|id| id.get_version_num() == 7)
         && !chat.backpressure.lock().unwrap().allow(account)
     {
         let mut err = ProtocolError::new(ErrorCode::RateLimited, "Request rate exceeded");
@@ -895,10 +902,18 @@ async fn execute_request(
             | ClientMessage::SendMessage {
                 conversation_id, ..
             },
-        ) => Some(*conversation_id),
+        ) => Some(request::Target::Conversation(*conversation_id)),
+        Ok(
+            ClientMessage::UpdateCommunity { community_id, .. }
+            | ClientMessage::SetMemberRoles { community_id, .. }
+            | ClientMessage::RemoveMember { community_id, .. }
+            | ClientMessage::LeaveCommunity { community_id, .. }
+            | ClientMessage::TransferOwnership { community_id, .. },
+        ) => Some(request::Target::Community(*community_id)),
         _ => None,
     };
     let mut status_targets = Vec::new();
+    let mut first_leave = false;
     let mut response = match request {
         Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => {
             ServerMessage::Pong { request_id }
@@ -965,6 +980,56 @@ async fn execute_request(
                 }
             }
         }
+        Ok(
+            request @ (ClientMessage::UpdateCommunity { .. }
+            | ClientMessage::SetMemberRoles { .. }
+            | ClientMessage::RemoveMember { .. }
+            | ClientMessage::LeaveCommunity { .. }
+            | ClientMessage::TransferOwnership { .. }),
+        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+            let invalid = match &request {
+                ClientMessage::UpdateCommunity { name, .. } => name
+                    .as_ref()
+                    .is_some_and(|n| n.trim().is_empty() || !(1..=64).contains(&n.chars().count())),
+                ClientMessage::SetMemberRoles { role_ids, .. } => {
+                    role_ids
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != role_ids.len()
+                }
+                _ => false,
+            };
+            let Some(request::Target::Community(scope)) = target else {
+                unreachable!()
+            };
+            if invalid {
+                error(ErrorCode::BadRequest, id)
+            } else {
+                match chat
+                    .requests
+                    .community(chat.access.clone(), account, id.unwrap(), scope, request)
+                    .await
+                {
+                    Ok(request::RequestOutcome::Inserted { response, .. }) => {
+                        let response = serde_json::from_value(response)?;
+                        first_leave = matches!(response, ServerMessage::CommunityLeft { .. });
+                        response
+                    }
+                    Ok(request::RequestOutcome::Duplicate { response, .. }) => {
+                        serde_json::from_value(response)?
+                    }
+                    Ok(request::RequestOutcome::Conflict { .. }) => {
+                        error(ErrorCode::IdempotencyConflict, id)
+                    }
+                    Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, id),
+                    Err(err) => {
+                        tracing::warn!(%err, "community request failed");
+                        error(ErrorCode::Internal, id)
+                    }
+                }
+            }
+        }
         Ok(ClientMessage::RequestStatus {
             request_id,
             request_ids,
@@ -996,17 +1061,29 @@ async fn execute_request(
         gate.acquire().await?.forget();
     }
     let state = entry.read().await?;
-    let visible = |target: Option<Uuid>| {
-        target.is_some_and(|id| state.visible_conversation_ids.contains(&id))
-    };
+    let visible =
+        |target: Option<request::Target>| target.is_some_and(|target| target.allowed(&state));
     let permitted = match &response {
         ServerMessage::HistoryPage { messages, .. } => {
             visible(target)
-                && messages
-                    .iter()
-                    .all(|message| Some(message.conversation_id) == target)
+                && messages.iter().all(|message| {
+                    Some(request::Target::Conversation(message.conversation_id)) == target
+                })
         }
-        ServerMessage::Ack { .. } => visible(target),
+        ServerMessage::Ack { .. }
+        | ServerMessage::CommunityUpdated { .. }
+        | ServerMessage::MemberRolesUpdated { .. }
+        | ServerMessage::MemberRemoved { .. }
+        | ServerMessage::OwnershipTransferred { .. } => visible(target),
+        ServerMessage::CommunityLeft {
+            request_id,
+            community_id,
+        } => {
+            visible(target)
+                || (first_leave
+                    && Some(*request_id) == id
+                    && target == Some(request::Target::Community(*community_id)))
+        }
         _ => true,
     };
     if !permitted {
@@ -1027,6 +1104,11 @@ async fn execute_request(
         ServerMessage::HistoryPage { .. }
             | ServerMessage::Ack { .. }
             | ServerMessage::RequestStatus { .. }
+            | ServerMessage::CommunityUpdated { .. }
+            | ServerMessage::MemberRolesUpdated { .. }
+            | ServerMessage::MemberRemoved { .. }
+            | ServerMessage::CommunityLeft { .. }
+            | ServerMessage::OwnershipTransferred { .. }
     ) {
         stage(chat, "private_response_write");
     }
@@ -2246,6 +2328,34 @@ mod tests {
             .fetch_one(&chat.pool)
             .await
             .unwrap();
+        let owner: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        activate_fixture_owner(&chat.pool, scope, owner).await;
+        let (mod_role,user_role): (Uuid,Uuid) = sqlx::query_as(
+            "SELECT m.id,u.id FROM roles m JOIN roles u ON m.community_id=u.community_id WHERE m.community_id=$1 AND m.system_kind='mod' AND u.system_kind='user'")
+            .bind(scope).fetch_one(&chat.pool).await.unwrap();
+        sqlx::query("INSERT INTO member_roles VALUES($1,$2,$3)")
+            .bind(scope)
+            .bind(account)
+            .bind(mod_role)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE channels SET access_mode='scoped' WHERE id=$1")
+            .bind(channel)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO role_scopes(id,community_id,role_id,scope_type,scope_id,permissions) VALUES($1,$2,$3,'channel',$4,$5)")
+            .bind(Uuid::now_v7()).bind(scope).bind(mod_role).bind(channel)
+            .bind(crate::rbac::VIEW_CHANNEL | crate::rbac::SEND_MESSAGES).execute(&chat.pool).await.unwrap();
+        let (_, owner_ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut owner_client = Slice2Client::connect(chat.clone(), &owner_ticket, wt).await;
+        owner_client.finish_snapshot().await;
         let session = Uuid::now_v7();
         sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1,$2,$3,'Test',now()+interval '1 hour')")
             .bind(session).bind(account).bind(vec![0u8;32]).execute(&chat.pool).await.unwrap();
@@ -2268,16 +2378,7 @@ mod tests {
             client.finish_snapshot().await;
             let mut reply = client.request(request.clone()).await;
             wait_stage(&mut observed, "response_ready").await;
-            let mut tx = access::scope_transaction(&chat.pool, scope).await.unwrap();
-            sqlx::query("UPDATE channels SET access_mode='scoped' WHERE id=$1")
-                .bind(channel)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            chat.access
-                .commit_policy_change(&chat.pool, scope, account, tx)
-                .await
-                .unwrap();
+            assert_eq!(mutation_reply(&mut owner_client,json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":account,"role_ids":[user_role]})).await["type"],"member_roles_updated");
             gate.add_permits(1);
             let frame = match &mut reply {
                 Some(stream) => wt_response(stream).await,
@@ -2290,23 +2391,15 @@ mod tests {
                 assert_eq!(frame["code"], "forbidden");
             }
             drop(client);
-            let mut tx = access::scope_transaction(&chat.pool, scope).await.unwrap();
-            sqlx::query("UPDATE channels SET access_mode='community' WHERE id=$1")
-                .bind(channel)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            chat.access
-                .commit_policy_change(&chat.pool, scope, account, tx)
-                .await
-                .unwrap();
+            assert_eq!(mutation_reply(&mut owner_client,json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":account,"role_ids":[user_role,mod_role]})).await["type"],"member_roles_updated");
         }
         let (ticket, _) = chat.auth.issue_ticket(session, account);
         let mut client = Slice2Client::connect(chat.clone(), &ticket, wt).await;
         client.finish_snapshot().await;
         let mut tx = access::scope_transaction(&chat.pool, scope).await.unwrap();
-        sqlx::query("UPDATE channels SET access_mode='scoped' WHERE id=$1")
-            .bind(channel)
+        sqlx::query("UPDATE role_scopes SET deleted_at=now() WHERE community_id=$1 AND role_id=$2")
+            .bind(scope)
+            .bind(mod_role)
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -2316,6 +2409,9 @@ mod tests {
             .commit_policy_change(&chat.pool, scope, account, tx)
             .await
             .unwrap();
+        // Permission-map changes now trigger a fresh snapshot even when
+        // conversation visibility is unchanged.
+        client.finish_snapshot().await;
         for (request, expected) in [
             (
                 json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":10}),
@@ -2755,6 +2851,565 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_member_mutations(pool: PgPool) {
+        member_mutations(pool, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_member_mutations(pool: PgPool) {
+        member_mutations(pool, true).await;
+    }
+
+    async fn mutation_reply(client: &mut Slice2Client, request: Value) -> Value {
+        let id = request["request_id"].clone();
+        if let Some(mut stream) = client.request(request).await {
+            return wt_response(&mut stream).await;
+        }
+        loop {
+            let frame = client.next().await;
+            if frame["request_id"] == id {
+                return frame;
+            }
+        }
+    }
+
+    async fn activate_fixture_owner(pool: &PgPool, scope: Uuid, owner: Uuid) {
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(owner)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO member_roles(community_id,account_id,role_id) SELECT $1,$2,id FROM roles WHERE community_id=$1 AND system_kind='owner'")
+            .bind(scope).bind(owner).execute(pool).await.unwrap();
+    }
+
+    async fn member_mutations(pool: PgPool, wt: bool) {
+        let (chat, member, channel) = history_fixture(pool).await;
+        let (scope, owner): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+            .bind(channel).fetch_one(&chat.pool).await.unwrap();
+        activate_fixture_owner(&chat.pool, scope, owner).await;
+        sqlx::query("UPDATE accounts SET is_instance_owner=true WHERE id=$1")
+            .bind(owner)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        let third = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES($1,'Third')")
+            .bind(third)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(scope)
+            .bind(third)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
+        let (_, member_ticket) = wt_ticket(&chat, member, 3600).await;
+        let mut a = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        let mut b = Slice2Client::connect(chat.clone(), &member_ticket, wt).await;
+        a.finish_snapshot().await;
+        b.finish_snapshot().await;
+        let update_id = Uuid::now_v7();
+        let update = json!({"type":"update_community","request_id":update_id,"community_id":scope,"settings":{"approval_required":false}});
+        let response = mutation_reply(&mut a, update.clone()).await;
+        assert_eq!(response["type"], "community_updated");
+        assert_eq!(
+            response["community"]["settings"]["approval_required"],
+            false
+        );
+        assert_eq!(mutation_reply(&mut a, update).await, response);
+        let unchanged = mutation_reply(
+            &mut a,
+            json!({"type":"update_community","request_id":Uuid::now_v7(),"community_id":scope}),
+        )
+        .await;
+        assert_eq!(unchanged["community"], response["community"]);
+        let update_denied = json!({"type":"update_community","request_id":Uuid::now_v7(),"community_id":scope,"name":"Denied"});
+        assert_eq!(
+            mutation_reply(&mut b, update_denied).await["code"],
+            "forbidden"
+        );
+        let roles: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind IN ('mod','user') ORDER BY id")
+            .bind(scope).fetch_all(&chat.pool).await.unwrap();
+        let owner_role: Uuid = sqlx::query_scalar(
+            "SELECT id FROM roles WHERE community_id=$1 AND system_kind='owner'",
+        )
+        .bind(scope)
+        .fetch_one(&chat.pool)
+        .await
+        .unwrap();
+        for (role_ids, expected) in [
+            (vec![], "forbidden"),
+            (vec![roles[0], roles[0]], "bad_request"),
+            (vec![owner_role, roles[0], roles[1]], "forbidden"),
+            (vec![Uuid::now_v7(), roles[0], roles[1]], "forbidden"),
+        ] {
+            assert_eq!(mutation_reply(&mut a, json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":member,"role_ids":role_ids})).await["code"],expected);
+        }
+        for (mut request, expected) in [
+            (
+                json!({"type":"leave_community","community_id":scope}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"remove_member","community_id":scope,"account_id":owner}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"transfer_ownership","community_id":scope,"target_account_id":owner}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"transfer_ownership","community_id":scope,"target_account_id":Uuid::now_v7()}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"update_community","community_id":scope,"name":""}),
+                "bad_request",
+            ),
+        ] {
+            request["request_id"] = json!(Uuid::now_v7());
+            assert_eq!(mutation_reply(&mut a, request).await["code"], expected);
+        }
+        let foreign_scope = Uuid::now_v7();
+        store::fixture_community(&chat.pool, foreign_scope, "foreign")
+            .await
+            .unwrap();
+        let foreign_role: Uuid =
+            sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user'")
+                .bind(foreign_scope)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        let custom_role = Uuid::now_v7();
+        let tombstone_role = Uuid::now_v7();
+        sqlx::query("INSERT INTO roles(id,community_id,name,permissions) VALUES($1,$2,'Invalid custom role',1)").bind(custom_role).bind(scope).execute(&chat.pool).await.unwrap();
+        sqlx::query("INSERT INTO roles(id,community_id,system_kind,name,permissions,deleted_at) VALUES($1,$2,'mod','Old Mod',508,now())").bind(tombstone_role).bind(scope).execute(&chat.pool).await.unwrap();
+        for invalid_role in [foreign_role, custom_role, tombstone_role] {
+            assert_eq!(mutation_reply(&mut a,json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":member,"role_ids":[roles[0],roles[1],invalid_role]})).await["code"],"forbidden");
+        }
+        assert_eq!(mutation_reply(&mut a,json!({"type":"update_community","request_id":Uuid::now_v7(),"community_id":foreign_scope,"name":"Denied"})).await["code"],"forbidden");
+        assert_eq!(mutation_reply(&mut b,json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":third,"role_ids":roles})).await["code"],"forbidden");
+        let role_id = Uuid::now_v7();
+        let set = json!({"type":"set_member_roles","request_id":role_id,"community_id":scope,"account_id":member,"role_ids":roles});
+        let result = mutation_reply(&mut a, set.clone()).await;
+        assert_eq!(result["type"], "member_roles_updated");
+        assert_eq!(result["membership"]["role_ids"], json!(roles));
+        assert_eq!(mutation_reply(&mut a, set).await, result);
+        let reversed = roles.iter().rev().copied().collect::<Vec<_>>();
+        assert_eq!(mutation_reply(&mut a,json!({"type":"set_member_roles","request_id":role_id,"community_id":scope,"account_id":member,"role_ids":reversed})).await["code"],"idempotency_conflict");
+        let unchanged = mutation_reply(&mut a, json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":member,"role_ids":roles})).await;
+        assert_eq!(
+            unchanged["membership"]["version"],
+            result["membership"]["version"]
+        );
+        b.finish_snapshot().await;
+        let (_, extra_ticket) = wt_ticket(&chat, member, 3600).await;
+        let mut extra = Slice2Client::connect(chat.clone(), &extra_ticket, wt).await;
+        extra.finish_snapshot().await;
+        for (request, expected) in [
+            (
+                json!({"type":"remove_member","community_id":scope,"account_id":member}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"remove_member","community_id":scope,"account_id":owner}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"set_member_roles","community_id":scope,"account_id":third,"role_ids":roles}),
+                "forbidden",
+            ),
+            (
+                json!({"type":"update_community","community_id":scope,"name":"Denied"}),
+                "forbidden",
+            ),
+        ] {
+            let mut request = request;
+            request["request_id"] = json!(Uuid::now_v7());
+            assert_eq!(mutation_reply(&mut b, request).await["code"], expected);
+        }
+        let remove = json!({"type":"remove_member","request_id":Uuid::now_v7(),"community_id":scope,"account_id":third});
+        assert_eq!(
+            mutation_reply(&mut b, remove).await["type"],
+            "member_removed"
+        );
+        a.finish_snapshot().await;
+        b.finish_snapshot().await;
+        extra.finish_snapshot().await;
+        let third_tombstoned: bool = sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM community_members WHERE community_id=$1 AND account_id=$2")
+            .bind(scope).bind(third).fetch_one(&chat.pool).await.unwrap();
+        assert!(third_tombstoned);
+        let (_, third_ticket) = wt_ticket(&chat, third, 3600).await;
+        let mut departed = Slice2Client::connect(chat.clone(), &third_ticket, wt).await;
+        departed.finish_snapshot().await;
+        for request in [
+            json!({"type":"update_community","community_id":scope,"name":"Denied"}),
+            json!({"type":"set_member_roles","community_id":scope,"account_id":member,"role_ids":roles}),
+            json!({"type":"remove_member","community_id":scope,"account_id":member}),
+            json!({"type":"leave_community","community_id":scope}),
+            json!({"type":"transfer_ownership","community_id":scope,"target_account_id":member}),
+        ] {
+            let mut request = request;
+            request["request_id"] = json!(Uuid::now_v7());
+            assert_eq!(
+                mutation_reply(&mut departed, request).await["code"],
+                "forbidden"
+            );
+        }
+        assert_eq!(mutation_reply(&mut a,json!({"type":"transfer_ownership","request_id":Uuid::now_v7(),"community_id":scope,"target_account_id":third})).await["code"],"forbidden");
+        let before_transfer: i64 = sqlx::query_scalar("SELECT last_value FROM entity_version_seq")
+            .fetch_one(&chat.pool)
+            .await
+            .unwrap();
+        let mut mutation_events = chat.events.subscribe();
+        let transfer = json!({"type":"transfer_ownership","request_id":Uuid::now_v7(),"community_id":scope,"target_account_id":member});
+        assert_eq!(
+            mutation_reply(&mut a, transfer).await["type"],
+            "ownership_transferred"
+        );
+        let after_transfer: i64 = sqlx::query_scalar("SELECT last_value FROM entity_version_seq")
+            .fetch_one(&chat.pool)
+            .await
+            .unwrap();
+        assert_eq!(after_transfer, before_transfer + 3);
+        let mut old_upsert = None;
+        for _ in 0..3 {
+            let event = mutation_events.recv().await.unwrap();
+            if event.message["kind"] == "membership_upserted"
+                && event.message["data"]["account_id"] == json!(owner)
+            {
+                old_upsert = Some(event);
+            }
+        }
+        let old_upsert = old_upsert.unwrap();
+        a.finish_snapshot().await;
+        b.finish_snapshot().await;
+        extra.finish_snapshot().await;
+        let old_operator: bool =
+            sqlx::query_scalar("SELECT is_instance_owner FROM accounts WHERE id=$1")
+                .bind(owner)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        let new_operator: bool =
+            sqlx::query_scalar("SELECT is_instance_owner FROM accounts WHERE id=$1")
+                .bind(member)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        assert!(old_operator && !new_operator);
+        let owner_assignments: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT account_id FROM member_roles WHERE community_id=$1 AND role_id=$2",
+        )
+        .bind(scope)
+        .bind(owner_role)
+        .fetch_all(&chat.pool)
+        .await
+        .unwrap();
+        assert_eq!(owner_assignments, vec![member]);
+        let prior_roles:Vec<Uuid>=sqlx::query_scalar("SELECT role_id FROM member_roles WHERE community_id=$1 AND account_id=$2 ORDER BY role_id")
+            .bind(scope).bind(owner).fetch_all(&chat.pool).await.unwrap();
+        assert_eq!(prior_roles, roles);
+
+        let actual: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        assert_eq!(actual, member);
+        assert_eq!(mutation_reply(&mut a,json!({"type":"update_community","request_id":Uuid::now_v7(),"community_id":scope,"name":"Denied despite operator flag"})).await["code"],"forbidden");
+        let send_id = Uuid::now_v7();
+        let send = json!({"type":"send_message","request_id":send_id,"conversation_id":channel,"body":"retained"});
+        assert_eq!(mutation_reply(&mut a, send).await["type"], "ack");
+        let mut removal_events = chat.events.subscribe();
+        let leave_id = Uuid::now_v7();
+        let leave = json!({"type":"leave_community","request_id":leave_id,"community_id":scope});
+        assert_eq!(
+            mutation_reply(&mut a, leave.clone()).await,
+            json!({"type":"community_left","request_id":leave_id,"community_id":scope})
+        );
+        let tombstone = removal_events.recv().await.unwrap();
+        assert_eq!(tombstone.message["kind"], "membership_removed");
+        assert_eq!(tombstone.message["data"], json!({}));
+        // The extra live connection's fresh snapshot already represents
+        // the removal. Re-deliver both events later and fence with a new
+        // committed settings update on the same bus.
+        loop {
+            let frame = extra.next().await;
+            for list in ["users", "memberships"] {
+                if let Some(rows) = frame[list].as_array() {
+                    assert!(rows.iter().all(|row| row["account_id"] != json!(owner)));
+                }
+            }
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+        }
+        chat.events.send(old_upsert).unwrap();
+        chat.events.send(tombstone).unwrap();
+        assert_eq!(mutation_reply(&mut b,json!({"type":"update_community","request_id":Uuid::now_v7(),"community_id":scope,"name":"Fence"})).await["type"],"community_updated");
+        let fence = extra.next().await;
+        assert_eq!(fence["kind"], "community_upserted");
+        assert_eq!(fence["data"]["name"], "Fence");
+        assert_eq!(mutation_reply(&mut a, leave).await["code"], "forbidden");
+        let status = mutation_reply(&mut a, json!({"type":"request_status","request_id":Uuid::now_v7(),"request_ids":[update_id,role_id,send_id,leave_id]})).await;
+        for result in status["results"].as_array().unwrap() {
+            assert_eq!(result["status"], "forbidden");
+            assert!(result.get("response").is_none());
+        }
+        let persisted: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM messages WHERE account_id=$1")
+                .bind(owner)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        assert_eq!(persisted, 1);
+        let remaining_assignments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM member_roles WHERE community_id=$1 AND account_id=ANY($2)",
+        )
+        .bind(scope)
+        .bind(vec![owner, third])
+        .fetch_one(&chat.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining_assignments, 0);
+        let accounts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM accounts WHERE id=ANY($1) AND deleted_at IS NULL",
+        )
+        .bind(vec![owner, member, third])
+        .fetch_one(&chat.pool)
+        .await
+        .unwrap();
+        assert_eq!(accounts, 3);
+        let state = chat.access.get_or_create(member);
+        assert!(!state.read().await.unwrap().peers.contains(&owner));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_community_replay_staged_before_removal(pool: PgPool) {
+        community_replay_staged_before_removal(pool, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_community_replay_staged_before_removal(pool: PgPool) {
+        community_replay_staged_before_removal(pool, true).await;
+    }
+
+    async fn community_replay_staged_before_removal(pool: PgPool, wt: bool) {
+        let (mut chat, member, channel) = history_fixture(pool).await;
+        let (scope, owner): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+            .bind(channel).fetch_one(&chat.pool).await.unwrap();
+        activate_fixture_owner(&chat.pool, scope, owner).await;
+        let (mod_role, user_role): (Uuid,Uuid) = sqlx::query_as(
+            "SELECT m.id,u.id FROM roles m JOIN roles u ON m.community_id=u.community_id WHERE m.community_id=$1 AND m.system_kind='mod' AND u.system_kind='user'")
+            .bind(scope).fetch_one(&chat.pool).await.unwrap();
+        sqlx::query("UPDATE channels SET access_mode='scoped' WHERE id=$1")
+            .bind(channel)
+            .execute(&chat.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO role_scopes(id,community_id,role_id,scope_type,scope_id,permissions) VALUES($1,$2,$3,'channel',$4,$5)")
+            .bind(Uuid::now_v7()).bind(scope).bind(mod_role).bind(channel)
+            .bind(crate::rbac::VIEW_CHANNEL | crate::rbac::SEND_MESSAGES).execute(&chat.pool).await.unwrap();
+        let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut original_owner = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        original_owner.finish_snapshot().await;
+        let update_id = Uuid::now_v7();
+        let update = json!({"type":"update_community","request_id":update_id,"community_id":scope,"name":"Private community name"});
+        assert_eq!(
+            mutation_reply(&mut original_owner, update.clone()).await["type"],
+            "community_updated"
+        );
+        let send_id = Uuid::now_v7();
+        assert_eq!(mutation_reply(&mut original_owner,json!({"type":"send_message","request_id":send_id,"conversation_id":channel,"body":"private"})).await["type"],"ack");
+        assert_eq!(mutation_reply(&mut original_owner,json!({"type":"transfer_ownership","request_id":Uuid::now_v7(),"community_id":scope,"target_account_id":member})).await["type"],"ownership_transferred");
+        drop(original_owner);
+        let (_, new_ticket) = wt_ticket(&chat, member, 3600).await;
+        let mut new_owner = Slice2Client::connect(chat.clone(), &new_ticket, wt).await;
+        new_owner.finish_snapshot().await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (stages, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(stages);
+        chat.response_gate = Some(gate.clone());
+        let (_, replay_ticket) = wt_ticket(&chat, owner, 3600).await;
+        let (_, status_ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut replay = Slice2Client::connect(chat.clone(), &replay_ticket, wt).await;
+        let mut status = Slice2Client::connect(chat.clone(), &status_ticket, wt).await;
+        replay.finish_snapshot().await;
+        status.finish_snapshot().await;
+        // Stage a mixed status response while both targets are visible.
+        // Demotion revokes scoped-channel access but retains community
+        // membership, so each nested response must be checked independently.
+        let mixed_id = Uuid::now_v7();
+        let mut mixed_stream = status.request(json!({"type":"request_status","request_id":mixed_id,"request_ids":[update_id,send_id]})).await;
+        wait_stage(&mut observed, "response_ready").await;
+        assert_eq!(mutation_reply(&mut new_owner,json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":scope,"account_id":owner,"role_ids":[user_role]})).await["type"],"member_roles_updated");
+        gate.add_permits(1);
+        let mixed = match &mut mixed_stream {
+            Some(stream) => wt_response(stream).await,
+            None => loop {
+                let frame = status.next().await;
+                if frame["request_id"] == json!(mixed_id) {
+                    break frame;
+                }
+            },
+        };
+        assert_eq!(mixed["results"][0]["status"], "completed");
+        assert_eq!(mixed["results"][0]["response"]["type"], "community_updated");
+        assert_eq!(mixed["results"][1]["status"], "forbidden");
+        assert!(mixed["results"][1].get("response").is_none());
+        status.finish_snapshot().await;
+        replay.finish_snapshot().await;
+        let mut replay_stream = replay.request(update).await;
+        wait_stage(&mut observed, "response_ready").await;
+        let status_id = Uuid::now_v7();
+        let mut status_stream = status.request(json!({"type":"request_status","request_id":status_id,"request_ids":[update_id,send_id]})).await;
+        wait_stage(&mut observed, "response_ready").await;
+        assert_eq!(mutation_reply(&mut new_owner,json!({"type":"remove_member","request_id":Uuid::now_v7(),"community_id":scope,"account_id":owner})).await["type"],"member_removed");
+        gate.add_permits(2);
+        let reply = match &mut replay_stream {
+            Some(stream) => wt_response(stream).await,
+            None => loop {
+                let frame = replay.next().await;
+                if frame["request_id"] == json!(update_id) {
+                    break frame;
+                }
+            },
+        };
+        assert_eq!(reply["code"], "forbidden");
+        assert!(!reply.to_string().contains("Private community name"));
+        let reply = match &mut status_stream {
+            Some(stream) => wt_response(stream).await,
+            None => loop {
+                let frame = status.next().await;
+                if frame["request_id"] == json!(status_id) {
+                    break frame;
+                }
+            },
+        };
+        for result in reply["results"].as_array().unwrap() {
+            assert_eq!(result["status"], "forbidden");
+            assert!(result.get("response").is_none());
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn community_mutations_use_account_rate_bucket(pool: PgPool) {
+        let (chat, member, channel) = history_fixture(pool).await;
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+            .bind(channel)
+            .fetch_one(&chat.pool)
+            .await
+            .unwrap();
+        let (_, ticket) = wt_ticket(&chat, member, 3600).await;
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        client.finish_snapshot().await;
+        for _ in 0..30 {
+            assert!(chat.backpressure.lock().unwrap().allow(member));
+        }
+        let reply = mutation_reply(
+            &mut client,
+            json!({"type":"leave_community","request_id":Uuid::now_v7(),"community_id":scope}),
+        )
+        .await;
+        assert_eq!(reply["code"], "rate_limited");
+        assert!(reply["retryable"].as_bool().unwrap());
+        assert!(reply["retry_after_ms"].as_u64().unwrap() > 0);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_disconnect_during_membership_commit(pool: PgPool) {
+        disconnect_during_membership_commit(pool, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wt_disconnect_during_membership_commit(pool: PgPool) {
+        disconnect_during_membership_commit(pool, true).await;
+    }
+
+    async fn disconnect_during_membership_commit(pool: PgPool, wt: bool) {
+        let (chat, member, channel) = history_fixture(pool).await;
+        let (scope,owner):(Uuid,Uuid)=sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+            .bind(channel).fetch_one(&chat.pool).await.unwrap();
+        activate_fixture_owner(&chat.pool, scope, owner).await;
+        let (_, ticket) = wt_ticket(&chat, member, 3600).await;
+        let (_, observer_ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, wt).await;
+        let mut observer = Slice2Client::connect(chat.clone(), &observer_ticket, wt).await;
+        client.finish_snapshot().await;
+        observer.finish_snapshot().await;
+        // Each SQLx test database owns its trigger. Use distinct advisory
+        // keys for the two concurrently running transport cases.
+        let lock = if wt { 8675903_i64 } else { 8675904_i64 };
+        let trigger_sql = if wt {
+            "CREATE FUNCTION delay_membership_leave() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675903); RETURN NEW; END $$"
+        } else {
+            "CREATE FUNCTION delay_membership_leave() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675904); RETURN NEW; END $$"
+        };
+        sqlx::query(trigger_sql).execute(&chat.pool).await.unwrap();
+        sqlx::query("CREATE CONSTRAINT TRIGGER delay_membership_leave AFTER UPDATE ON community_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_membership_leave()").execute(&chat.pool).await.unwrap();
+        let mut blocker = chat.pool.acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(lock)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let reply = client
+            .request(json!({"type":"leave_community","request_id":id,"community_id":scope}))
+            .await;
+        timeout(Duration::from_secs(5),async {
+            loop {
+                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE a.datname=current_database() AND l.locktype='advisory' AND NOT l.granted)").fetch_one(&chat.pool).await.unwrap();
+                if waiting {break}
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        drop(reply);
+        drop(client);
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(lock)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        drop(blocker);
+        loop {
+            let frame = observer.next().await;
+            for list in ["users", "memberships"] {
+                if let Some(rows) = frame[list].as_array() {
+                    assert!(rows.iter().all(|row| row["account_id"] != json!(member)));
+                }
+            }
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+        }
+        let committed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)")
+                .bind(id)
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
+        assert!(committed);
+        let active:bool=sqlx::query_scalar("SELECT deleted_at IS NULL FROM community_members WHERE community_id=$1 AND account_id=$2").bind(scope).bind(member).fetch_one(&chat.pool).await.unwrap();
+        assert!(!active);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
     async fn wt_snapshot_send_history_and_revocation(pool: PgPool) {
         let (chat, account, channel) = history_fixture(pool.clone()).await;
         let listener = chat.revocation.start_listener_for_test().await;
@@ -2967,6 +3622,26 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         let role: Uuid =
+            sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='mod'")
+                .bind(community)
+                .fetch_one(&pool)
+                .await?;
+        sqlx::query("INSERT INTO member_roles VALUES($1,$2,$3)")
+            .bind(community)
+            .bind(account)
+            .bind(role)
+            .execute(&pool)
+            .await?;
+        let owner: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(community)
+                .fetch_one(&pool)
+                .await?;
+        activate_fixture_owner(&pool, community, owner).await;
+        let (_, owner_ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut owner_client = Slice2Client::connect(chat.clone(), &owner_ticket, wt).await;
+        owner_client.finish_snapshot().await;
+        let user_role: Uuid =
             sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user'")
                 .bind(community)
                 .fetch_one(&pool)
@@ -3030,14 +3705,8 @@ mod tests {
         assert_eq!(begin["type"], "snapshot_begin");
         assert_eq!(client.next().await["type"], "snapshot_chunk");
         wait_stage(&mut observed, "second_chunk").await;
-        let mut tx = access::scope_transaction(&pool, community).await?;
-        sqlx::query("UPDATE role_scopes SET deleted_at=now() WHERE id=$1")
-            .bind(grant)
-            .execute(&mut *tx)
-            .await?;
-        chat.access
-            .commit_policy_change(&pool, community, account, tx)
-            .await?;
+        let reply = mutation_reply(&mut owner_client, json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":community,"account_id":account,"role_ids":[user_role]})).await;
+        assert_eq!(reply["type"], "member_roles_updated");
         chunk_gate.add_permits(1);
         let aborted = client.next().await;
         assert_eq!(aborted["type"], "snapshot_aborted");
@@ -3260,6 +3929,15 @@ mod tests {
             );
         }
         drop(initial);
+        activate_fixture_owner(&pool, community, owner).await;
+        let (_, owner_ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut owner_client = Slice2Client::connect(chat.clone(), &owner_ticket, wt).await;
+        owner_client.finish_snapshot().await;
+        let user_role: Uuid =
+            sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user'")
+                .bind(community)
+                .fetch_one(&pool)
+                .await?;
         let (_, ticket) = wt_ticket(&chat, account, 3600).await;
         let snapshot_gate = Arc::new(tokio::sync::Semaphore::new(0));
         let chunk_gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -3283,18 +3961,8 @@ mod tests {
             let state = entry.read().await?;
             (state.epoch, state.visible_conversation_ids.clone())
         };
-        let mut tx = access::scope_transaction(&pool, community).await?;
-        sqlx::query(
-            "DELETE FROM member_roles WHERE community_id=$1 AND account_id=$2 AND role_id=$3",
-        )
-        .bind(community)
-        .bind(account)
-        .bind(mod_role)
-        .execute(&mut *tx)
-        .await?;
-        chat.access
-            .commit_policy_change(&pool, community, account, tx)
-            .await?;
+        let reply = mutation_reply(&mut owner_client, json!({"type":"set_member_roles","request_id":Uuid::now_v7(),"community_id":community,"account_id":account,"role_ids":[user_role]})).await;
+        assert_eq!(reply["type"], "member_roles_updated");
         {
             let state = entry.read().await?;
             assert_eq!(state.visible_conversation_ids, visible);

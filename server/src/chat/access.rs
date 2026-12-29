@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use chat_core::v2::ErrorCode;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use crate::store;
 pub(super) struct AccessState {
     pub community_permissions: HashMap<Uuid, crate::rbac::Permissions>,
     pub visible_conversation_ids: HashSet<Uuid>,
+    channel_permissions: HashMap<Uuid, crate::rbac::Permissions>,
     pub peers: HashSet<Uuid>,
     pub epoch: u64,
     initialized: bool,
@@ -25,7 +27,7 @@ pub(super) struct AccessState {
 pub(super) struct AccessEntry {
     state: Arc<RwLock<AccessState>>,
     pub changes: watch::Sender<()>,
-    writers: Mutex<HashMap<Uuid, watch::Sender<()>>>,
+    writers: Mutex<HashMap<Uuid, watch::Sender<ErrorCode>>>,
 }
 
 impl AccessEntry {
@@ -52,12 +54,12 @@ impl AccessEntry {
             return Ok(guard);
         }
         for writer in self.writers.lock().unwrap().values() {
-            writer.send_replace(());
+            writer.send_replace(ErrorCode::SlowConsumer);
         }
         Ok(tokio::time::timeout(Duration::from_secs(1), lock).await?)
     }
 
-    pub fn track(self: &Arc<Self>, handle: watch::Sender<()>) -> WriterRegistration {
+    pub fn track(self: &Arc<Self>, handle: watch::Sender<ErrorCode>) -> WriterRegistration {
         let id = Uuid::now_v7();
         self.writers.lock().unwrap().insert(id, handle);
         WriterRegistration {
@@ -79,11 +81,13 @@ impl AccessEntry {
             .filter_map(|(&id, &mask)| (mask & crate::rbac::VIEW_CHANNEL != 0).then_some(id))
             .collect();
         if state.community_permissions != policy.community_permissions
+            || state.channel_permissions != policy.channel_permissions
             || state.visible_conversation_ids != visible
             || state.peers != policy.peers
         {
             state.community_permissions = policy.community_permissions;
             state.visible_conversation_ids = visible;
+            state.channel_permissions = policy.channel_permissions;
             state.peers = policy.peers;
             state.epoch += 1;
         }
@@ -109,9 +113,11 @@ pub(super) struct AccessRegistry(Arc<Mutex<HashMap<Uuid, Arc<AccessEntry>>>>);
 
 impl AccessRegistry {
     pub fn get_or_create(&self, account: Uuid) -> Arc<AccessEntry> {
-        self.0
-            .lock()
-            .unwrap()
+        Self::entry(&mut self.0.lock().unwrap(), account)
+    }
+
+    fn entry(entries: &mut HashMap<Uuid, Arc<AccessEntry>>, account: Uuid) -> Arc<AccessEntry> {
+        entries
             .entry(account)
             .or_insert_with(|| {
                 Arc::new(AccessEntry {
@@ -141,6 +147,27 @@ impl AccessRegistry {
             }
             return Ok(entry.clone());
         }
+    }
+
+    pub async fn lock_affected(&self, mut accounts: Vec<Uuid>) -> Result<AccessBarrier> {
+        accounts.sort_unstable();
+        accounts.dedup();
+        let entries: Vec<_> = {
+            let mut registry = self.0.lock().unwrap();
+            accounts
+                .into_iter()
+                .map(|account| (account, Self::entry(&mut registry, account)))
+                .collect()
+        };
+        let mut locked = Vec::with_capacity(entries.len());
+        for (account, entry) in entries {
+            let state = entry.write().await?;
+            if state.stale_scope.is_some() {
+                return Ok(AccessBarrier::Stale(entry));
+            }
+            locked.push((account, entry, state));
+        }
+        Ok(AccessBarrier::Ready(locked))
     }
 
     #[cfg(test)]
@@ -218,6 +245,131 @@ impl AccessRegistry {
             return Ok(());
         }
         anyhow::bail!("access change retry limit exceeded")
+    }
+}
+
+type LockedEntry = (Uuid, Arc<AccessEntry>, OwnedRwLockWriteGuard<AccessState>);
+
+pub(super) enum AccessBarrier {
+    Stale(Arc<AccessEntry>),
+    Ready(Vec<LockedEntry>),
+}
+
+pub(super) struct Completion {
+    pool: PgPool,
+    scope: Uuid,
+    pending: Vec<(Uuid, Arc<AccessEntry>, u64)>,
+    recovery: Option<(
+        tokio::sync::broadcast::Sender<super::snapshot::BusEvent>,
+        Vec<Uuid>,
+        u64,
+    )>,
+}
+
+impl Completion {
+    pub fn mark(
+        pool: &PgPool,
+        scope: Uuid,
+        entries: &mut [LockedEntry],
+        events: tokio::sync::broadcast::Sender<super::snapshot::BusEvent>,
+        audience: Vec<Uuid>,
+        xid: u64,
+    ) -> Self {
+        let mut pending = Vec::new();
+        for (account, entry, state) in entries {
+            state.generation += 1;
+            state.stale_scope = Some(scope);
+            pending.push((*account, entry.clone(), state.generation));
+        }
+        Self {
+            pool: pool.clone(),
+            scope,
+            pending,
+            recovery: Some((events, audience, xid)),
+        }
+    }
+
+    pub async fn refresh(
+        &mut self,
+        connection: &mut sqlx::PgConnection,
+        entries: &mut [LockedEntry],
+    ) -> Result<()> {
+        for (account, entry, state) in entries {
+            if state.initialized {
+                let policy = store::policy_access(&mut *connection, *account).await?;
+                entry.refresh(state, policy);
+            } else {
+                state.stale_scope = None;
+                entry.changes.send_replace(());
+            }
+            self.pending.retain(|(pending, _, _)| pending != account);
+        }
+        self.recovery = None;
+        Ok(())
+    }
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        let Some((events, audience, xid)) = self.recovery.take() else {
+            return;
+        };
+        let scope = self.scope;
+        let pool = self.pool.clone();
+        let pending = std::mem::take(&mut self.pending);
+        tokio::spawn(async move {
+            // Scope acquisition confirms the original outcome before a
+            // fresh statement can safely reconcile the entries.
+            let recover = async {
+                loop {
+                    if let Ok(tx) = scope_transaction(&pool, scope).await
+                        && tx.commit().await.is_ok()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                for (account, entry, generation) in &pending {
+                    reconcile(&pool, scope, *account, entry, *generation).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            };
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), recover).await,
+                Ok(Ok(()))
+            ) {
+                for (_, entry, _) in &pending {
+                    for writer in entry.writers.lock().unwrap().values() {
+                        writer.send_replace(ErrorCode::Internal);
+                    }
+                }
+                // Never clear stale on timeout. Continue recovery even if all
+                // the original connections have gone away.
+                loop {
+                    let mut recovered = true;
+                    for (account, entry, generation) in &pending {
+                        recovered &= reconcile(&pool, scope, *account, entry, *generation)
+                            .await
+                            .is_ok();
+                    }
+                    if recovered
+                        && let Ok(tx) = scope_transaction(&pool, scope).await
+                        && tx.commit().await.is_ok()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            for account in audience {
+                let _ = events.send(super::snapshot::BusEvent {
+                    xid,
+                    routing: super::snapshot::Audience::Account(account),
+                    audience: vec![account],
+                    message: serde_json::json!({"type":"event","kind":"resync_required"}),
+                });
+            }
+        });
     }
 }
 
@@ -326,7 +478,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stalled_writer_is_cancelled_before_permission_lock() {
         let entry = AccessRegistry::default().get_or_create(Uuid::now_v7());
-        let (abort, mut cancelled) = watch::channel(());
+        let (abort, mut cancelled) = watch::channel(ErrorCode::SlowConsumer);
         let _registration = entry.track(abort);
         let reader = entry.clone();
         let (ready, started) = tokio::sync::oneshot::channel();

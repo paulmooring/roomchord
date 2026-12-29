@@ -213,6 +213,332 @@ pub async fn fixture_community(pool: &PgPool, community: Uuid, slug: &str) -> sq
     tx.commit().await
 }
 
+// The caller owns the request transaction and has reserved its dedup key.
+pub struct CommunityMutation {
+    pub response: chat_core::v2::ServerMessage,
+    pub events: Vec<serde_json::Value>,
+    pub affected: Vec<Uuid>,
+    pub audience: Vec<Uuid>,
+}
+
+pub async fn mutate_community(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    request: &chat_core::v2::ClientMessage,
+    scope: Uuid,
+    request_id: Uuid,
+) -> anyhow::Result<Option<CommunityMutation>> {
+    use crate::rbac::{self, SystemKind};
+    use chat_core::v2::{ClientMessage as C, ServerMessage as S};
+    use serde_json::json;
+    use std::collections::HashMap;
+    let Some((owner, mut name, mut approval, mut version)) =
+        sqlx::query_as::<_, (Uuid, String, bool, i64)>(
+            "SELECT owner_account_id,name,approval_required,version FROM communities
+             WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+        )
+        .bind(scope)
+        .fetch_optional(&mut **tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let policy = rbac::Community {
+        id: scope,
+        owner,
+        active: true,
+    };
+    let audience: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT m.account_id FROM community_members m JOIN accounts a ON a.id=m.account_id
+         WHERE m.community_id=$1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL
+         ORDER BY m.account_id FOR UPDATE OF m",
+    )
+    .bind(scope)
+    .fetch_all(&mut **tx)
+    .await?;
+    let member = |account| rbac::Member {
+        account,
+        community: scope,
+        active: audience.contains(&account),
+    };
+    if !member(actor).active {
+        return Ok(None);
+    }
+    let rows: Vec<(Uuid, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id,system_kind,permissions FROM roles WHERE community_id=$1 AND deleted_at IS NULL ORDER BY id FOR UPDATE")
+        .bind(scope).fetch_all(&mut **tx).await?;
+    let roles: HashMap<_, _> = rows
+        .into_iter()
+        .filter_map(|(id, kind, permissions)| {
+            let kind = match kind.as_deref() {
+                Some("owner") => SystemKind::Owner,
+                Some("mod") => SystemKind::Mod,
+                Some("user") => SystemKind::User,
+                _ => return None,
+            };
+            Some((
+                id,
+                rbac::Role {
+                    id,
+                    community: scope,
+                    kind,
+                    permissions,
+                    active: true,
+                },
+            ))
+        })
+        .collect();
+    let assignments: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT account_id,role_id FROM member_roles WHERE community_id=$1 ORDER BY account_id,role_id FOR UPDATE")
+        .bind(scope).fetch_all(&mut **tx).await?;
+    let assigned = |account| -> Option<Vec<rbac::Role>> {
+        assignments
+            .iter()
+            .filter(|(a, _)| *a == account)
+            .map(|(_, id)| roles.get(id).copied())
+            .collect()
+    };
+    let Some(actor_roles) = assigned(actor) else {
+        return Ok(None);
+    };
+    let mut events = Vec::new();
+    let mut affected = Vec::new();
+    let response = match request {
+        C::UpdateCommunity {
+            name: patch,
+            settings,
+            ..
+        } => {
+            if actor != owner
+                || policy.permissions(member(actor), &actor_roles) & rbac::MANAGE_COMMUNITY == 0
+            {
+                return Ok(None);
+            }
+            let new_name = patch.as_ref().unwrap_or(&name);
+            let new_approval = settings
+                .as_ref()
+                .and_then(|s| s.approval_required)
+                .unwrap_or(approval);
+            let changed = new_name != &name || new_approval != approval;
+            if changed {
+                (name, approval, version) = sqlx::query_as(
+                    "UPDATE communities SET name=$2,approval_required=$3 WHERE id=$1 RETURNING name,approval_required,version")
+                    .bind(scope).bind(new_name).bind(new_approval).fetch_one(&mut **tx).await?;
+            }
+            let community = chat_core::v2::Community {
+                id: scope,
+                name,
+                settings: json!({"approval_required":approval}),
+                version,
+            };
+            if changed {
+                events.push(json!({"type":"event","kind":"community_upserted","entity":{"type":"community","key":scope},"version":version,"data":community}));
+            }
+            S::CommunityUpdated {
+                request_id,
+                community,
+            }
+        }
+        C::SetMemberRoles {
+            account_id,
+            role_ids,
+            ..
+        } => {
+            let Some(old) = assigned(*account_id) else {
+                return Ok(None);
+            };
+            let Some(new) = role_ids
+                .iter()
+                .map(|id| roles.get(id).copied())
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            if !policy.can_change_roles(
+                member(actor),
+                &actor_roles,
+                member(*account_id),
+                &old,
+                &new,
+            ) || (actor != owner
+                && old.iter().chain(&new).any(|r| {
+                    r.kind == SystemKind::Mod
+                        && old.iter().any(|o| o.id == r.id) != new.iter().any(|n| n.id == r.id)
+                }))
+            {
+                return Ok(None);
+            }
+            let changed = replace_roles(tx, scope, *account_id, role_ids).await?;
+            let membership = membership(tx, scope, *account_id).await?;
+            if changed {
+                affected.push(*account_id);
+                events.push(membership_event(&membership));
+            }
+            S::MemberRolesUpdated {
+                request_id,
+                membership,
+            }
+        }
+        C::RemoveMember { .. } | C::LeaveCommunity { .. } => {
+            let target = match request {
+                C::RemoveMember { account_id, .. } => *account_id,
+                _ => actor,
+            };
+            let Some(target_roles) = assigned(target) else {
+                return Ok(None);
+            };
+            let leaving = matches!(request, C::LeaveCommunity { .. });
+            if !(if leaving {
+                policy.can_leave(member(actor))
+            } else {
+                policy.can_remove(member(actor), &actor_roles, member(target), &target_roles)
+            }) {
+                return Ok(None);
+            }
+            replace_roles(tx, scope, target, &[]).await?;
+            let version: i64 = sqlx::query_scalar(
+                "UPDATE community_members SET deleted_at=now() WHERE community_id=$1 AND account_id=$2 RETURNING version")
+                .bind(scope).bind(target).fetch_one(&mut **tx).await?;
+            affected = audience.clone();
+            events.push(json!({"type":"event","kind":"membership_removed","entity":{"type":"membership","key":{"community_id":scope,"account_id":target}},"version":version,"data":{}}));
+            if leaving {
+                S::CommunityLeft {
+                    request_id,
+                    community_id: scope,
+                }
+            } else {
+                S::MemberRemoved {
+                    request_id,
+                    community_id: scope,
+                    account_id: target,
+                }
+            }
+        }
+        C::TransferOwnership {
+            target_account_id: target,
+            ..
+        } => {
+            if !policy.can_transfer(member(actor), member(*target)) {
+                return Ok(None);
+            }
+            let Some(target_roles) = assigned(*target) else {
+                return Ok(None);
+            };
+            let Some(owner_role) = roles.values().find(|r| r.kind == SystemKind::Owner) else {
+                return Ok(None);
+            };
+            let Some(mod_role) = roles.values().find(|r| r.kind == SystemKind::Mod) else {
+                return Ok(None);
+            };
+            let has_user = |roles: &[rbac::Role]| roles.iter().any(|r| r.kind == SystemKind::User);
+            if !has_user(&actor_roles)
+                || !has_user(&target_roles)
+                || !actor_roles.iter().any(|r| r.kind == SystemKind::Owner)
+                || target_roles.iter().any(|r| r.kind == SystemKind::Owner)
+            {
+                return Ok(None);
+            }
+            // The assignment trigger versions the membership. Swapping the
+            // old Owner assignment for Mod is one row change when Mod isn't
+            // already assigned; otherwise only remove Owner.
+            if actor_roles.iter().any(|r| r.kind == SystemKind::Mod) {
+                sqlx::query("DELETE FROM member_roles WHERE community_id=$1 AND account_id=$2 AND role_id=$3")
+                    .bind(scope).bind(actor).bind(owner_role.id).execute(&mut **tx).await?;
+            } else {
+                sqlx::query("UPDATE member_roles SET role_id=$4 WHERE community_id=$1 AND account_id=$2 AND role_id=$3")
+                    .bind(scope).bind(actor).bind(owner_role.id).bind(mod_role.id).execute(&mut **tx).await?;
+            }
+            sqlx::query(
+                "INSERT INTO member_roles(community_id,account_id,role_id) VALUES($1,$2,$3)",
+            )
+            .bind(scope)
+            .bind(target)
+            .bind(owner_role.id)
+            .execute(&mut **tx)
+            .await?;
+            let version: i64 = sqlx::query_scalar(
+                "UPDATE communities SET owner_account_id=$2 WHERE id=$1 RETURNING version",
+            )
+            .bind(scope)
+            .bind(target)
+            .fetch_one(&mut **tx)
+            .await?;
+            let owners: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT mr.account_id FROM member_roles mr JOIN community_members m USING(community_id,account_id)
+                 JOIN accounts a ON a.id=m.account_id WHERE mr.community_id=$1 AND mr.role_id=$2
+                 AND m.deleted_at IS NULL AND a.deleted_at IS NULL")
+                .bind(scope).bind(owner_role.id).fetch_all(&mut **tx).await?;
+            anyhow::ensure!(owners == [*target], "invalid owner mirror");
+            for account in [actor, *target] {
+                events.push(membership_event(&membership(tx, scope, account).await?));
+            }
+            events.push(json!({"type":"event","kind":"community_upserted","entity":{"type":"community","key":scope},"version":version,"data":{"id":scope,"name":name,"settings":{"approval_required":approval},"version":version}}));
+            affected = vec![actor, *target];
+            S::OwnershipTransferred {
+                request_id,
+                community_id: scope,
+                owner_account_id: *target,
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(CommunityMutation {
+        response,
+        events,
+        affected,
+        audience,
+    }))
+}
+
+async fn replace_roles(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: Uuid,
+    account: Uuid,
+    ids: &[Uuid],
+) -> sqlx::Result<bool> {
+    let removed = sqlx::query(
+        "DELETE FROM member_roles WHERE community_id=$1 AND account_id=$2 AND NOT(role_id=ANY($3))",
+    )
+    .bind(scope)
+    .bind(account)
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let added = sqlx::query(
+        "INSERT INTO member_roles(community_id,account_id,role_id)
+        SELECT $1,$2,id FROM unnest($3::uuid[]) id ORDER BY id ON CONFLICT DO NOTHING",
+    )
+    .bind(scope)
+    .bind(account)
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(removed + added != 0)
+}
+
+async fn membership(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: Uuid,
+    account: Uuid,
+) -> sqlx::Result<chat_core::v2::Membership> {
+    let (version, role_ids) = sqlx::query_as("SELECT version,ARRAY(SELECT role_id FROM member_roles
+        WHERE community_id=$1 AND account_id=$2 ORDER BY role_id) FROM community_members WHERE community_id=$1 AND account_id=$2")
+        .bind(scope).bind(account).fetch_one(&mut **tx).await?;
+    Ok(chat_core::v2::Membership {
+        community_id: scope,
+        account_id: account,
+        role_ids,
+        version,
+    })
+}
+
+fn membership_event(membership: &chat_core::v2::Membership) -> serde_json::Value {
+    serde_json::json!({"type":"event","kind":"membership_upserted","entity":{"type":"membership","key":{
+        "community_id":membership.community_id,"account_id":membership.account_id}},"version":membership.version,"data":membership})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

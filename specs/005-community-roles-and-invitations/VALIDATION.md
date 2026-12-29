@@ -213,3 +213,134 @@ assumption; the corrected test and subsequent full runs passed.
 Slice 2 evidence is limited to the read policy, additive entities and real
 write boundary. Later permission and invitation mutations are outside this
 validation.
+
+# Slice 3 validation
+
+2026-12-28, macOS arm64, branch
+`spec/005-community-roles-and-invitations`, baseline `ffc1d99` on
+`origin/main` `ea44ff1`. This covers the member and role mutations only.
+The working tree remains uncommitted.
+
+## Transaction and wire contract
+
+All five community requests use the shared v2 request dispatcher and the
+per-account mutating-request bucket on WSS and WebTransport. Settings are
+typed optional fields. Empty patches and unchanged role sets return the
+existing entity version. Explicit false is retained. Duplicate input role
+IDs are invalid. Role IDs retain input order in the hash and are sorted in
+membership responses and events.
+
+Send and community mutations use the same reservation helper. A conflict
+is read before the community domain lock. A send to a missing target
+continues to return forbidden, including when an earlier request used the
+same ID. The existing send hash and stored envelope remain readable.
+Community envelopes carry their own routing ID, with the nested response's
+request and community IDs checked before replay. Lookup and hand-off both
+enforce current target visibility.
+
+The access barrier acquires stable registry entries in ascending account
+order after domain work, dedup completion, and xid acquisition. The worker
+retains its PostgreSQL connection through commit and non-locking refresh.
+The completion guard schedules independent recovery on drop, after which
+the same scope is locked before reconciliation. Unresolved recovery
+closes registered writers with retryable internal after five seconds and
+keeps stale entries fail-closed until they can be refreshed. Recovery
+resnapshots the request audience even when the permission maps remain
+unchanged. Epoch changes include channel permission masks as well as
+community masks, visible channels and peers.
+
+The landed assignment trigger versions each changed assignment row. For
+a valid Phase 1 role set the only possible difference is Mod, so a changed
+set allocates one membership version. Transfer uses an Owner-to-Mod row
+update when the former owner lacks Mod, or removes Owner when Mod is
+already assigned. It adds Owner to the recipient. The transfer test
+observes exactly three version allocations (both memberships and the
+community), one active Owner mirror, and preserved instance operator
+identity. Removal and leave necessarily allocate intermediate membership
+versions when deleting assignments and tombstoning the membership because
+0006's row triggers are immutable. The emitted tombstone uses the actual
+final returned version, with no manual version allocation or extra
+membership update. A single allocation for the entire removal would
+require a schema/trigger change.
+
+## Evidence
+
+PostgreSQL 19.0 (Debian 19.0-2.pgdg13+1, aarch64, GCC 14.2.0).
+The existing disposable Compose test database was used at
+`postgres://chat:chat@127.0.0.1:5433/chat`. SQLx isolated the test
+databases.
+
+The wire mutation regression was also run against a disposable source
+archive of `ffc1d99` with only the new WSS test transplanted. It failed
+at the first update, receiving an error instead of `community_updated`
+(red), and passes on the working tree on both transports (green). The
+isolated baseline red run was performed after the initial implementation,
+so this is not evidence of strict test-first sequencing for every behavior.
+
+An initial ignored suite run had 73 passes and one failure. The existing
+WSS staged-response test expected history immediately after a send-only
+permission loss. The new channel-permission epoch now causes a legitimate
+server resnapshot even though channel visibility is unchanged. An
+unchanged `ffc1d99` archive passed all 70 ignored tests with four threads.
+The test was updated to consume the new snapshot before checking the
+response. It now also exercises production role mutations to stage
+revoked history/replay/status. No failure was classified as pre-existing.
+
+| Command | Final result |
+| --- | --- |
+| `cargo fmt --all --check` | Pass |
+| `cargo check --workspace --locked` | Pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Pass |
+| `cargo check -p chat-core --target wasm32-unknown-unknown --locked` | Pass |
+| `cargo test --workspace --locked` | Pass, 60 tests (10 chat-core, 48 server, 2 CLI), 87 ignored |
+| `RUST_TEST_THREADS=4 cargo test --workspace --locked -- --ignored` | Pass, 87 tests, 0 failures |
+
+Production request and PostgreSQL coverage includes concurrent identical
+role promotion (one allocation/event), both directions of the same-ID
+send/community conflict with observed database lock waits, role array
+order conflicts, authorized no-op versions, hierarchy and inactive
+member denials, unknown/custom/tombstoned/foreign role denials, and
+community rate limiting. Competing transfers, demotion versus removal
+and transfer versus removal assert committed legal states, including
+the single Owner mirror, with a two-connection pool. A separate observer
+transaction holds the scope until both contenders are waiting on database
+locks. A separate
+one-connection test cancels a worker after observing committed dedup,
+holds the recovery scope past five seconds, observes internal writer
+closure and failed reconnect, then releases the scope and verifies
+recovery. Other transaction tests cover the four-second contended
+writer rollback, deferred commit rejection, cancellation while COMMIT
+is blocked, caller cancellation after commit, and explicit stale-entry
+rollback/retry with observation of a released database scope. No
+speculative membership event is accepted in the uncertain-outcome tests.
+A policy-query failure after commit is injected by temporarily withholding
+the role scopes table in an isolated test database. Recovery retains the
+stale entry and resnapshots after the table is restored. A metadata-only
+commit cancellation produces account-routed recovery for both unchanged
+access epochs, with the final name and dedup status consistent.
+
+Real TLS WSS and WebTransport control/request stream tests ran the
+community mutations, including transfer snapshots on both parties and
+an extra live connection, protected owner/operator checks, removal,
+positive first leave acknowledgement and forbidden leave replay. Both
+transports staged community replay and mixed status before demotion and
+removal, preserving a completed community result while stripping the
+now-inaccessible conversation response, then stripping both after
+removal. Both exercised production mod demotion with unchanged channel
+visibility and staged other-applicant join-request data, retaining the
+actor's own eligible request. Scoped role loss rechecks queued history,
+send replay and status at the writer, and aborts/rebuilds staged snapshot
+chunks while dropping buffered channel events. The mutation transport
+tests replay an older membership upsert and the removal tombstone after
+a snapshot that excludes the departing peer, then fence with a fresh
+community event. Existing stalled WT control/request writer, WSS
+backpressure, history, send and snapshot watermark regressions pass.
+Both real transports also disconnect during an advisory-gated membership
+COMMIT, followed by the continuing observer's resnapshot and persisted
+leave/dedup verification.
+
+The isolated baseline red run followed the initial implementation, as
+noted above. The races force both contenders to overlap and assert the
+legal outcome and persisted state of whichever wins, without forcing
+each winner in separate runs. No invitation, approval or UI slice was
+started, and Spec 005 remains open.

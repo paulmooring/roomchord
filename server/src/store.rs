@@ -826,8 +826,8 @@ pub async fn mutate_invite(
                 None
             };
             let id = Uuid::now_v7();
-            sqlx::query("INSERT INTO invitations(id,community_id,created_by_account_id,kind,target_account_id,token_hash,max_uses,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+make_interval(secs=>$8::float8))")
-                .bind(id).bind(scope).bind(actor).bind(kind).bind(target).bind(digest).bind(max_uses).bind(expires).execute(&mut **tx).await?;
+            sqlx::query("INSERT INTO invitations(id,community_id,created_by_account_id,kind,target_account_id,token_hash,max_uses,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $8 = 0 THEN NULL ELSE clock_timestamp()+make_interval(secs=>$8::float8) END)")
+                .bind(id).bind(scope).bind(actor).bind(kind).bind(target).bind(digest).bind(max_uses).bind(expires.map(|v| v as f64).unwrap_or(0.0)).execute(&mut **tx).await?;
             let query = format!("SELECT {INVITE_FIELDS} FROM invitations i WHERE id=$1");
             result.response = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
                 .bind(id)
@@ -949,16 +949,29 @@ pub async fn mutate_invite(
         if join {
             result.audience = members;
         } else {
-            for member in members {
-                if policy_access(&mut **tx, member)
-                    .await?
-                    .community_permissions
-                    .get(&scope)
-                    .is_some_and(|mask| mask & crate::rbac::APPROVE_MEMBERS != 0)
-                {
-                    result.audience.push(member);
-                }
-            }
+            // Set-based reviewer lookup: owner plus Mod-role members, in one
+            // query instead of a full policy_access per member.
+            let reviewers: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT DISTINCT m.account_id
+                 FROM community_members m
+                 JOIN accounts a ON a.id = m.account_id
+                 WHERE m.community_id = $1
+                   AND m.deleted_at IS NULL
+                   AND a.deleted_at IS NULL
+                   AND (
+                     m.account_id = (SELECT owner_account_id FROM communities WHERE id = m.community_id AND deleted_at IS NULL)
+                     OR EXISTS (
+                       SELECT 1 FROM member_roles mr
+                       JOIN roles r ON r.id = mr.role_id AND r.community_id = mr.community_id AND r.deleted_at IS NULL
+                       WHERE mr.account_id = m.account_id AND mr.community_id = m.community_id AND r.system_kind = 'mod'
+                     )
+                   )
+                 ORDER BY m.account_id"
+            )
+            .bind(scope)
+            .fetch_all(&mut **tx)
+            .await?;
+            result.audience.extend(reviewers);
         }
         result.audience.push(applicant);
     }

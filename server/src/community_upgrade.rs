@@ -241,14 +241,58 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_ne!(old_owner, owner);
-        assert_eq!(
-            store::access_for_account(&pool, owner)
-                .await?
-                .unwrap()
-                .channel_id,
-            channel
-        );
+        // The tombstoned #general channel stays inaccessible: its deleted
+        // history is not resurrected by the upgrade.
+        let still_tombstoned: bool =
+            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM channels WHERE id = $1")
+                .bind(channel)
+                .fetch_one(&pool)
+                .await?;
+        assert!(still_tombstoned);
+        assert!(store::access_for_account(&pool, owner).await?.is_none());
         assert!(store::access_for_account(&pool, old_owner).await?.is_none());
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn tombstoned_history_stays_inaccessible(pool: PgPool) -> Result<()> {
+        crate::MIGRATOR.run_to(5, &pool).await?;
+        let owner = Uuid::now_v7();
+        let member = Uuid::now_v7();
+        let community = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, is_instance_owner) VALUES ($1,'Owner',true)",
+        )
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1,'Member')")
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO communities (id,slug,deleted_at) VALUES ($1,'local',now())")
+            .bind(community)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO channels (id,community_id,name,deleted_at) VALUES ($1,$2,'general',now())",
+        )
+        .bind(channel)
+        .bind(community)
+        .execute(&pool)
+        .await?;
+        messages::send(&pool, channel, owner, "Legacy", Uuid::now_v7(), "original").await?;
+        migrate(&pool).await?;
+        // The #general channel stays tombstoned: its deleted history is inaccessible.
+        let still_tombstoned: bool =
+            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM channels WHERE id = $1")
+                .bind(channel)
+                .fetch_one(&pool)
+                .await?;
+        assert!(still_tombstoned);
+        // A member admitted after the upgrade cannot see the tombstoned history.
+        assert!(store::access_for_account(&pool, member).await?.is_none());
         Ok(())
     }
 

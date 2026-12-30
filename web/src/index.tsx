@@ -594,9 +594,15 @@ function Management(props: { generation: number; view: () => View; action: (kind
           const data = new FormData(event.currentTarget);
           const expiry = String(data.get("expiry"));
           const limit = String(data.get("limit"));
-          void invites("POST", { kind: "link", expires_in: expiry ? Number(expiry) : null, max_uses: limit ? Number(limit) : null });
+          const never = data.get("never") === "on";
+          const body: { kind: string; expires_in?: number; max_uses?: number } = { kind: "link" };
+          if (never) body.expires_in = 0;
+          else if (expiry) body.expires_in = Number(expiry);
+          if (limit) body.max_uses = Number(limit);
+          void invites("POST", body);
         }}>
           <label>Expiry in seconds (optional)<input name="expiry" type="number" min="1" max="2147483647" /></label>
+          <label><input type="checkbox" name="never" /> Never expires</label>
           <label>Use limit (optional)<input name="limit" type="number" min="1" max="2147483647" /></label>
           <button disabled={busy()}>Create link</button>
         </form>

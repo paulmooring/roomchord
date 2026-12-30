@@ -126,11 +126,10 @@ UNION SELECT community_id, owner_id FROM community_upgrade;
 INSERT INTO member_roles (community_id, account_id, role_id)
 SELECT m.community_id, m.account_id, u.user_role FROM community_members m JOIN community_upgrade u USING (community_id)
 UNION ALL SELECT community_id, owner_id, owner_role FROM community_upgrade;
--- Restore an abandoned initial community/channel for the new owner only.
--- Legacy access was captured above before clearing any tombstones.
+-- Restore the abandoned initial community for the new owner, but leave a
+-- previously deleted #general channel tombstoned so its deleted history stays
+-- inaccessible unless an operator explicitly restores it.
 UPDATE communities SET deleted_at = NULL WHERE slug = 'local' AND deleted_at IS NOT NULL;
-UPDATE channels SET deleted_at = NULL WHERE name = 'general' AND deleted_at IS NOT NULL
-    AND community_id IN (SELECT id FROM communities WHERE slug = 'local');
 DROP TABLE channel_members;
 DROP TABLE community_upgrade;
 

@@ -653,7 +653,7 @@ async fn create_invite(
             ("direct", Some(name), None, None, Some(expires_in), Some(1))
         }
     };
-    if expires.is_some_and(|v| v <= 0) || max_uses.is_some_and(|v| v <= 0) {
+    if expires.is_some_and(|v| v < 0) || max_uses.is_some_and(|v| v <= 0) {
         return Err(AuthError::BadRequest.into());
     }
     let mut result = state

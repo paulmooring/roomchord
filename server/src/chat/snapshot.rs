@@ -60,26 +60,46 @@ pub(super) async fn build(
         display_name,
         is_instance_owner,
     };
-    let channel: Option<(Uuid, Uuid, String, String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT c.id, g.id, c.name, g.slug, c.version, g.version, coalesce(s.last_sequence, 0)
-         FROM channel_members m JOIN channels c ON c.id = m.channel_id
-         JOIN communities g ON g.id = c.community_id
-         LEFT JOIN message_sequences s ON s.channel_id = c.id
-         WHERE m.account_id = $1 AND g.slug = 'local' AND c.name = 'general'
-         AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND g.deleted_at IS NULL",
-    )
-    .bind(account_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    use crate::{rbac, store};
+    use chat_core::v2;
+    let policy = store::policy_access(&mut **tx, account_id).await?;
+    let communities: Vec<_> = policy.community_permissions.keys().copied().collect();
+    let channels: Vec<_> = policy
+        .channel_permissions
+        .keys()
+        .copied()
+        .filter(|id| policy.visible(*id))
+        .collect();
+    let reviewers: Vec<_> = policy
+        .community_permissions
+        .iter()
+        .filter_map(|(&id, &mask)| (mask & rbac::APPROVE_MEMBERS != 0).then_some(id))
+        .collect();
     let mut lists = SnapshotLists::default();
-    if let Some((id, community_id, name, slug, version, community_version, last_seq)) = channel {
-        lists.communities.push(chat_core::v2::Community {
-            id: community_id,
-            name: slug,
-            settings: serde_json::json!({}),
-            version: community_version,
+    let rows: Vec<(Uuid, String, bool, i64)> = sqlx::query_as(
+        "SELECT id,name,approval_required,version FROM communities WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(&communities)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, name, approval_required, version) in rows {
+        lists.communities.push(v2::Community {
+            id,
+            name,
+            settings: serde_json::json!({"approval_required":approval_required}),
+            version,
         });
-        lists.conversations.push(chat_core::v2::Conversation {
+    }
+    let rows: Vec<(Uuid, Uuid, String, i64, i64)> = sqlx::query_as(
+        "SELECT c.id, c.community_id, c.name, c.version, coalesce(s.last_sequence, 0)
+         FROM channels c LEFT JOIN message_sequences s ON s.channel_id = c.id
+         WHERE c.id = ANY($1) ORDER BY c.id",
+    )
+    .bind(&channels)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, community_id, name, version, last_seq) in rows {
+        lists.conversations.push(v2::Conversation {
             id,
             kind: "channel".into(),
             community_id: Some(community_id),
@@ -88,32 +108,129 @@ pub(super) async fn build(
             version,
             last_seq,
         });
-        let members: Vec<(Uuid, String, i64, i64)> = sqlx::query_as(
-            "SELECT a.id, a.display_name, a.version, m.version FROM channel_members m
-             JOIN accounts a ON a.id = m.account_id
-             WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY a.id"
-        ).bind(id).fetch_all(&mut **tx).await?;
-        for (account_id, display_name, version, membership_version) in members {
-            lists.users.push(chat_core::v2::User {
-                account_id,
-                display_name,
-                version,
-            });
-            lists.memberships.push(chat_core::v2::Membership {
-                community_id,
-                account_id,
-                role_ids: vec![],
-                version: membership_version,
-            });
-        }
-    } else {
-        let version = sqlx::query_scalar("SELECT version FROM accounts WHERE id = $1")
-            .bind(account_id)
-            .fetch_one(&mut **tx)
-            .await?;
-        lists.users.push(chat_core::v2::User {
+    }
+    let rows: Vec<(Uuid, Uuid, Vec<Uuid>, i64)> = sqlx::query_as(
+        "SELECT m.community_id, m.account_id, ARRAY(
+             SELECT r.id FROM member_roles mr
+             JOIN roles r ON r.id = mr.role_id AND r.community_id = mr.community_id
+             WHERE mr.community_id = m.community_id AND mr.account_id = m.account_id
+             AND r.deleted_at IS NULL ORDER BY r.id
+         ), m.version FROM community_members m JOIN accounts a ON a.id = m.account_id
+         WHERE m.community_id = ANY($1) AND m.deleted_at IS NULL AND a.deleted_at IS NULL
+         ORDER BY m.community_id, m.account_id",
+    )
+    .bind(&communities)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (community_id, account_id, role_ids, version) in rows {
+        lists.memberships.push(v2::Membership {
+            community_id,
             account_id,
-            display_name: account.display_name.clone(),
+            role_ids,
+            version,
+        });
+    }
+    let rows: Vec<(Uuid, Uuid, Option<String>, String, i64, i64)> = sqlx::query_as(
+        "SELECT id, community_id, system_kind, name, permissions, version FROM roles
+         WHERE community_id = ANY($1) AND deleted_at IS NULL ORDER BY id",
+    )
+    .bind(&communities)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, community_id, system_kind, name, permissions, version) in rows {
+        lists.roles.push(v2::Role {
+            id,
+            community_id,
+            system_kind,
+            name,
+            permissions: serde_json::json!(rbac::names(permissions)),
+            version,
+        });
+    }
+    let rows: Vec<(Uuid, Uuid, Uuid, String, Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT s.id, s.community_id, s.role_id, s.scope_type, s.scope_id, s.permissions, s.version
+         FROM role_scopes s JOIN roles r ON r.id = s.role_id AND r.community_id = s.community_id
+         WHERE s.community_id = ANY($1) AND s.deleted_at IS NULL AND r.deleted_at IS NULL
+         AND (s.scope_type = 'category' OR EXISTS (SELECT 1 FROM channels c
+             WHERE c.id = s.scope_id AND c.community_id = s.community_id AND c.deleted_at IS NULL))
+         ORDER BY s.id",
+    )
+    .bind(&communities)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, community_id, role_id, scope_type, scope_id, permissions, version) in rows {
+        lists.role_scopes.push(v2::RoleScope {
+            id,
+            community_id,
+            role_id,
+            scope_type,
+            scope_id,
+            permissions: rbac::names(permissions)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            version,
+        });
+    }
+    let mut peers: Vec<_> = policy.peers.into_iter().collect();
+    peers.push(account_id);
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT id, display_name, version FROM accounts
+         WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id",
+    )
+    .bind(&peers)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (account_id, display_name, version) in rows {
+        lists.users.push(v2::User {
+            account_id,
+            display_name,
+            version,
+        });
+    }
+    type RequestRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        i64,
+    );
+    let rows: Vec<RequestRow> = sqlx::query_as(r#"SELECT j.id, j.community_id, j.account_id, coalesce(a.username,''), a.display_name, j.status,
+         to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+         to_char(j.reviewed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), j.version
+         FROM join_requests j JOIN accounts a ON a.id = j.account_id
+         JOIN communities g ON g.id = j.community_id
+         WHERE j.deleted_at IS NULL AND a.deleted_at IS NULL AND g.deleted_at IS NULL
+         AND ((j.community_id = ANY($1) AND j.status = 'pending') OR
+              (j.account_id = $2 AND (j.status = 'pending' OR
+                 (j.status = 'rejected' AND j.reviewed_at >= now() - interval '30 days'))))
+         ORDER BY j.id"#)
+        .bind(&reviewers).bind(account_id).fetch_all(&mut **tx).await?;
+    for (
+        id,
+        community_id,
+        account_id,
+        username,
+        display_name,
+        status,
+        created_at,
+        reviewed_at,
+        version,
+    ) in rows
+    {
+        lists.join_requests.push(v2::JoinRequest {
+            id,
+            community_id,
+            account_id,
+            username,
+            display_name,
+            status,
+            created_at,
+            reviewed_at,
             version,
         });
     }
@@ -176,6 +293,8 @@ fn chunk(account: Account, lists: SnapshotLists) -> Result<Vec<ServerMessage>> {
     append!(participants);
     append!(memberships);
     append!(roles);
+    append!(role_scopes);
+    append!(join_requests);
     append!(read_states);
     append!(users);
     frames.push(ServerMessage::SnapshotEnd {
@@ -185,11 +304,40 @@ fn chunk(account: Account, lists: SnapshotLists) -> Result<Vec<ServerMessage>> {
     Ok(frames)
 }
 
+// Additional routing variants are used by fixture publishers and future mutation handlers.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(super) enum Audience {
+    Conversation(Uuid),
+    Account(Uuid),
+    Community(Uuid),
+    Role {
+        community: Uuid,
+        entity: Uuid,
+    },
+    RoleScope {
+        community: Uuid,
+        entity: Uuid,
+    },
+    User(Uuid),
+    JoinRequest {
+        community: Uuid,
+        applicant: Uuid,
+        entity: Uuid,
+    },
+    ReadState {
+        conversation: Uuid,
+        owner: Uuid,
+    },
+    Missing,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct BusEvent {
     pub xid: u64,
-    // Explicit recipient list for the existing local projection.
+    // Optional candidate set. Empty means every subscriber; routing is authoritative.
     pub audience: Vec<Uuid>,
+    pub routing: Audience,
     pub message: Value,
 }
 
@@ -230,11 +378,35 @@ mod tests {
                     version: id as i64,
                 })
                 .collect(),
+            role_scopes: (1..=2000)
+                .map(|id| chat_core::v2::RoleScope {
+                    id: Uuid::from_u128(id),
+                    community_id: account_id,
+                    role_id: account_id,
+                    scope_type: "channel".into(),
+                    scope_id: account_id,
+                    permissions: vec!["view_channel".into()],
+                    version: id as i64,
+                })
+                .collect(),
+            join_requests: (1..=2000)
+                .map(|id| chat_core::v2::JoinRequest {
+                    id: Uuid::from_u128(id),
+                    community_id: account_id,
+                    account_id,
+                    username: "ada".into(),
+                    display_name: "\"".repeat(64),
+                    status: "pending".into(),
+                    created_at: "2026-12-28T00:00:00Z".into(),
+                    reviewed_at: None,
+                    version: id as i64,
+                })
+                .collect(),
             ..Default::default()
         };
         let frames = chunk(account, lists).unwrap();
         assert!(frames.len() > 3);
-        let mut count = 0;
+        let (mut count, mut scopes, mut requests) = (0, 0, 0);
         for (index, frame) in frames[1..frames.len() - 1].iter().enumerate() {
             assert!(serde_json::to_vec(frame).unwrap().len() <= TARGET_CHUNK_BYTES);
             let ServerMessage::SnapshotChunk {
@@ -247,8 +419,10 @@ mod tests {
             };
             assert_eq!(*actual, index);
             count += lists.users.len();
+            scopes += lists.role_scopes.len();
+            requests += lists.join_requests.len();
         }
-        assert_eq!(count, 2000);
+        assert_eq!((count, scopes, requests), (2000, 2000, 2000));
         assert!(
             matches!(frames.last(), Some(ServerMessage::SnapshotEnd { chunk_count, .. }) if *chunk_count == frames.len()-2)
         );

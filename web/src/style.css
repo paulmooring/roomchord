@@ -48,3 +48,36 @@ li p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+section {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid #414957;
+  border-radius: 0.4rem;
+}
+
+section h2, section h3 {
+  margin: 0 0 0.75rem;
+}
+
+section form {
+  margin: 1rem 0;
+}
+
+section button, li button {
+  margin: 0.25rem;
+}
+
+section label {
+  display: block;
+}
+
+section label input:not([type="checkbox"]) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+button:disabled {
+  opacity: 0.6;
+}

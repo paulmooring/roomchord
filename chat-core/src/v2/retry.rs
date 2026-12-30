@@ -13,7 +13,7 @@ pub struct RetryClock {
 }
 
 impl RetryClock {
-    fn expired(self, now: Self) -> bool {
+    pub(super) fn expired(self, now: Self) -> bool {
         now.elapsed_ms
             .checked_sub(self.elapsed_ms)
             .is_none_or(|ms| ms >= RETRY_MS)
@@ -55,6 +55,20 @@ pub struct PendingRequests {
 }
 
 impl PendingRequests {
+    pub fn retain_target(&mut self, target: Option<Uuid>) {
+        self.sends
+            .retain(|_, pending| Some(pending.conversation_id) == target);
+    }
+
+    pub(super) fn frame_for(&self, id: Uuid, now: RetryClock) -> Option<ClientMessage> {
+        let pending = self.sends.get(&id)?;
+        (matches!(pending.delivery, Delivery::NotSent | Delivery::Pending)
+            && pending
+                .first_attempt
+                .is_none_or(|first| !first.expired(now)))
+        .then(|| pending.frame(id))
+    }
+
     pub fn delivery_view(&self) -> Vec<serde_json::Value> {
         self.sends
             .iter()

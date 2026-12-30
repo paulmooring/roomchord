@@ -36,6 +36,12 @@ pub struct Peer {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct CommunitySettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_required: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     Hello {
@@ -54,6 +60,34 @@ pub enum ClientMessage {
         request_id: Uuid,
         conversation_id: Uuid,
         body: String,
+    },
+    UpdateCommunity {
+        request_id: Uuid,
+        community_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settings: Option<CommunitySettingsPatch>,
+    },
+    SetMemberRoles {
+        request_id: Uuid,
+        community_id: Uuid,
+        account_id: Uuid,
+        role_ids: Vec<Uuid>,
+    },
+    RemoveMember {
+        request_id: Uuid,
+        community_id: Uuid,
+        account_id: Uuid,
+    },
+    LeaveCommunity {
+        request_id: Uuid,
+        community_id: Uuid,
+    },
+    TransferOwnership {
+        request_id: Uuid,
+        community_id: Uuid,
+        target_account_id: Uuid,
     },
     Resnapshot {
         request_id: Uuid,
@@ -164,10 +198,35 @@ pub struct Membership {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Role {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_kind: Option<String>,
     pub id: Uuid,
     pub community_id: Uuid,
     pub name: String,
     pub permissions: Value,
+    pub version: i64,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RoleScope {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub role_id: Uuid,
+    pub scope_type: String,
+    pub scope_id: Uuid,
+    pub permissions: Vec<String>,
+    pub version: i64,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JoinRequest {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub account_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub status: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<String>,
     pub version: i64,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -196,6 +255,10 @@ pub struct SnapshotLists {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<Role>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_scopes: Vec<RoleScope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub join_requests: Vec<JoinRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_states: Vec<ReadState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<User>,
@@ -214,6 +277,10 @@ pub enum EventKind {
     MembershipRemoved,
     RoleUpserted,
     RoleRemoved,
+    RoleScopeUpserted,
+    RoleScopeRemoved,
+    JoinRequestUpserted,
+    JoinRequestRemoved,
     ReadStateUpserted,
     UserUpserted,
     UserRemoved,
@@ -271,6 +338,28 @@ pub enum ServerMessage {
         request_id: Uuid,
         message_id: Uuid,
         seq: i64,
+    },
+    CommunityUpdated {
+        request_id: Uuid,
+        community: Community,
+    },
+    MemberRolesUpdated {
+        request_id: Uuid,
+        membership: Membership,
+    },
+    MemberRemoved {
+        request_id: Uuid,
+        community_id: Uuid,
+        account_id: Uuid,
+    },
+    CommunityLeft {
+        request_id: Uuid,
+        community_id: Uuid,
+    },
+    OwnershipTransferred {
+        request_id: Uuid,
+        community_id: Uuid,
+        owner_account_id: Uuid,
     },
     ResnapshotStarted {
         request_id: Uuid,
@@ -384,3 +473,13 @@ pub use retry::{Delivery, PendingRequests, RetryClock};
 
 mod browser;
 pub use browser::BrowserClient;
+
+#[cfg(test)]
+#[test]
+fn community_patch_preserves_false_and_omits_absent_fields() {
+    let id = Uuid::now_v7();
+    let value = serde_json::json!({"type":"update_community","request_id":id,
+        "community_id":id,"settings":{"approval_required":false}});
+    let request: ClientMessage = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+}

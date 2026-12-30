@@ -197,10 +197,7 @@ mod tests {
         let community = Uuid::now_v7();
         let channel = Uuid::now_v7();
         let account = Uuid::now_v7();
-        sqlx::query("INSERT INTO communities (id, slug) VALUES ($1, 'local')")
-            .bind(community)
-            .execute(pool)
-            .await?;
+        crate::store::fixture_community(pool, community, "local").await?;
         sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
             .bind(channel)
             .bind(community)
@@ -210,7 +207,7 @@ mod tests {
             .bind(account)
             .execute(pool)
             .await?;
-        sqlx::query("INSERT INTO channel_members (channel_id, account_id) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1), $2)")
             .bind(channel)
             .bind(account)
             .execute(pool)

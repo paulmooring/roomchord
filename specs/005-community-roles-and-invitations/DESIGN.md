@@ -162,9 +162,10 @@ Extend `003`'s per-account `AccessState` in the in-process access registry from 
 Every outbound check at the writer boundary uses this `AccessState`:
 - `community`, `role`, `role_scope`, `membership`: allowed iff `community_permissions.contains_key(&community_id)`.
 - `join_request`: allowed iff `account_id == req.account_id` **or** `community_permissions.get(&req.community_id)` has `approve_members`.
-- `conversation` / `message_created` / `history` / `read_state`: allowed iff `visible_conversation_ids.contains(&conversation_id)`.
+- `conversation` / `message_created` / `history`: allowed iff `visible_conversation_ids.contains(&conversation_id)`.
+- `read_state`: requires both conversation visibility and the owning account.
 
-Demoting a `Mod` to `User` changes their `community_permissions` entry, increments `access_epoch`, stops delivery of other users' `join_request` events at write time, and triggers a server-driven resnapshot omitting `join_requests`.
+Demoting a `Mod` to `User` changes their `community_permissions` entry, increments `access_epoch`, stops delivery of other users' `join_request` events at write time, and triggers a server-driven resnapshot omitting other applicants’ requests. Their own eligible requests remain visible.
 
 ### Extended entity table (`003 SYNC`)
 
@@ -177,8 +178,49 @@ Add two entity types following all 5 rules of `003 SYNC` ("Extending the entity 
 
 - `communities[].settings` (reserved as `{}` in `003 DESIGN`) carries `{approval_required: bool}`.
 - `roles[]` carries `{id, community_id, system_kind?, name, permissions: string[], version}`.
-- `snapshot_chunk` adds optional lists `role_scopes?: [...]` and `join_requests?: [...]` (for `Owner`/`Mod`: all `pending` requests in their communities; for any account: their own `pending` and recently `rejected` requests).
+- `snapshot_chunk` adds optional lists `role_scopes?: [...]` and `join_requests?: [...]` (for `Owner`/`Mod`: all `pending` requests in their communities; for any account: their own `pending` and `rejected` requests reviewed within 30 days of snapshot time).
+- Each new snapshot item includes its row UUID as `id` and its own `version`. The event entity key is that same UUID as a string. Upserts carry the snapshot item as `data`; removals carry `data: {}`. The rejection window is a snapshot projection, independent of tombstone purge.
 - New event kinds: `role_scope_upserted`, `role_scope_removed`, `join_request_upserted`, `join_request_removed`.
+
+Example snapshot items (the same items are used in upsert `data`):
+
+```json
+{
+  "role_scopes": [{
+    "id": "019b5fd0-0000-7000-8000-000000000001",
+    "community_id": "019b5fd0-0000-7000-8000-000000000002",
+    "role_id": "019b5fd0-0000-7000-8000-000000000003",
+    "scope_type": "channel",
+    "scope_id": "019b5fd0-0000-7000-8000-000000000004",
+    "permissions": ["send_messages", "view_channel"],
+    "version": 42
+  }],
+  "join_requests": [{
+    "id": "019b5fd0-0000-7000-8000-000000000005",
+    "community_id": "019b5fd0-0000-7000-8000-000000000002",
+    "account_id": "019b5fd0-0000-7000-8000-000000000006",
+    "username": "ada",
+    "display_name": "Ada",
+    "status": "pending",
+    "created_at": "2026-12-28T00:00:00Z",
+    "version": 43
+  }]
+}
+```
+
+A key-only removal carries the row UUID and a new version.
+
+```json
+{
+  "type": "event",
+  "kind": "join_request_removed",
+  "entity": {"type": "join_request", "key": "019b5fd0-0000-7000-8000-000000000005"},
+  "version": 44,
+  "data": {}
+}
+```
+
+The server retains the request's community and applicant IDs alongside the removal for authorization at write time. The snapshot item excludes invitation and reviewer identifiers.
 
 ### API surface summary
 

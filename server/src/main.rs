@@ -16,9 +16,11 @@ mod auth_http;
 mod cert_store;
 mod chat;
 mod cli;
+mod community_upgrade;
 mod config;
 mod listener;
 mod messages;
+mod rbac;
 mod revocation;
 mod store;
 mod throttle;
@@ -36,7 +38,9 @@ async fn main() -> Result<()> {
         .connect(&config.database_url)
         .await
         .context("connect to PostgreSQL")?;
-    MIGRATOR.run(&pool).await.context("apply SQL migrations")?;
+    community_upgrade::migrate(&pool)
+        .await
+        .context("apply SQL migrations")?;
 
     let args: Vec<String> = env::args().skip(1).collect();
     match args.split_first() {
@@ -82,7 +86,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/health", get(health).with_state(pool.clone()))
         .route("/chat", get(chat::upgrade).with_state(chat.clone()))
-        .merge(auth_http::router(auth, config.trusted_proxy));
+        .merge(auth_http::router(auth, config.trusted_proxy, chat.clone()));
 
     let acme = if let config::TransportMode::Acme {
         domain,

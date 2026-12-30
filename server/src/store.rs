@@ -42,6 +42,7 @@ pub async fn access_for_account<'e>(
 pub struct PolicyAccess {
     pub community_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
     pub conversation_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
+    pub category_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
     pub peers: std::collections::HashSet<Uuid>,
 }
 
@@ -65,8 +66,9 @@ pub async fn policy_access<'e>(
         community: Uuid,
         owner: Uuid,
         roles: Json<Vec<(Uuid, Option<String>, i64)>>,
-        conversations: Json<Vec<(Uuid, String)>>,
-        grants: Json<Vec<(Uuid, Uuid, i64)>>,
+        conversations: Json<Vec<(Uuid, Option<Uuid>, String)>>,
+        categories: Json<Vec<(Uuid, String)>>,
+        grants: Json<Vec<(Uuid, String, Uuid, i64)>>,
         peers: Vec<Uuid>,
     }
     let rows: Vec<Input> = sqlx::query_as(
@@ -74,13 +76,17 @@ pub async fn policy_access<'e>(
          (SELECT coalesce(jsonb_agg(jsonb_build_array(r.id,r.system_kind,r.permissions)), '[]')
           FROM member_roles mr JOIN roles r ON r.id = mr.role_id AND r.community_id = mr.community_id
           WHERE mr.community_id = g.id AND mr.account_id = $1 AND r.deleted_at IS NULL) AS roles,
-         (SELECT coalesce(jsonb_agg(jsonb_build_array(c.id,c.access_mode)), '[]')
-          FROM conversations c WHERE c.community_id = g.id AND c.deleted_at IS NULL) AS conversations,
-         (SELECT coalesce(jsonb_agg(jsonb_build_array(s.role_id,s.scope_id,s.permissions)), '[]')
-          FROM role_scopes s JOIN conversations c ON c.id = s.scope_id AND c.community_id = s.community_id
-          JOIN roles r ON r.id = s.role_id AND r.community_id = s.community_id
-          WHERE s.community_id = g.id AND s.scope_type = 'conversation' AND s.deleted_at IS NULL
-          AND c.deleted_at IS NULL AND r.deleted_at IS NULL) AS grants,
+         (SELECT coalesce(jsonb_agg(jsonb_build_array(c.id,c.category_id,c.access_mode)), '[]')
+          FROM conversations c WHERE c.community_id = g.id AND c.kind <> 'thread' AND c.deleted_at IS NULL) AS conversations,
+         (SELECT coalesce(jsonb_agg(jsonb_build_array(cat.id,cat.access_mode)), '[]')
+          FROM categories cat WHERE cat.community_id = g.id AND cat.deleted_at IS NULL) AS categories,
+         (SELECT coalesce(jsonb_agg(jsonb_build_array(s.role_id,s.scope_type,s.scope_id,s.permissions)), '[]')
+          FROM role_scopes s JOIN roles r ON r.id = s.role_id AND r.community_id = s.community_id
+          WHERE s.community_id = g.id AND s.deleted_at IS NULL AND r.deleted_at IS NULL
+          AND ((s.scope_type = 'channel' AND EXISTS (SELECT 1 FROM conversations c
+                WHERE c.id = s.scope_id AND c.community_id = g.id AND c.kind = 'channel' AND c.deleted_at IS NULL))
+            OR (s.scope_type = 'category' AND EXISTS (SELECT 1 FROM categories cat
+                WHERE cat.id = s.scope_id AND cat.community_id = g.id AND cat.deleted_at IS NULL)))) AS grants,
          ARRAY(SELECT p.account_id FROM community_members p JOIN accounts a ON a.id = p.account_id
           WHERE p.community_id = g.id AND p.deleted_at IS NULL AND a.deleted_at IS NULL) AS peers
          FROM community_members m JOIN communities g ON g.id = m.community_id
@@ -115,28 +121,64 @@ pub async fn policy_access<'e>(
                 active: true,
             })
             .collect();
+        let role_ids: std::collections::HashSet<Uuid> =
+            roles.iter().map(|role| role.id).collect();
         let grants: Vec<_> = row
             .grants
             .0
             .into_iter()
-            .map(|(role, target, permissions)| rbac::Grant {
-                community: row.community,
-                role,
-                scope: rbac::Scope::Channel(target),
-                permissions,
-                active: true,
+            .filter_map(|(role, kind, target, permissions)| {
+                let scope = match kind.as_str() {
+                    "channel" | "conversation" => rbac::Scope::Channel(target),
+                    "category" => rbac::Scope::Category(target),
+                    _ => return None,
+                };
+                Some(rbac::Grant {
+                    community: row.community,
+                    role,
+                    scope,
+                    permissions,
+                    active: true,
+                })
             })
             .collect();
+        let community_permissions = community.permissions(member, &roles);
         access
             .community_permissions
-            .insert(row.community, community.permissions(member, &roles));
+            .insert(row.community, community_permissions);
         access.peers.extend(row.peers);
-        for (id, mode) in row.conversations.0 {
+        let categories: std::collections::HashMap<Uuid, String> =
+            row.categories.0.into_iter().collect();
+        for (&id, mode) in &categories {
+            let permissions = if row.owner == account {
+                rbac::OWNER
+            } else {
+                let base = if mode == "scoped" {
+                    0
+                } else {
+                    community_permissions & rbac::CHANNEL_BITS
+                };
+                grants
+                    .iter()
+                    .filter(|grant| {
+                        grant.scope == rbac::Scope::Category(id)
+                            && role_ids.contains(&grant.role)
+                    })
+                    .fold(base, |mask, grant| {
+                        mask | (grant.permissions & rbac::CHANNEL_BITS)
+                    })
+            };
+            access.category_permissions.insert(id, permissions);
+        }
+        for (id, category_id, mode) in row.conversations.0 {
+            let category_scoped = category_id
+                .and_then(|id| categories.get(&id))
+                .is_some_and(|mode| mode == "scoped");
             let channel = rbac::Channel {
                 id,
                 community: row.community,
-                category: None,
-                scoped: mode == "scoped",
+                category: category_id,
+                scoped: mode == "scoped" || category_scoped,
                 active: true,
             };
             access.conversation_permissions.insert(
@@ -150,17 +192,672 @@ pub async fn policy_access<'e>(
 
 pub async fn audience(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    channel: Uuid,
+    conversation: Uuid,
 ) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "SELECT m.account_id FROM community_members m
-         JOIN channels c ON c.community_id = m.community_id
+         JOIN conversations c ON c.community_id = m.community_id
          JOIN accounts a ON a.id = m.account_id
          WHERE c.id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL",
     )
-    .bind(channel)
+    .bind(conversation)
     .fetch_all(&mut **tx)
     .await
+}
+
+#[derive(Debug)]
+pub enum MutationError {
+    Conflict,
+    NotFound,
+    Forbidden,
+    Invalid,
+    Database(sqlx::Error),
+}
+
+impl std::fmt::Display for MutationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict => write!(f, "entity already exists"),
+            Self::NotFound => write!(f, "entity not found"),
+            Self::Forbidden => write!(f, "forbidden"),
+            Self::Invalid => write!(f, "invalid request"),
+            Self::Database(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for MutationError {}
+
+impl From<sqlx::Error> for MutationError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+pub type MutationResult<T> = std::result::Result<T, MutationError>;
+
+pub fn valid_name(name: &str) -> bool {
+    let count = name.chars().count();
+    (1..=64).contains(&count)
+        && !name
+            .chars()
+            .any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+}
+
+pub fn valid_access_mode(mode: &str) -> bool {
+    matches!(mode, "open" | "community" | "scoped")
+}
+
+pub fn parse_permission_names(permission_names: &[String]) -> Option<crate::rbac::Permissions> {
+    use crate::rbac::*;
+    let mut mask = 0;
+    for name in permission_names {
+        mask |= match name.as_str() {
+            "approve_members" => APPROVE_MEMBERS,
+            "create_invite" => CREATE_INVITE,
+            "manage_channels" => MANAGE_CHANNELS,
+            "manage_community" => MANAGE_COMMUNITY,
+            "manage_roles" => MANAGE_ROLES,
+            "moderate_messages" => MODERATE_MESSAGES,
+            "remove_members" => REMOVE_MEMBERS,
+            "send_messages" => SEND_MESSAGES,
+            "view_channel" => VIEW_CHANNEL,
+            _ => return None,
+        };
+    }
+    Some(mask)
+}
+
+fn role_scope_from_row(
+    id: Uuid,
+    community_id: Uuid,
+    role_id: Uuid,
+    scope_type: String,
+    scope_id: Uuid,
+    permissions: i64,
+    version: i64,
+) -> chat_core::v2::RoleScope {
+    chat_core::v2::RoleScope {
+        id,
+        community_id,
+        role_id,
+        scope_type,
+        scope_id,
+        permissions: crate::rbac::names(permissions)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        version,
+    }
+}
+
+async fn conversation_last_seq(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation_id: Uuid,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT coalesce((SELECT last_sequence FROM message_sequences WHERE conversation_id=$1), 0)",
+    )
+    .bind(conversation_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn create_category(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    community_id: Uuid,
+    name: &str,
+    position: i64,
+    access_mode: &str,
+) -> MutationResult<chat_core::v2::Category> {
+    if !valid_name(name) || !valid_access_mode(access_mode) {
+        return Err(MutationError::Invalid);
+    }
+    let duplicate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM categories WHERE community_id=$1 AND lower(name)=lower($2) AND deleted_at IS NULL)",
+    )
+    .bind(community_id)
+    .bind(name)
+    .fetch_one(&mut **tx)
+    .await?;
+    if duplicate {
+        return Err(MutationError::Conflict);
+    }
+    let (id, community_id, name, position, access_mode, version): (
+        Uuid,
+        Uuid,
+        String,
+        i64,
+        String,
+        i64,
+    ) = sqlx::query_as(
+        "INSERT INTO categories (id,community_id,name,position,access_mode,version)
+         VALUES ($1,$2,$3,$4,$5,nextval('entity_version_seq'))
+         RETURNING id,community_id,name,position,access_mode,version",
+    )
+    .bind(Uuid::now_v7())
+    .bind(community_id)
+    .bind(name)
+    .bind(position)
+    .bind(access_mode)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(chat_core::v2::Category {
+        id,
+        community_id,
+        name,
+        position,
+        access_mode,
+        version,
+    })
+}
+
+pub struct CategoryChange {
+    pub category: chat_core::v2::Category,
+    pub changed: bool,
+}
+
+pub async fn update_category(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    category_id: Uuid,
+    name: Option<&str>,
+    position: Option<i64>,
+    access_mode: Option<&str>,
+) -> MutationResult<Option<CategoryChange>> {
+    let Some((community_id, old_name, old_position, old_mode, old_version)): Option<(
+        Uuid,
+        String,
+        i64,
+        String,
+        i64,
+    )> = sqlx::query_as(
+        "SELECT community_id,name,position,access_mode,version FROM categories
+         WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(category_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    if name.is_some_and(|name| !valid_name(name))
+        || access_mode.is_some_and(|mode| !valid_access_mode(mode))
+    {
+        return Err(MutationError::Invalid);
+    }
+    let new_name = name.unwrap_or(&old_name);
+    let new_position = position.unwrap_or(old_position);
+    let new_mode = access_mode.unwrap_or(&old_mode);
+    let changed = new_name != old_name || new_position != old_position || new_mode != old_mode;
+    if name.is_some() && new_name != old_name {
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE community_id=$1 AND lower(name)=lower($2) AND id<>$3 AND deleted_at IS NULL)",
+        )
+        .bind(community_id)
+        .bind(new_name)
+        .bind(category_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if duplicate {
+            return Err(MutationError::Conflict);
+        }
+    }
+    let version = if changed {
+        sqlx::query_scalar(
+            "UPDATE categories SET name=$2,position=$3,access_mode=$4,version=nextval('entity_version_seq')
+             WHERE id=$1 RETURNING version",
+        )
+        .bind(category_id)
+        .bind(new_name)
+        .bind(new_position)
+        .bind(new_mode)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        old_version
+    };
+    Ok(Some(CategoryChange {
+        category: chat_core::v2::Category {
+            id: category_id,
+            community_id,
+            name: new_name.to_owned(),
+            position: new_position,
+            access_mode: new_mode.to_owned(),
+            version,
+        },
+        changed,
+    }))
+}
+
+pub struct CategoryDeletion {
+    pub community_id: Uuid,
+    pub category_id: Uuid,
+    pub version: i64,
+    pub moved_channels: Vec<chat_core::v2::Conversation>,
+    pub removed_role_scopes: Vec<chat_core::v2::RoleScope>,
+}
+
+pub async fn delete_category(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    category_id: Uuid,
+) -> MutationResult<Option<CategoryDeletion>> {
+    let Some(community_id): Option<Uuid> = sqlx::query_scalar(
+        "SELECT community_id FROM categories WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(category_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let version: i64 = sqlx::query_scalar(
+        "UPDATE categories SET deleted_at=now(),version=nextval('entity_version_seq')
+         WHERE id=$1 RETURNING version",
+    )
+    .bind(category_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let channels: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, i64)> =
+        sqlx::query_as(
+            "UPDATE conversations SET category_id=NULL,version=nextval('entity_version_seq')
+             WHERE category_id=$1 AND kind='channel' AND deleted_at IS NULL
+             RETURNING id,kind,community_id,parent_id,name,version",
+        )
+        .bind(category_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    let mut moved_channels = Vec::with_capacity(channels.len());
+    for (id, kind, community_id, parent_id, name, version) in channels {
+        let last_seq = conversation_last_seq(tx, id).await?;
+        moved_channels.push(chat_core::v2::Conversation {
+            id,
+            kind,
+            community_id,
+            parent_id,
+            name,
+            version,
+            last_seq,
+        });
+    }
+    let scopes: Vec<(Uuid, Uuid, Uuid, String, Uuid, i64, i64)> = sqlx::query_as(
+        "UPDATE role_scopes SET deleted_at=now(),version=nextval('entity_version_seq')
+         WHERE scope_type='category' AND scope_id=$1 AND deleted_at IS NULL
+         RETURNING id,community_id,role_id,scope_type,scope_id,permissions,version",
+    )
+    .bind(category_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let removed_role_scopes = scopes
+        .into_iter()
+        .map(|(id, community, role, kind, scope, permissions, version)| {
+            role_scope_from_row(id, community, role, kind, scope, permissions, version)
+        })
+        .collect();
+    Ok(Some(CategoryDeletion {
+        community_id,
+        category_id,
+        version,
+        moved_channels,
+        removed_role_scopes,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_conversation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    community_id: Option<Uuid>,
+    kind: &str,
+    name: Option<&str>,
+    category_id: Option<Uuid>,
+    position: i64,
+    access_mode: &str,
+    created_by: Option<Uuid>,
+) -> MutationResult<chat_core::v2::Conversation> {
+    if !valid_access_mode(access_mode) {
+        return Err(MutationError::Invalid);
+    }
+    if let Some(name) = name.filter(|_| kind == "channel")
+        && !valid_name(name)
+    {
+        return Err(MutationError::Invalid);
+    }
+    if kind == "channel" && name.is_none() {
+        return Err(MutationError::Invalid);
+    }
+    if let Some(category_id) = category_id {
+        let Some(community_id) = community_id else {
+            return Err(MutationError::Invalid);
+        };
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id=$1 AND community_id=$2 AND deleted_at IS NULL)",
+        )
+        .bind(category_id)
+        .bind(community_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !exists {
+            return Err(MutationError::NotFound);
+        }
+    }
+    if kind == "channel"
+        && let (Some(community_id), Some(name)) = (community_id, name)
+    {
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE community_id=$1 AND kind='channel' AND lower(name)=lower($2) AND deleted_at IS NULL)",
+        )
+        .bind(community_id)
+        .bind(name)
+        .fetch_one(&mut **tx)
+        .await?;
+        if duplicate {
+            return Err(MutationError::Conflict);
+        }
+    }
+    let (id, community_id, parent_id, name, version): (
+        Uuid,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+        i64,
+    ) = sqlx::query_as(
+        "INSERT INTO conversations (id,kind,community_id,category_id,name,position,access_mode,created_by_account_id,version)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,nextval('entity_version_seq'))
+         RETURNING id,community_id,parent_id,name,version",
+    )
+    .bind(Uuid::now_v7())
+    .bind(kind)
+    .bind(community_id)
+    .bind(category_id)
+    .bind(name)
+    .bind(position)
+    .bind(access_mode)
+    .bind(created_by)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(chat_core::v2::Conversation {
+        id,
+        kind: kind.to_owned(),
+        community_id,
+        parent_id,
+        name,
+        version,
+        last_seq: 0,
+    })
+}
+
+#[derive(Default)]
+pub struct ConversationPatch<'a> {
+    pub name: Option<&'a str>,
+    pub category_id: Option<Option<Uuid>>,
+    pub position: Option<i64>,
+    pub access_mode: Option<&'a str>,
+    pub archived: Option<bool>,
+}
+
+pub struct ConversationChange {
+    pub conversation: chat_core::v2::Conversation,
+    pub changed: bool,
+}
+
+pub async fn update_conversation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation_id: Uuid,
+    patch: &ConversationPatch<'_>,
+) -> MutationResult<Option<ConversationChange>> {
+    let Some((
+        kind,
+        community_id,
+        old_category,
+        old_name,
+        old_position,
+        old_mode,
+        old_archived,
+        old_version,
+        parent_id,
+    )): Option<(
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+        i64,
+        String,
+        bool,
+        i64,
+        Option<Uuid>,
+    )> = sqlx::query_as(
+        "SELECT kind,community_id,category_id,name,position,access_mode,archived_at IS NOT NULL,version,parent_id
+         FROM conversations WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(conversation_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    if patch.name.is_some_and(|name| !valid_name(name))
+        || patch
+            .access_mode
+            .is_some_and(|mode| !valid_access_mode(mode))
+    {
+        return Err(MutationError::Invalid);
+    }
+    if patch.category_id.is_some() && kind != "channel" {
+        return Err(MutationError::Invalid);
+    }
+    if let Some(Some(category_id)) = patch.category_id {
+        let Some(community_id) = community_id else {
+            return Err(MutationError::Invalid);
+        };
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id=$1 AND community_id=$2 AND deleted_at IS NULL)",
+        )
+        .bind(category_id)
+        .bind(community_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !exists {
+            return Err(MutationError::NotFound);
+        }
+    }
+    let new_name = patch
+        .name
+        .map(str::to_owned)
+        .or_else(|| old_name.clone());
+    if kind == "channel"
+        && new_name != old_name
+        && let (Some(community_id), Some(name)) = (community_id, new_name.as_deref())
+    {
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE community_id=$1 AND kind='channel' AND lower(name)=lower($2) AND id<>$3 AND deleted_at IS NULL)",
+        )
+        .bind(community_id)
+        .bind(name)
+        .bind(conversation_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if duplicate {
+            return Err(MutationError::Conflict);
+        }
+    }
+    let new_category = match patch.category_id {
+        Some(category) => category,
+        None => old_category,
+    };
+    let new_position = patch.position.unwrap_or(old_position);
+    let new_mode = patch
+        .access_mode
+        .map(str::to_owned)
+        .unwrap_or_else(|| old_mode.clone());
+    let archived = patch.archived.unwrap_or(old_archived);
+    let changed = new_name != old_name
+        || new_category != old_category
+        || new_position != old_position
+        || new_mode != old_mode
+        || archived != old_archived;
+    let version = if changed {
+        sqlx::query_scalar(
+            "UPDATE conversations SET name=$2,category_id=$3,position=$4,access_mode=$5,
+             archived_at=CASE WHEN $6 IS NULL THEN archived_at WHEN $6 THEN coalesce(archived_at,now()) ELSE NULL END,
+             version=nextval('entity_version_seq') WHERE id=$1 RETURNING version",
+        )
+        .bind(conversation_id)
+        .bind(&new_name)
+        .bind(new_category)
+        .bind(new_position)
+        .bind(&new_mode)
+        .bind(patch.archived)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        old_version
+    };
+    let last_seq = conversation_last_seq(tx, conversation_id).await?;
+    Ok(Some(ConversationChange {
+        conversation: chat_core::v2::Conversation {
+            id: conversation_id,
+            kind,
+            community_id,
+            parent_id,
+            name: new_name,
+            version,
+            last_seq,
+        },
+        changed,
+    }))
+}
+
+pub struct ConversationDeletion {
+    pub conversation_id: Uuid,
+    pub community_id: Option<Uuid>,
+    pub version: i64,
+    pub deleted_threads: Vec<(Uuid, i64)>,
+    pub removed_role_scopes: Vec<chat_core::v2::RoleScope>,
+}
+
+pub async fn delete_conversation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation_id: Uuid,
+) -> MutationResult<Option<ConversationDeletion>> {
+    let Some(community_id): Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT community_id FROM conversations WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(conversation_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let version: i64 = sqlx::query_scalar(
+        "UPDATE conversations SET deleted_at=now(),version=nextval('entity_version_seq')
+         WHERE id=$1 RETURNING version",
+    )
+    .bind(conversation_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let deleted_threads: Vec<(Uuid, i64)> = sqlx::query_as(
+        "UPDATE conversations SET deleted_at=now(),version=nextval('entity_version_seq')
+         WHERE parent_id=$1 AND deleted_at IS NULL RETURNING id,version",
+    )
+    .bind(conversation_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let scopes: Vec<(Uuid, Uuid, Uuid, String, Uuid, i64, i64)> = sqlx::query_as(
+        "UPDATE role_scopes SET deleted_at=now(),version=nextval('entity_version_seq')
+         WHERE scope_type='channel' AND scope_id=$1 AND deleted_at IS NULL
+         RETURNING id,community_id,role_id,scope_type,scope_id,permissions,version",
+    )
+    .bind(conversation_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let removed_role_scopes = scopes
+        .into_iter()
+        .map(|(id, community, role, kind, scope, permissions, version)| {
+            role_scope_from_row(id, community, role, kind, scope, permissions, version)
+        })
+        .collect();
+    Ok(Some(ConversationDeletion {
+        conversation_id,
+        community_id,
+        version,
+        deleted_threads,
+        removed_role_scopes,
+    }))
+}
+
+pub async fn add_conversation_participant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation_id: Uuid,
+    account_id: Uuid,
+) -> MutationResult<chat_core::v2::Participant> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1 AND deleted_at IS NULL)",
+    )
+    .bind(conversation_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !exists {
+        return Err(MutationError::NotFound);
+    }
+    let active_account: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND deleted_at IS NULL)",
+    )
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !active_account {
+        return Err(MutationError::NotFound);
+    }
+    let existing: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT version,deleted_at IS NOT NULL FROM conversation_participants
+         WHERE conversation_id=$1 AND account_id=$2 FOR UPDATE",
+    )
+    .bind(conversation_id)
+    .bind(account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((version, false)) = existing {
+        return Ok(chat_core::v2::Participant {
+            conversation_id,
+            account_id,
+            version,
+        });
+    }
+    let version: i64 = sqlx::query_scalar(
+        "INSERT INTO conversation_participants (conversation_id,account_id,joined_at,version,deleted_at)
+         VALUES ($1,$2,now(),nextval('entity_version_seq'),NULL)
+         ON CONFLICT (conversation_id,account_id) DO UPDATE
+         SET joined_at=now(),deleted_at=NULL,version=nextval('entity_version_seq')
+         RETURNING version",
+    )
+    .bind(conversation_id)
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(chat_core::v2::Participant {
+        conversation_id,
+        account_id,
+        version,
+    })
+}
+
+pub async fn remove_conversation_participant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation_id: Uuid,
+    account_id: Uuid,
+) -> MutationResult<Option<chat_core::v2::Participant>> {
+    let version: Option<i64> = sqlx::query_scalar(
+        "UPDATE conversation_participants SET deleted_at=now(),version=nextval('entity_version_seq')
+         WHERE conversation_id=$1 AND account_id=$2 AND deleted_at IS NULL RETURNING version",
+    )
+    .bind(conversation_id)
+    .bind(account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(version.map(|version| chat_core::v2::Participant {
+        conversation_id,
+        account_id,
+        version,
+    }))
 }
 
 /// Purge old tombstones in dependency order. A parent with retained

@@ -24,6 +24,10 @@ pub(super) enum RequestOutcome {
     Inserted { request_id: Uuid, response: Value },
     Duplicate { request_id: Uuid, response: Value },
     Conflict { request_id: Uuid },
+    Rejected {
+        request_id: Uuid,
+        code: chat_core::v2::ErrorCode,
+    },
     Forbidden,
 }
 
@@ -98,8 +102,704 @@ impl Target {
                     ..
                 },
             ) if rid == request_id && community_id == id => Some(Self::Community(id)),
+            (
+                None,
+                Some(id),
+                ServerMessage::CategoryCreated {
+                    request_id: rid,
+                    category,
+                }
+                | ServerMessage::CategoryUpdated {
+                    request_id: rid,
+                    category,
+                },
+            ) if rid == request_id && category.community_id == id => Some(Self::Community(id)),
+            (
+                None,
+                Some(id),
+                ServerMessage::CategoryDeleted {
+                    request_id: rid, ..
+                },
+            ) if rid == request_id => Some(Self::Community(id)),
+            (
+                Some(conversation),
+                None,
+                ServerMessage::ChannelUpdated {
+                    request_id: rid,
+                    conversation: updated,
+                },
+            ) if rid == request_id && updated.id == conversation => {
+                Some(Self::Conversation(conversation))
+            }
+            (
+                Some(id),
+                None,
+                ServerMessage::ChannelDeleted {
+                    request_id: rid,
+                    conversation_id,
+                },
+            ) if rid == request_id && conversation_id == id => Some(Self::Conversation(id)),
+            (
+                None,
+                Some(id),
+                ServerMessage::ChannelCreated {
+                    request_id: rid,
+                    conversation,
+                },
+            ) if rid == request_id && conversation.community_id == Some(id) => {
+                Some(Self::Community(id))
+            }
+            (
+                None,
+                Some(id),
+                ServerMessage::RoleScopeUpdated {
+                    request_id: rid,
+                    role_scope,
+                },
+            ) if rid == request_id && role_scope.community_id == id => Some(Self::Community(id)),
             _ => None,
         }
+    }
+}
+
+struct PendingEvent {
+    message: Value,
+    routing: super::snapshot::Audience,
+}
+
+struct AdminMutation {
+    response: ServerMessage,
+    events: Vec<PendingEvent>,
+    audience: Vec<Uuid>,
+    clear_cache: Vec<Uuid>,
+}
+
+enum AdminFailure {
+    Code(chat_core::v2::ErrorCode),
+}
+
+impl From<sqlx::Error> for AdminFailure {
+    fn from(error: sqlx::Error) -> Self {
+        tracing::warn!(%error, "admin mutation database error");
+        Self::Code(chat_core::v2::ErrorCode::Internal)
+    }
+}
+
+impl From<serde_json::Error> for AdminFailure {
+    fn from(error: serde_json::Error) -> Self {
+        tracing::warn!(%error, "admin event serialization failed");
+        Self::Code(chat_core::v2::ErrorCode::Internal)
+    }
+}
+
+impl From<store::MutationError> for AdminFailure {
+    fn from(error: store::MutationError) -> Self {
+        match error {
+            store::MutationError::Conflict => {
+                Self::Code(chat_core::v2::ErrorCode::IdempotencyConflict)
+            }
+            store::MutationError::NotFound => Self::Code(chat_core::v2::ErrorCode::NotFound),
+            store::MutationError::Forbidden => Self::Code(chat_core::v2::ErrorCode::Forbidden),
+            store::MutationError::Invalid => Self::Code(chat_core::v2::ErrorCode::BadRequest),
+            store::MutationError::Database(error) => {
+                tracing::warn!(%error, "admin mutation database error");
+                Self::Code(chat_core::v2::ErrorCode::Internal)
+            }
+        }
+    }
+}
+
+fn entity_event(
+    kind: &str,
+    entity_type: &str,
+    key: Value,
+    version: i64,
+    data: Value,
+) -> Value {
+    json!({
+        "type": "event",
+        "kind": kind,
+        "entity": {"type": entity_type, "key": key},
+        "version": version,
+        "data": data,
+    })
+}
+
+fn upsert_event(
+    kind: &str,
+    entity_type: &str,
+    id: Uuid,
+    version: i64,
+    data: Value,
+) -> Value {
+    entity_event(kind, entity_type, json!(id), version, data)
+}
+
+fn removed_event(kind: &str, entity_type: &str, id: Uuid, version: i64) -> Value {
+    entity_event(kind, entity_type, json!(id), version, json!({}))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_admin(
+    tx: &mut Transaction<'_, Postgres>,
+    account: Uuid,
+    owner: Uuid,
+    community_id: Uuid,
+    community_mask: crate::rbac::Permissions,
+    policy: &store::PolicyAccess,
+    request_id: Uuid,
+    request: &ClientMessage,
+) -> std::result::Result<AdminMutation, AdminFailure> {
+    use chat_core::v2::ErrorCode;
+    use crate::rbac;
+    let owner_actor = owner == account;
+    match request {
+        ClientMessage::CreateCategory {
+            name,
+            position,
+            access_mode,
+            ..
+        } => {
+            if community_mask & rbac::MANAGE_CHANNELS == 0 {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let name = name.trim();
+            let category = store::create_category(
+                tx,
+                community_id,
+                name,
+                position.unwrap_or(0),
+                access_mode.as_deref().unwrap_or("open"),
+            )
+            .await?;
+            let data = serde_json::to_value(&category)?;
+            let event = upsert_event(
+                "category_upserted",
+                "category",
+                category.id,
+                category.version,
+                data,
+            );
+            Ok(AdminMutation {
+                response: ServerMessage::CategoryCreated {
+                    request_id,
+                    category,
+                },
+                events: vec![PendingEvent {
+                    message: event,
+                    routing: super::snapshot::Audience::Community(community_id),
+                }],
+                audience: Vec::new(),
+                clear_cache: Vec::new(),
+            })
+        }
+        ClientMessage::UpdateCategory {
+            category_id,
+            name,
+            position,
+            access_mode,
+            ..
+        } => {
+            if !owner_actor
+                && policy
+                    .category_permissions
+                    .get(category_id)
+                    .copied()
+                    .unwrap_or(0)
+                    & rbac::MANAGE_CHANNELS
+                    == 0
+            {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let Some(change) = store::update_category(
+                tx,
+                *category_id,
+                name.as_deref().map(str::trim),
+                *position,
+                access_mode.as_deref(),
+            )
+            .await?
+            else {
+                return Err(AdminFailure::Code(ErrorCode::NotFound));
+            };
+            let category = change.category;
+            let mut events = Vec::new();
+            if change.changed {
+                let data = serde_json::to_value(&category)?;
+                events.push(PendingEvent {
+                    message: upsert_event(
+                        "category_upserted",
+                        "category",
+                        category.id,
+                        category.version,
+                        data,
+                    ),
+                    routing: super::snapshot::Audience::Community(community_id),
+                });
+            }
+            Ok(AdminMutation {
+                response: ServerMessage::CategoryUpdated {
+                    request_id,
+                    category,
+                },
+                events,
+                audience: Vec::new(),
+                clear_cache: Vec::new(),
+            })
+        }
+        ClientMessage::DeleteCategory { category_id, .. } => {
+            if community_mask & rbac::MANAGE_CHANNELS == 0 {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let Some(deletion) = store::delete_category(tx, *category_id).await? else {
+                return Err(AdminFailure::Code(ErrorCode::NotFound));
+            };
+            let mut events = vec![PendingEvent {
+                message: removed_event(
+                    "category_removed",
+                    "category",
+                    deletion.category_id,
+                    deletion.version,
+                ),
+                routing: super::snapshot::Audience::Community(deletion.community_id),
+            }];
+            for conversation in deletion.moved_channels {
+                let data = serde_json::to_value(&conversation)?;
+                events.push(PendingEvent {
+                    message: upsert_event(
+                        "conversation_upserted",
+                        "conversation",
+                        conversation.id,
+                        conversation.version,
+                        data,
+                    ),
+                    routing: super::snapshot::Audience::Conversation(conversation.id),
+                });
+            }
+            for scope in deletion.removed_role_scopes {
+                events.push(PendingEvent {
+                    message: removed_event(
+                        "role_scope_removed",
+                        "role_scope",
+                        scope.id,
+                        scope.version,
+                    ),
+                    routing: super::snapshot::Audience::RoleScope {
+                        community: deletion.community_id,
+                        entity: scope.id,
+                    },
+                });
+            }
+            Ok(AdminMutation {
+                response: ServerMessage::CategoryDeleted {
+                    request_id,
+                    category_id: deletion.category_id,
+                },
+                events,
+                audience: Vec::new(),
+                clear_cache: Vec::new(),
+            })
+        }
+        ClientMessage::CreateChannel {
+            name,
+            category_id,
+            position,
+            access_mode,
+            ..
+        } => {
+            if community_mask & rbac::MANAGE_CHANNELS == 0 {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let name = name.trim();
+            let conversation = store::create_conversation(
+                tx,
+                Some(community_id),
+                "channel",
+                Some(name),
+                *category_id,
+                position.unwrap_or(0),
+                access_mode.as_deref().unwrap_or("open"),
+                Some(account),
+            )
+            .await?;
+            let data = serde_json::to_value(&conversation)?;
+            let event = upsert_event(
+                "conversation_upserted",
+                "conversation",
+                conversation.id,
+                conversation.version,
+                data,
+            );
+            Ok(AdminMutation {
+                response: ServerMessage::ChannelCreated {
+                    request_id,
+                    conversation,
+                },
+                events: vec![PendingEvent {
+                    message: event,
+                    routing: super::snapshot::Audience::Community(community_id),
+                }],
+                audience: Vec::new(),
+                clear_cache: Vec::new(),
+            })
+        }
+        ClientMessage::UpdateChannel {
+            conversation_id,
+            name,
+            category_id,
+            position,
+            access_mode,
+            archived,
+            ..
+        } => {
+            if !owner_actor
+                && policy
+                    .conversation_permissions
+                    .get(conversation_id)
+                    .copied()
+                    .unwrap_or(0)
+                    & rbac::MANAGE_CHANNELS
+                    == 0
+            {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let patch = store::ConversationPatch {
+                name: name.as_deref().map(str::trim),
+                category_id: category_id.map(Some),
+                position: *position,
+                access_mode: access_mode.as_deref(),
+                archived: *archived,
+            };
+            let Some(change) = store::update_conversation(tx, *conversation_id, &patch).await?
+            else {
+                return Err(AdminFailure::Code(ErrorCode::NotFound));
+            };
+            let conversation = change.conversation;
+            let mut events = Vec::new();
+            if change.changed {
+                let data = serde_json::to_value(&conversation)?;
+                events.push(PendingEvent {
+                    message: upsert_event(
+                        "conversation_upserted",
+                        "conversation",
+                        conversation.id,
+                        conversation.version,
+                        data,
+                    ),
+                    routing: super::snapshot::Audience::Conversation(conversation.id),
+                });
+            }
+            Ok(AdminMutation {
+                response: ServerMessage::ChannelUpdated {
+                    request_id,
+                    conversation,
+                },
+                events,
+                audience: Vec::new(),
+                clear_cache: Vec::new(),
+            })
+        }
+        ClientMessage::DeleteChannel { conversation_id, .. } => {
+            if community_mask & rbac::MANAGE_CHANNELS == 0 {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let Some(deletion) = store::delete_conversation(tx, *conversation_id).await? else {
+                return Err(AdminFailure::Code(ErrorCode::NotFound));
+            };
+            let mut events = vec![PendingEvent {
+                message: removed_event(
+                    "conversation_removed",
+                    "conversation",
+                    deletion.conversation_id,
+                    deletion.version,
+                ),
+                routing: super::snapshot::Audience::Conversation(deletion.conversation_id),
+            }];
+            let mut clear_cache = vec![deletion.conversation_id];
+            for (thread_id, version) in deletion.deleted_threads {
+                clear_cache.push(thread_id);
+                events.push(PendingEvent {
+                    message: removed_event(
+                        "conversation_removed",
+                        "conversation",
+                        thread_id,
+                        version,
+                    ),
+                    routing: super::snapshot::Audience::Conversation(thread_id),
+                });
+            }
+            for scope in deletion.removed_role_scopes {
+                events.push(PendingEvent {
+                    message: removed_event(
+                        "role_scope_removed",
+                        "role_scope",
+                        scope.id,
+                        scope.version,
+                    ),
+                    routing: super::snapshot::Audience::RoleScope {
+                        community: deletion.community_id.unwrap_or(community_id),
+                        entity: scope.id,
+                    },
+                });
+            }
+            Ok(AdminMutation {
+                response: ServerMessage::ChannelDeleted {
+                    request_id,
+                    conversation_id: deletion.conversation_id,
+                },
+                events,
+                audience: Vec::new(),
+                clear_cache,
+            })
+        }
+        ClientMessage::SetRoleScope {
+            role_id,
+            scope_type,
+            scope_id,
+            permissions,
+            ..
+        } => {
+            let scope_type = match scope_type.as_str() {
+                "channel" | "conversation" => "channel",
+                "category" => "category",
+                _ => return Err(AdminFailure::Code(ErrorCode::BadRequest)),
+            };
+            let Some(permissions_mask) = store::parse_permission_names(permissions) else {
+                return Err(AdminFailure::Code(ErrorCode::BadRequest));
+            };
+            if permissions_mask & !rbac::CHANNEL_BITS != 0 {
+                return Err(AdminFailure::Code(ErrorCode::BadRequest));
+            }
+            let exists: bool = if scope_type == "category" {
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT 1 FROM categories WHERE id=$1 AND community_id=$2 AND deleted_at IS NULL",
+                )
+                .bind(scope_id)
+                .bind(community_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .is_some()
+            } else {
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT 1 FROM conversations WHERE id=$1 AND community_id=$2 AND kind='channel' AND deleted_at IS NULL",
+                )
+                .bind(scope_id)
+                .bind(community_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .is_some()
+            };
+            if !exists {
+                return Err(AdminFailure::Code(ErrorCode::NotFound));
+            }
+            let authority = if owner_actor {
+                rbac::OWNER
+            } else if scope_type == "category" {
+                policy
+                    .category_permissions
+                    .get(scope_id)
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                policy
+                    .conversation_permissions
+                    .get(scope_id)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            if authority & rbac::MANAGE_CHANNELS == 0 {
+                return Err(AdminFailure::Code(ErrorCode::Forbidden));
+            }
+            let Some(system_kind): Option<Option<String>> = sqlx::query_scalar(
+                "SELECT system_kind FROM roles WHERE id=$1 AND community_id=$2 AND deleted_at IS NULL FOR UPDATE",
+            )
+            .bind(role_id)
+            .bind(community_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            else {
+                return Err(AdminFailure::Code(ErrorCode::NotFound));
+            };
+            if system_kind.as_deref() == Some("owner") {
+                return Err(AdminFailure::Code(ErrorCode::BadRequest));
+            }
+            type ScopeRow = (Uuid, Uuid, Uuid, String, Uuid, i64, i64, bool);
+            let existing: Option<ScopeRow> = sqlx::query_as(
+                "SELECT id,community_id,role_id,scope_type,scope_id,permissions,version,deleted_at IS NOT NULL
+                 FROM role_scopes WHERE role_id=$1 AND scope_type=$2 AND scope_id=$3 FOR UPDATE",
+            )
+            .bind(role_id)
+            .bind(scope_type)
+            .bind(scope_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let active = existing.as_ref().filter(|row| !row.7);
+            let old_mask = active.map(|row| row.5).unwrap_or(0);
+            if !owner_actor {
+                let changed_bits = old_mask ^ permissions_mask;
+                if changed_bits & !authority != 0 {
+                    return Err(AdminFailure::Code(ErrorCode::Forbidden));
+                }
+            }
+            if permissions_mask == 0 {
+                if let Some(row) = active {
+                    let version: i64 = sqlx::query_scalar(
+                        "UPDATE role_scopes SET deleted_at=now(),version=nextval('entity_version_seq')
+                         WHERE id=$1 RETURNING version",
+                    )
+                    .bind(row.0)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    let role_scope = chat_core::v2::RoleScope {
+                        id: row.0,
+                        community_id: row.1,
+                        role_id: row.2,
+                        scope_type: row.3.clone(),
+                        scope_id: row.4,
+                        permissions: rbac::names(row.5)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                        version,
+                    };
+                    let event = removed_event(
+                        "role_scope_removed",
+                        "role_scope",
+                        role_scope.id,
+                        role_scope.version,
+                    );
+                    return Ok(AdminMutation {
+                        response: ServerMessage::RoleScopeUpdated {
+                            request_id,
+                            role_scope,
+                        },
+                        events: vec![PendingEvent {
+                            message: event,
+                            routing: super::snapshot::Audience::RoleScope {
+                                community: community_id,
+                                entity: row.0,
+                            },
+                        }],
+                        audience: Vec::new(),
+                        clear_cache: Vec::new(),
+                    });
+                }
+                if let Some(row) = existing {
+                    let role_scope = chat_core::v2::RoleScope {
+                        id: row.0,
+                        community_id: row.1,
+                        role_id: row.2,
+                        scope_type: row.3,
+                        scope_id: row.4,
+                        permissions: Vec::new(),
+                        version: row.6,
+                    };
+                    return Ok(AdminMutation {
+                        response: ServerMessage::RoleScopeUpdated {
+                            request_id,
+                            role_scope,
+                        },
+                        events: Vec::new(),
+                        audience: Vec::new(),
+                        clear_cache: Vec::new(),
+                    });
+                }
+                return Ok(AdminMutation {
+                    response: ServerMessage::RoleScopeUpdated {
+                        request_id,
+                        role_scope: chat_core::v2::RoleScope {
+                            id: Uuid::now_v7(),
+                            community_id,
+                            role_id: *role_id,
+                            scope_type: scope_type.to_owned(),
+                            scope_id: *scope_id,
+                            permissions: Vec::new(),
+                            version: 0,
+                        },
+                    },
+                    events: Vec::new(),
+                    audience: Vec::new(),
+                    clear_cache: Vec::new(),
+                });
+            }
+            if let Some(row) = active
+                && row.5 == permissions_mask
+            {
+                let role_scope = chat_core::v2::RoleScope {
+                    id: row.0,
+                    community_id: row.1,
+                    role_id: row.2,
+                    scope_type: row.3.clone(),
+                    scope_id: row.4,
+                    permissions: rbac::names(row.5)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    version: row.6,
+                };
+                return Ok(AdminMutation {
+                    response: ServerMessage::RoleScopeUpdated {
+                        request_id,
+                        role_scope,
+                    },
+                    events: Vec::new(),
+                    audience: Vec::new(),
+                    clear_cache: Vec::new(),
+                });
+            }
+            let row: (Uuid, Uuid, Uuid, String, Uuid, i64, i64) = sqlx::query_as(
+                "INSERT INTO role_scopes (id,community_id,role_id,scope_type,scope_id,permissions,version)
+                 VALUES ($1,$2,$3,$4,$5,$6,nextval('entity_version_seq'))
+                 ON CONFLICT (role_id,scope_type,scope_id) DO UPDATE
+                 SET permissions=EXCLUDED.permissions,deleted_at=NULL
+                 RETURNING id,community_id,role_id,scope_type,scope_id,permissions,version",
+            )
+            .bind(Uuid::now_v7())
+            .bind(community_id)
+            .bind(role_id)
+            .bind(scope_type)
+            .bind(scope_id)
+            .bind(permissions_mask)
+            .fetch_one(&mut **tx)
+            .await?;
+            let role_scope = chat_core::v2::RoleScope {
+                id: row.0,
+                community_id: row.1,
+                role_id: row.2,
+                scope_type: row.3,
+                scope_id: row.4,
+                permissions: rbac::names(row.5)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                version: row.6,
+            };
+            let data = serde_json::to_value(&role_scope)?;
+            let entity_id = role_scope.id;
+            let event = upsert_event(
+                "role_scope_upserted",
+                "role_scope",
+                entity_id,
+                role_scope.version,
+                data,
+            );
+            Ok(AdminMutation {
+                response: ServerMessage::RoleScopeUpdated {
+                    request_id,
+                    role_scope,
+                },
+                events: vec![PendingEvent {
+                    message: event,
+                    routing: super::snapshot::Audience::RoleScope {
+                        community: community_id,
+                        entity: entity_id,
+                    },
+                }],
+                audience: Vec::new(),
+                clear_cache: Vec::new(),
+            })
+        }
+        _ => Err(AdminFailure::Code(ErrorCode::BadRequest)),
     }
 }
 
@@ -387,6 +1087,220 @@ impl RequestLayer {
                     routing: super::snapshot::Audience::Community(scope),
                     audience: mutation.audience.clone(),
                     message,
+                });
+            }
+            return Ok(RequestOutcome::Inserted {
+                request_id,
+                response,
+            });
+        }
+        anyhow::bail!("access change retry limit exceeded")
+    }
+
+    pub async fn admin(
+        &self,
+        registry: super::access::AccessRegistry,
+        account: Uuid,
+        request_id: Uuid,
+        request: ClientMessage,
+    ) -> Result<RequestOutcome> {
+        let layer = self.clone();
+        tokio::spawn(async move {
+            layer
+                .execute_admin(registry, account, request_id, request)
+                .await
+        })
+        .await?
+    }
+
+    async fn execute_admin(
+        &self,
+        registry: super::access::AccessRegistry,
+        account: Uuid,
+        request_id: Uuid,
+        request: ClientMessage,
+    ) -> Result<RequestOutcome> {
+        let mut payload = serde_json::to_value(&request)?;
+        payload.as_object_mut().unwrap().remove("request_id");
+        let hash = Sha256::digest(serde_json::to_vec(&payload)?);
+        for _ in 0..3 {
+            let mut connection = self.pool.acquire().await?;
+            let mut tx = connection.begin().await?;
+            configure_transaction(&mut tx).await?;
+            if let Some((stored_hash, stored)) =
+                reserve(&mut tx, account, request_id, hash.as_slice()).await?
+            {
+                let outcome = if stored_hash != hash.as_slice() {
+                    RequestOutcome::Conflict { request_id }
+                } else if let Some(target) = Target::stored(&stored, request_id)
+                    && target.visible(&store::policy_access(&mut *tx, account).await?)
+                {
+                    RequestOutcome::Duplicate {
+                        request_id,
+                        response: stored["response"].clone(),
+                    }
+                } else {
+                    RequestOutcome::Forbidden
+                };
+                tx.rollback().await?;
+                return Ok(outcome);
+            }
+            sqlx::query("SET LOCAL lock_timeout = '4s'")
+                .execute(&mut *tx)
+                .await?;
+            let community_id = match &request {
+                ClientMessage::CreateCategory { community_id, .. }
+                | ClientMessage::CreateChannel { community_id, .. }
+                | ClientMessage::SetRoleScope { community_id, .. } => *community_id,
+                ClientMessage::UpdateCategory { category_id, .. }
+                | ClientMessage::DeleteCategory { category_id, .. } => {
+                    let Some(community_id): Option<Uuid> = sqlx::query_scalar(
+                        "SELECT community_id FROM categories WHERE id=$1 AND deleted_at IS NULL",
+                    )
+                    .bind(category_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    else {
+                        tx.rollback().await?;
+                        return Ok(RequestOutcome::Rejected {
+                            request_id,
+                            code: chat_core::v2::ErrorCode::NotFound,
+                        });
+                    };
+                    community_id
+                }
+                ClientMessage::UpdateChannel { conversation_id, .. }
+                | ClientMessage::DeleteChannel { conversation_id, .. } => {
+                    let Some(community_id): Option<Uuid> = sqlx::query_scalar(
+                        "SELECT community_id FROM conversations WHERE id=$1 AND kind='channel' AND deleted_at IS NULL",
+                    )
+                    .bind(conversation_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    else {
+                        tx.rollback().await?;
+                        return Ok(RequestOutcome::Rejected {
+                            request_id,
+                            code: chat_core::v2::ErrorCode::NotFound,
+                        });
+                    };
+                    community_id
+                }
+                _ => {
+                    tx.rollback().await?;
+                    return Ok(RequestOutcome::Rejected {
+                        request_id,
+                        code: chat_core::v2::ErrorCode::BadRequest,
+                    });
+                }
+            };
+            let owner: Option<Uuid> = sqlx::query_scalar(
+                "SELECT owner_account_id FROM communities WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            )
+            .bind(community_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(owner) = owner else {
+                tx.rollback().await?;
+                return Ok(RequestOutcome::Forbidden);
+            };
+            let audience: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT m.account_id FROM community_members m JOIN accounts a ON a.id=m.account_id
+                 WHERE m.community_id=$1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL
+                 ORDER BY m.account_id FOR UPDATE OF m",
+            )
+            .bind(community_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let policy = store::policy_access(&mut *tx, account).await?;
+            let Some(community_mask) = policy.community_permissions.get(&community_id).copied()
+            else {
+                tx.rollback().await?;
+                return Ok(RequestOutcome::Forbidden);
+            };
+            let mutation = match apply_admin(
+                &mut tx,
+                account,
+                owner,
+                community_id,
+                community_mask,
+                &policy,
+                request_id,
+                &request,
+            )
+            .await
+            {
+                Ok(mutation) => AdminMutation {
+                    audience: audience.clone(),
+                    ..mutation
+                },
+                Err(AdminFailure::Code(code)) => {
+                    tx.rollback().await?;
+                    return Ok(RequestOutcome::Rejected { request_id, code });
+                }
+            };
+            let target_conversation = match &request {
+                ClientMessage::UpdateChannel { conversation_id, .. }
+                | ClientMessage::DeleteChannel { conversation_id, .. } => Some(*conversation_id),
+                _ => None,
+            };
+            let response = serde_json::to_value(mutation.response)?;
+            let envelope = match target_conversation {
+                Some(conversation_id) => {
+                    json!({"conversation_id":conversation_id,"response":response})
+                }
+                None => json!({"community_id":community_id,"response":response}),
+            };
+            sqlx::query(
+                "UPDATE request_dedup SET response=$3 WHERE account_id=$1 AND request_id=$2",
+            )
+            .bind(account)
+            .bind(request_id)
+            .bind(envelope)
+            .execute(&mut *tx)
+            .await?;
+            let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+                .fetch_one(&mut *tx)
+                .await?;
+            let xid = xid.parse()?;
+            let mut entries = match registry.lock_affected(mutation.audience.clone()).await? {
+                super::access::AccessBarrier::Stale(entry) => {
+                    tx.rollback().await?;
+                    drop(connection);
+                    drop(entry.read().await?);
+                    continue;
+                }
+                super::access::AccessBarrier::Ready(entries) => entries,
+            };
+            let mut completion = super::access::Completion::mark(
+                &self.pool,
+                community_id,
+                &mut entries,
+                self.events.clone(),
+                mutation.audience.clone(),
+                xid,
+            );
+            tx.commit().await?;
+            #[cfg(test)]
+            if let Some(gate) = &self.after_commit {
+                gate.acquire().await?.forget();
+            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                completion.refresh(&mut connection, &mut entries),
+            )
+            .await??;
+            drop(entries);
+            drop(connection);
+            for conversation in mutation.clear_cache {
+                self.cache.clear(conversation);
+            }
+            for event in mutation.events {
+                let _ = self.events.send(BusEvent {
+                    xid,
+                    routing: event.routing,
+                    audience: mutation.audience.clone(),
+                    message: event.message,
                 });
             }
             return Ok(RequestOutcome::Inserted {

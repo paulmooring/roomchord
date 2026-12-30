@@ -686,9 +686,11 @@ fn allows_event(
     let key = &event["entity"]["key"];
     let data = &event["data"];
     let kind = match event["kind"].as_str() {
-        Some("message_created" | "conversation_upserted" | "conversation_removed") => {
-            "conversation"
-        }
+        Some(
+            "message_created" | "message_updated" | "message_deleted" | "conversation_upserted"
+            | "conversation_removed",
+        ) => "conversation",
+        Some("category_upserted" | "category_removed") => "category",
         Some("community_upserted") => "community",
         Some("membership_upserted" | "membership_removed") => "membership",
         Some("participant_upserted" | "participant_removed") => "participant",
@@ -719,12 +721,21 @@ fn allows_event(
     match (event["entity"]["type"].as_str(), routing) {
         (Some("conversation"), Audience::Conversation(target)) => {
             id(key) == Some(*target)
-                && visible(*target)
-                && (if event["kind"] == "message_created" {
-                    id(&data["conversation_id"]) == Some(*target)
-                } else {
-                    removed || id(&data["id"]) == Some(*target)
-                })
+                && (removed || visible(*target))
+                && match event["kind"].as_str() {
+                    Some("message_created" | "message_updated" | "message_deleted") => {
+                        id(&data["conversation_id"]) == Some(*target)
+                    }
+                    _ => removed || id(&data["id"]) == Some(*target),
+                }
+        }
+        (Some("category"), Audience::Community(community)) => {
+            id(key).is_some()
+                && member(*community)
+                && (removed
+                    || (id(&data["id"]) == id(key)
+                        && id(&data["community_id"]) == Some(*community)
+                        && event["version"] == data["version"]))
         }
         (Some("community"), Audience::Community(community)) => {
             id(key) == Some(*community)
@@ -801,6 +812,10 @@ fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::Snapshot
     let member = |id| state.community_permissions.contains_key(&id);
     let visible = |id| state.visible_conversation_ids.contains(&id);
     lists.communities.iter().all(|item| member(item.id))
+        && lists
+            .categories
+            .iter()
+            .all(|item| member(item.community_id))
         && lists.conversations.iter().all(|item| visible(item.id))
         && lists
             .users
@@ -908,8 +923,15 @@ async fn execute_request(
             | ClientMessage::SetMemberRoles { community_id, .. }
             | ClientMessage::RemoveMember { community_id, .. }
             | ClientMessage::LeaveCommunity { community_id, .. }
-            | ClientMessage::TransferOwnership { community_id, .. },
+            | ClientMessage::TransferOwnership { community_id, .. }
+            | ClientMessage::CreateCategory { community_id, .. }
+            | ClientMessage::CreateChannel { community_id, .. }
+            | ClientMessage::SetRoleScope { community_id, .. },
         ) => Some(request::Target::Community(*community_id)),
+        Ok(
+            ClientMessage::UpdateChannel { conversation_id, .. }
+            | ClientMessage::DeleteChannel { conversation_id, .. },
+        ) => Some(request::Target::Conversation(*conversation_id)),
         _ => None,
     };
     let mut status_targets = Vec::new();
@@ -971,6 +993,9 @@ async fn execute_request(
                 Ok(request::RequestOutcome::Conflict { request_id }) => {
                     error(ErrorCode::IdempotencyConflict, Some(request_id))
                 }
+                Ok(request::RequestOutcome::Rejected { request_id, code }) => {
+                    error(code, Some(request_id))
+                }
                 Ok(request::RequestOutcome::Forbidden) => {
                     error(ErrorCode::Forbidden, Some(request_id))
                 }
@@ -1022,9 +1047,82 @@ async fn execute_request(
                     Ok(request::RequestOutcome::Conflict { .. }) => {
                         error(ErrorCode::IdempotencyConflict, id)
                     }
+                    Ok(request::RequestOutcome::Rejected { code, .. }) => error(code, id),
                     Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, id),
                     Err(err) => {
                         tracing::warn!(%err, "community request failed");
+                        error(ErrorCode::Internal, id)
+                    }
+                }
+            }
+        }
+        Ok(
+            request @ (ClientMessage::CreateCategory { .. }
+            | ClientMessage::UpdateCategory { .. }
+            | ClientMessage::DeleteCategory { .. }
+            | ClientMessage::CreateChannel { .. }
+            | ClientMessage::UpdateChannel { .. }
+            | ClientMessage::DeleteChannel { .. }
+            | ClientMessage::SetRoleScope { .. }),
+        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+            let invalid = match &request {
+                ClientMessage::CreateCategory {
+                    name, access_mode, ..
+                }
+                | ClientMessage::CreateChannel {
+                    name, access_mode, ..
+                } => {
+                    let trimmed = name.trim();
+                    trimmed.is_empty()
+                        || trimmed.chars().count() > 64
+                        || access_mode
+                            .as_deref()
+                            .is_some_and(|mode| !store::valid_access_mode(mode))
+                }
+                ClientMessage::UpdateCategory {
+                    name, access_mode, ..
+                }
+                | ClientMessage::UpdateChannel {
+                    name, access_mode, ..
+                } => {
+                    name.as_deref().is_some_and(|name| {
+                        let trimmed = name.trim();
+                        trimmed.is_empty() || trimmed.chars().count() > 64
+                    }) || access_mode
+                        .as_deref()
+                        .is_some_and(|mode| !store::valid_access_mode(mode))
+                }
+                ClientMessage::SetRoleScope {
+                    scope_type,
+                    permissions,
+                    ..
+                } => {
+                    !matches!(scope_type.as_str(), "channel" | "conversation" | "category")
+                        || store::parse_permission_names(permissions).is_none_or(|mask| {
+                            mask & !crate::rbac::CHANNEL_BITS != 0
+                        })
+                }
+                _ => false,
+            };
+            if invalid {
+                error(ErrorCode::BadRequest, id)
+            } else {
+                match chat
+                    .requests
+                    .admin(chat.access.clone(), account, id.unwrap(), request)
+                    .await
+                {
+                    Ok(
+                        request::RequestOutcome::Inserted { response, .. }
+                        | request::RequestOutcome::Duplicate { response, .. },
+                    ) => serde_json::from_value(response)?,
+                    Ok(request::RequestOutcome::Conflict { .. }) => {
+                        error(ErrorCode::IdempotencyConflict, id)
+                    }
+                    Ok(request::RequestOutcome::Rejected { code, .. }) => error(code, id),
+                    Ok(request::RequestOutcome::Forbidden) => error(ErrorCode::Forbidden, id),
+                    Err(err) => {
+                        tracing::warn!(%err, "admin request failed");
                         error(ErrorCode::Internal, id)
                     }
                 }

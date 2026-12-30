@@ -64,6 +64,11 @@ pub(super) async fn build(
     use chat_core::v2;
     let policy = store::policy_access(&mut **tx, account_id).await?;
     let communities: Vec<_> = policy.community_permissions.keys().copied().collect();
+    let categories: Vec<_> = policy
+        .category_permissions
+        .iter()
+        .filter_map(|(&id, &mask)| (mask & rbac::VIEW_CHANNEL != 0).then_some(id))
+        .collect();
     let channels: Vec<_> = policy
         .conversation_permissions
         .keys()
@@ -90,23 +95,60 @@ pub(super) async fn build(
             version,
         });
     }
-    let rows: Vec<(Uuid, Uuid, String, i64, i64)> = sqlx::query_as(
-        "SELECT c.id, c.community_id, c.name, c.version, coalesce(s.last_sequence, 0)
-         FROM channels c LEFT JOIN message_sequences s ON s.channel_id = c.id
-         WHERE c.id = ANY($1) ORDER BY c.id",
+    let rows: Vec<(Uuid, Uuid, String, i64, String, i64)> = sqlx::query_as(
+        "SELECT id, community_id, name, position, access_mode, version FROM categories
+         WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id",
     )
-    .bind(&channels)
+    .bind(&categories)
     .fetch_all(&mut **tx)
     .await?;
-    for (id, community_id, name, version, last_seq) in rows {
+    for (id, community_id, name, position, access_mode, version) in rows {
+        lists.categories.push(v2::Category {
+            id,
+            community_id,
+            name,
+            position,
+            access_mode,
+            version,
+        });
+    }
+    let rows: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, i64, i64)> =
+        sqlx::query_as(
+            "SELECT c.id, c.kind, c.community_id, c.parent_id, c.name, c.version, coalesce(s.last_sequence, 0)
+             FROM conversations c LEFT JOIN message_sequences s ON s.conversation_id = c.id
+             WHERE c.deleted_at IS NULL AND c.id = ANY($1)
+             ORDER BY c.id",
+        )
+        .bind(&channels)
+        .fetch_all(&mut **tx)
+        .await?;
+    let mut conversation_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for (id, kind, community_id, parent_id, name, version, last_seq) in rows {
+        conversation_ids.push(id);
         lists.conversations.push(v2::Conversation {
             id,
-            kind: "channel".into(),
-            community_id: Some(community_id),
-            parent_id: None,
-            name: Some(name),
+            kind,
+            community_id,
+            parent_id,
+            name,
             version,
             last_seq,
+        });
+    }
+    let rows: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(
+        "SELECT cp.conversation_id, cp.account_id, cp.version
+         FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
+         WHERE cp.conversation_id = ANY($1) AND cp.deleted_at IS NULL AND c.deleted_at IS NULL
+         ORDER BY cp.conversation_id, cp.account_id",
+    )
+    .bind(&conversation_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (conversation_id, account_id, version) in rows {
+        lists.participants.push(v2::Participant {
+            conversation_id,
+            account_id,
+            version,
         });
     }
     let rows: Vec<(Uuid, Uuid, Vec<Uuid>, i64)> = sqlx::query_as(
@@ -151,8 +193,10 @@ pub(super) async fn build(
         "SELECT s.id, s.community_id, s.role_id, s.scope_type, s.scope_id, s.permissions, s.version
          FROM role_scopes s JOIN roles r ON r.id = s.role_id AND r.community_id = s.community_id
          WHERE s.community_id = ANY($1) AND s.deleted_at IS NULL AND r.deleted_at IS NULL
-         AND (s.scope_type = 'category' OR EXISTS (SELECT 1 FROM channels c
-             WHERE c.id = s.scope_id AND c.community_id = s.community_id AND c.deleted_at IS NULL))
+         AND ((s.scope_type = 'category' AND EXISTS (SELECT 1 FROM categories cat
+             WHERE cat.id = s.scope_id AND cat.community_id = s.community_id AND cat.deleted_at IS NULL))
+           OR (s.scope_type = 'channel' AND EXISTS (SELECT 1 FROM conversations c
+             WHERE c.id = s.scope_id AND c.community_id = s.community_id AND c.kind = 'channel' AND c.deleted_at IS NULL)))
          ORDER BY s.id",
     )
     .bind(&communities)
@@ -289,6 +333,7 @@ fn chunk(account: Account, lists: SnapshotLists) -> Result<Vec<ServerMessage>> {
         };
     }
     append!(communities);
+    append!(categories);
     append!(conversations);
     append!(participants);
     append!(memberships);

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.4",
+    "playwright": "^1.66.1",
     "solid-js": "2.0.4"
   },
   "devDependencies": {

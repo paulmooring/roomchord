@@ -472,3 +472,169 @@ The first normal test invocation omitted DATABASE_URL and eight database
 tests failed at SQLx setup with `EnvVar(NotPresent)`. The configured
 normal and ignored suites above passed. No unresolved test failures or
 database/transport blockers remain. No slice 5 work was started.
+
+## Slice 5 — Minimal SolidJS UI
+
+### Implementation and status
+
+Implemented on `spec/005-community-roles-and-invitations` at the slice 4
+baseline `7ea1e16` (based on `ea44ff1`). The changes are uncommitted.
+The browser uses the actual invitation, approval and authentication routes
+from slice 4. The Rust browser projection distinguishes a synchronized
+account from a visible chat conversation, derives membership and management
+capabilities from the accepted snapshot and events, and creates typed v2
+mutations. The web layer owns the account and invitation forms, transient
+HTTP operations, confirmations, transport hand-off and presentation. Scope
+generation and cancellation guard invitation management results, and queued
+transport writes are checked by Rust before hand-off.
+
+The UI implementation and WSS journeys pass. Whole-spec acceptance remains
+open for browser WebTransport validation and the default HTTP/2 WebSocket
+upgrade compatibility issue described below. The slice 4 server,
+migrations, protocol and transport fallback policy were preserved.
+
+### Automated checks
+
+PostgreSQL 19.0 (Debian 19.0-2.pgdg13+1, aarch64 Linux, GCC 14.2.0)
+was provided by the existing disposable `roomchord-test` Compose project on
+loopback port 5433. Both Cargo test runs used its database URL and
+`RUST_TEST_THREADS=4`. SQLx created isolated test databases.
+
+| Command | Observed result |
+| --- | --- |
+| `cargo fmt --all --check` | Pass |
+| `cargo check --workspace --locked` | Pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Pass |
+| `cargo test --workspace --locked` | Pass, 18 chat-core + 48 server + 2 owner-bootstrap tests |
+| `RUST_TEST_THREADS=4 cargo test --workspace --locked -- --ignored` | Pass, 92 PostgreSQL tests |
+| `npm --prefix web ci` | Pass, Node 26.14.0 and npm 12.2.3 |
+| `npm --prefix web run build` | Pass, pinned Rust 1.100.1, wasm-bindgen-cli 0.2.130, TypeScript 7.0.2, Vite 8.4.1 |
+
+The focused empty-snapshot test failed on the baseline (missing synchronized
+lobby projection), then passed after implementation. Additional recorded
+red-to-green regressions were reply-before-resnapshot feedback on leave,
+account replacement during reconnect (a different cookie account must never
+replay the prior account's pending sends), and an orphan channel without
+active membership incorrectly enabling chat. Other focused tests were added
+and passed during implementation; a separate pre-implementation red run
+was not recorded for every assertion.
+
+The Rust tests exercise pending/rejected precedence and request removal,
+membership precedence, demotion while chat remains visible, live membership
+changes and target hierarchy, empty and aborted snapshot visibility,
+message/delivery clearance after replacement, protected self and owner
+actions, all five typed mutation payloads and replies, explicit false
+settings, same-ID/payload retry, the one-hour expiry with forbidden and
+missing status replies, the leave reply/resnapshot race in either order and
+pre-hand-off eligibility. Existing message/history and retry tests pass.
+The backend authorization and transaction checks from slices 2–4 ran in
+the workspace test suite as well.
+
+### Real browser evidence
+
+Added `web/tests/slice5-browser.mjs` as a repeatable end-to-end journey.
+The final passing run used Playwright 1.66.1 and Chromium 161.0.8219.4 in
+the isolated Linux arm64 Playwright container. The server was built from
+the repository with pinned Rust in the Linux Rust container, and the
+browser loaded the pinned Node/npm-built `web/dist` via Axum
+`WEB_DIST_DIR` on the same static-TLS origin. The server and browser shared
+a disposable Docker network with PostgreSQL. A freshly issued test CA was
+trusted only inside the browser container (system CA store and NSS profile).
+The Node-side response-hold test also trusted that CA. HTTPS was verified
+with a health request and browser navigation with certificate verification
+enabled. No browser certificate-ignore flag was used in this passing run.
+Accounts and signup codes came from `admin create-owner --password-stdin`
+and `admin signup-code`; every run used a fresh disposable database.
+
+For the genuine WSS fallback run, Chromium was launched with
+`--disable-quic` (no WebTransport negotiation) and `--disable-http2`
+(the HTTP/2 upgrade limitation below). CDP observed successful HTTP 101
+WebSocket handshakes. Each account used a separate browser context. All
+of the following completed against the real HTTPS and v2 routes:
+
+- Deep-link register with approval required, clean pathname after redemption,
+  waiting without chat, cookie-backed reload, live reviewer queue and
+  approval into chat, message delivery and history after reload.
+- Live promotion to Mod, reviewer visibility, demotion during a held
+  genuine reviewer invitation-list HTTP response, clearing the queue and
+  reviewer invite metadata while chat remained available. The delayed
+  response was released after the replacement view; the member panel
+  still had the server-filtered ordinary-member list. Rejection was live
+  and survived reload with the account signed in.
+- Signup-code registration opened the lobby. Direct invitation decline
+  and accept were exercised as the intended recipient, pending approval
+  appeared on the reviewer and approval entered chat. An unrelated
+  ordinary member did not see that request.
+- Link creation, actual clipboard copy, one-time link dismissal,
+  ordinary-member own-list and reviewer-wide listing, own revocation,
+  owner revocation between preview and registration, generic revoked,
+  unknown and malformed link surfaces, clean pathname on dismissal.
+- Approval toggle to false with a request still pending (no automatic
+  approval), immediate registration, signed-out existing-account login
+  and explicit acceptance of the preserved link, and cold deep-link
+  entry with a valid cookie followed by explicit acceptance.
+- Owner, Mod and User controls with simultaneous sessions, Mod peer
+  removal and owner protection, owner leave protection, removal while
+  chat/draft/roster/invitations were open, lobby without private data,
+  rejoin with the removed draft cleared, ownership transfer and former
+  owner demotion, explicit leave, sign-out of both a lobby account and
+  the active owner.
+
+The transport check for that run observed **WSS** throughout. It included
+live join refresh and multiple management round trips. The browser test
+can require WSS or WebTransport explicitly, with successful CDP negotiation
+and a complete journey required in WebTransport mode.
+
+To rerun the browser test, supply Playwright externally (the matching
+`mcr.microsoft.com/playwright:v1.66.1-noble` image was used). Set
+`PLAYWRIGHT_MODULE` to its module path if it is outside normal Node
+resolution. Provide `ROOMCHORD_TEST_ORIGIN`, `ROOMCHORD_TEST_OWNER`,
+`ROOMCHORD_TEST_PASSWORD`, and three comma-separated CLI-generated
+`ROOMCHORD_TEST_SIGNUP_CODES` in the process environment. Serve
+`web/dist` from a fresh instance over trusted HTTPS, with its CA installed
+in the isolated browser and the Node trust store (e.g.
+`NODE_EXTRA_CA_CERTS` for the delayed-response assertion). Run
+`node web/tests/slice5-browser.mjs` with
+`ROOMCHORD_TEST_WSS=1` for WSS fallback or
+`ROOMCHORD_TEST_REQUIRE_WT=1` for required preferred WebTransport.
+`ROOMCHORD_TEST_HTTP1=1` is available to isolate HTTP/2 behavior without
+disabling QUIC. The test runner in the Playwright image used Node 26.15.1;
+the application build used the repository-pinned Node/npm versions.
+
+### Remaining validation and upstream observations
+
+- Chromium with preferred WebTransport enabled was attempted over the
+  trusted same-origin TLS deployment, including the direct Linux Docker
+  network to eliminate host UDP forwarding as a dependency. The API was
+  present in a secure context, but `WebTransport.ready` rejected with
+  `WebTransportError`. The unauthenticated negotiation probe recorded
+  Chromium QUIC error 199 / net error -356; the actual server QUIC listener
+  recorded TLS handshake failure 46 (certificate unknown /
+  `CERTIFICATE_VERIFY_FAILED`). TCP HTTPS accepted the same locally
+  trusted CA. Firefox 162.0 also exposed WebTransport in a secure context
+  with the CA imported into its isolated profile, but its negotiation
+  rejected with `WebTransportError` and the server reported a peer
+  application-protocol handshake closure. No browser WebTransport session
+  or UI management round trip over WebTransport was established.
+- With Chromium HTTP/2 enabled, the attempted WebSocket fallback received
+  HTTP 405 on the handshake. The landed server registers `/chat` with
+  Axum GET routing; the browser test disabled HTTP/2 to exercise the
+  successful HTTP/1.1 upgrade. This needs upstream transport compatibility
+  validation and is outside slice 5's server edit boundary.
+- Browser-specific rate-limit, expired/exhausted preview and transient
+  network-error displays were implemented using the landed error envelope;
+  those specific error cases were not separately forced in the final
+  browser journey. The backend tests exercise expiry, exhaustion and
+  limits. The real revocation race and generic invalid previews passed.
+
+Axum already supplies `Referrer-Policy: no-referrer` for the built app;
+the HTTP glue also sets no-referrer. Reviewed the existing listener and
+main router: normal request-path tracing is not enabled. The test script
+prints only stage results, browser version and transport observations;
+it takes no screenshots or traces. An earlier failed diagnostic route
+fetch raised an uncaught Playwright error which emitted a disposable
+test session cookie in tool output. Its isolated database was dropped
+by the cleanup trap. The route handler now catches and sanitizes failures,
+and the final runs completed without credential or invitation-link output.
+No such credential values are retained in the repository or included
+in these notes.

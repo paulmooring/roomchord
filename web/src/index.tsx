@@ -3,8 +3,34 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import init, { BrowserClient } from "./generated/chat_core.js";
 import "./style.css";
 
+type ActionKind = "settings" | "mod" | "remove" | "leave" | "transfer";
+type Member = {
+  account_id: string;
+  name: string;
+  owner: boolean;
+  moderator: boolean;
+  toggle_mod: boolean;
+  remove: boolean;
+  transfer: boolean;
+};
+type Request = { id: string; username: string; display_name: string };
 type View = {
+  synchronized: boolean;
+  generation: number;
+  state: "connecting" | "member" | "pending" | "rejected" | "lobby";
+  account_id?: string;
+  community?: { id: string; name: string; settings: { approval_required?: boolean } };
+  owner?: boolean;
+  settings?: boolean;
+  leave?: boolean;
+  invite?: boolean;
+  review?: boolean;
+  roster?: Member[];
+  queue?: Request[];
+  feedback: string;
+  action_busy: boolean;
   channel: string;
+  conversation_id: string | null;
   messages: { id: string; author: string; body: string }[];
   ready: boolean;
   deliveries: { id: string; body: string; status: string }[];
@@ -15,7 +41,7 @@ const FRAME_CAP = 512 * 1024;
 
 interface Connection {
   readonly closed: boolean;
-  send(frame: string, handedOff: () => void): void;
+  send(frame: string, handedOff: () => void, permitted: () => boolean): void;
   close(): void;
 }
 
@@ -94,19 +120,25 @@ function openWt(url: URL, receive: (frame: string) => void, ended: () => void) {
   void session.closed.then(close, close);
   const connection: Connection = {
     get closed() { return closed; },
-    send(frame, handedOff) {
+    send(frame, handedOff, permitted) {
       const control = hello;
       hello = false;
       queue = queue.then(async () => {
-        if (closed) return;
+        if (closed || !permitted()) return;
         const stream = await withDeadline(session.createBidirectionalStream(), 2000);
-        if (closed) return;
+        if (closed || !permitted()) {
+          void stream.writable.abort().catch(() => {});
+          void stream.readable.cancel().catch(() => {});
+          return;
+        }
         const writer = stream.writable.getWriter();
-        await withDeadline(writer.write(encodeFrame(frame)), 2000);
+        const bytes = encodeFrame(frame);
+        const write = writer.write(bytes);
+        handedOff(); // Write was initiated; a later failure may be an uncertain delivery.
+        await withDeadline(write, 2000);
         if (!control) await withDeadline(writer.close(), 2000);
         writer.releaseLock();
         if (closed) return;
-        handedOff();
         if (control) {
           // Leave the hello stream's send side open for the session lifetime.
           void readFrames(stream.readable, receive, false).catch(close);
@@ -175,8 +207,8 @@ function openWs(url: URL, receive: (frame: string) => void, ended: () => void) {
   }, 1000);
   const connection: Connection = {
     get closed() { return closed; },
-    send(frame, handedOff) {
-      if (closed) return;
+    send(frame, handedOff, permitted) {
+      if (closed || !permitted()) return;
       try {
         socket.send(frame);
         handedOff();
@@ -187,19 +219,27 @@ function openWs(url: URL, receive: (frame: string) => void, ended: () => void) {
   return { connection, ready };
 }
 
-function Chat(props: { signOut: () => void }) {
+function Chat(props: { signOut: () => void; sessionLost: () => void; initialTicket: string; invite: () => string | null; dismiss: () => void }) {
   const core = new BrowserClient();
   const [view, setView] = createSignal<View>(JSON.parse(core.view()));
   const [draft, setDraft] = createSignal("");
+  const [linkFeedback, setLinkFeedback] = createSignal("");
   let socket: Connection | undefined;
   let connecting: Connection | undefined;
   let wtCooldownUntil = 0;
   let retry: number | undefined;
   let stopped = false;
+  const controller = new AbortController();
   let retryDelay = 500;
+  let initialTicket = props.initialTicket;
+  let draftScope: string | null = null;
 
   function refresh(): View {
     const next: View = JSON.parse(core.view());
+    if (next.synchronized && draftScope !== next.conversation_id) {
+      draftScope = next.conversation_id;
+      setDraft("");
+    }
     setView(next);
     return next;
   }
@@ -209,20 +249,20 @@ function Chat(props: { signOut: () => void }) {
       if (stopped || socket !== connection) return;
       core.handed_off(frame, performance.now(), Date.now());
       refresh();
-    });
+    }, () => !stopped && socket === connection && core.can_hand_off(frame, performance.now(), Date.now()));
   }
 
   async function connect() {
     try {
-      const ticket = await fetch("/api/v1/auth/connect-ticket", {
-        method: "POST", headers: { "x-roomchord-client": "web" },
-      });
-      if (stopped) return;
-      if (!ticket.ok) {
-        if (ticket.status === 401) { props.signOut(); return; }
-        throw new Error("Could not obtain connect ticket");
+      let ticket = initialTicket;
+      initialTicket = "";
+      if (!ticket) {
+        try { ticket = (await api<{ticket: string}>("/api/v1/auth/connect-ticket", "POST", undefined, controller.signal)).ticket; }
+        catch (error) {
+          if (error instanceof HttpError && error.status === 401) { props.sessionLost(); return; }
+          throw error;
+        }
       }
-      const payload = await ticket.json();
       if (stopped) return;
       const url = new URL("/chat", location.href);
 
@@ -231,9 +271,10 @@ function Chat(props: { signOut: () => void }) {
         const receive = (data: string) => {
           if (stopped || socket !== connection) return;
           const responses = JSON.parse(core.receive(data, performance.now(), Date.now()));
+          if (core.take_session_lost()) { props.sessionLost(); return; }
+          if (refresh().synchronized) retryDelay = 500;
           if (core.take_reconnect()) connection.close();
           else for (const response of responses) handOff(connection, JSON.stringify(response));
-          if (refresh().ready) retryDelay = 500;
         };
         const ended = () => {
           if (stopped || socket !== connection) return;
@@ -251,7 +292,7 @@ function Chat(props: { signOut: () => void }) {
           if (connection.closed) throw new Error("Transport closed during establishment");
           connecting = undefined;
           socket = connection;
-          handOff(connection, core.open(payload.ticket));
+          handOff(connection, core.open(ticket));
         } catch (error) {
           connecting = undefined;
           connection.close();
@@ -301,6 +342,13 @@ function Chat(props: { signOut: () => void }) {
     }
   }
 
+  function action(kind: ActionKind, target = "", enabled = false) {
+    if (!socket) return;
+    const frame = core.action(kind, target, enabled);
+    if (frame) handOff(socket, frame);
+    refresh();
+  }
+
   connect();
   const timer = window.setInterval(() => {
     const requests = JSON.parse(core.tick(performance.now(), Date.now()));
@@ -311,6 +359,7 @@ function Chat(props: { signOut: () => void }) {
   }, 1000);
   onCleanup(() => {
     stopped = true;
+    controller.abort();
     clearTimeout(retry);
     clearInterval(timer);
     connecting?.close();
@@ -324,7 +373,18 @@ function Chat(props: { signOut: () => void }) {
         <h1>{view().channel ? `# ${view().channel}` : "Chat"}</h1>
         <button type="button" onClick={props.signOut}>Sign out</button>
       </header>
-      <p role="status">{view().error || (view().ready ? "Connected" : "Connecting…")}</p>
+      <p role="status">{view().error || (view().synchronized ? "Connected" : "Connecting…")}</p>
+      <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
+      <p role="status">{linkFeedback()}</p>
+      <Show when={view().synchronized}><Incoming sessionLost={props.sessionLost} /></Show>
+      <Show when={view().state === "pending"}><h2>Waiting for approval</h2></Show>
+      <Show when={view().state === "rejected"}><h2>Join request rejected</h2></Show>
+      <Show when={view().state === "lobby"}><h2>Community lobby</h2><p>Accept an invitation to join a community.</p></Show>
+      <p role="status">{view().feedback}</p>
+      <Show when={view().synchronized && view().community && view().generation + 1} keyed>
+        {generation => <Management generation={generation - 1} view={view} action={action} sessionLost={props.sessionLost} />}
+      </Show>
+      <Show when={view().ready}>
       <ol aria-label="Message history" role="log">
         <For each={view().messages}>
           {(message) => (
@@ -348,41 +408,308 @@ function Chat(props: { signOut: () => void }) {
           Send
         </button>
       </form>
+      </Show>
     </>
   );
 }
 
+class HttpError extends Error {
+  constructor(readonly status: number, readonly code: string) { super("Request failed"); }
+}
+
+async function api<T = unknown>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method, signal, credentials: "same-origin", referrerPolicy: "no-referrer",
+    headers: { "X-Roomchord-Client": "web", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new HttpError(response.status, error.code ?? "");
+  }
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+function errorText(error: unknown) {
+  if (error instanceof HttpError) {
+    if (error.code === "invalid_invite") return "Invalid invitation";
+    if (error.status === 429) return "Too many requests. Try again later.";
+    if (error.status === 403) return "Permission denied. Refresh and try again.";
+    if (error.status < 500) return "Request rejected. Check the information and try again.";
+  }
+  return "Request outcome uncertain. Check the current state before trying again.";
+}
+
+type Preview = { community_name: string; approval_required: boolean };
+type Invite = { id: string; kind: string; community_id: string; community_name?: string; created_by_account_id: string; target_account_id: string | null; created_at: string; expires_at: string | null; max_uses: number | null; uses_count: number };
+
+function InviteEntry(props: { token: () => string | null; dismiss: () => void; authenticated?: boolean; sessionLost?: () => void; previewChanged?: (valid: boolean) => void; invalidated?: boolean; accepted?: (status: string) => void }) {
+  const [preview, setPreview] = createSignal<Preview>();
+  const currentPreview = () => props.invalidated ? undefined : preview();
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  let active = true;
+  const controller = new AbortController();
+  onCleanup(() => { active = false; controller.abort(); });
+  async function load() {
+    const token = props.token();
+    if (token === null) return;
+    setPreview(undefined);
+    props.previewChanged?.(false);
+    setError("");
+    if (!token) { setError("Invalid invitation"); return; }
+    setBusy(true);
+    try {
+      const result = await api<Preview>("/api/v1/invites/" + encodeURIComponent(token), "GET", undefined, controller.signal);
+      if (active && token === props.token()) { setPreview(result); props.previewChanged?.(true); }
+    } catch (error) {
+      if (active && token === props.token()) {
+        setError(error instanceof HttpError && (error.code === "invalid_invite" || error.status === 429)
+          ? errorText(error) : "Invitation temporarily unavailable. Try again.");
+      }
+    }
+    finally { if (active) setBusy(false); }
+  }
+  void load();
+  async function accept() {
+    const token = props.token();
+    if (!token || busy()) return;
+    setBusy(true);
+    try {
+      const result = await api<{status: string}>("/api/v1/invites/" + encodeURIComponent(token) + "/accept", "POST", undefined, controller.signal);
+      if (active && token === props.token()) { props.accepted?.(result.status); props.dismiss(); }
+    } catch (error) {
+      if (!active) return;
+      if (error instanceof HttpError && error.status === 401) props.sessionLost?.();
+      else { setError(errorText(error)); if (error instanceof HttpError && error.code === "invalid_invite") setPreview(undefined); }
+    } finally { if (active) setBusy(false); }
+  }
+  return <Show when={props.token() !== null}>
+    <section><h2>Community invitation</h2>
+      <Show when={currentPreview()}>{(item) => <p>{item().community_name} — {item().approval_required ? "Approval required" : "Immediate membership"}</p>}</Show>
+      <p role="status">{props.invalidated ? "Invalid invitation" : error() || (busy() ? "Checking invitation…" : "")}</p>
+      <Show when={props.authenticated && currentPreview()}><button disabled={busy()} onClick={accept}>Accept invitation</button></Show>
+      <Show when={!currentPreview()}><button disabled={busy()} onClick={load}>Refresh invitation</button></Show>
+      <button disabled={busy()} onClick={props.dismiss}>Dismiss invitation</button>
+    </section>
+  </Show>;
+}
+
+function Incoming(props: { sessionLost: () => void }) {
+  const [items, setItems] = createSignal<Invite[]>([]);
+  const [busy, setBusy] = createSignal(false);
+  const [feedback, setFeedback] = createSignal("");
+  let active = true;
+  const controller = new AbortController();
+  onCleanup(() => { active = false; controller.abort(); });
+  async function run(id?: string, operation?: string) {
+    if (busy()) return;
+    setBusy(true); setFeedback("");
+    try {
+      if (id && operation) {
+        const result = await api<{status: string} | undefined>(`/api/v1/invites/incoming/${id}/${operation}`, "POST", undefined, controller.signal);
+        if (active) setFeedback(result?.status === "pending" ? "Invitation accepted; join request submitted." : operation === "decline" ? "Invitation declined" : "Invitation accepted");
+      }
+      const rows = await api<Invite[]>("/api/v1/invites/incoming", "GET", undefined, controller.signal);
+      if (active) setItems(rows);
+    } catch (error) {
+      if (active) {
+        if (error instanceof HttpError && error.status === 401) props.sessionLost();
+        else setFeedback(errorText(error));
+      }
+    } finally { if (active) setBusy(false); }
+  }
+  void run();
+  return <section><h2>Incoming invitations</h2><button disabled={busy()} onClick={() => run()}>Refresh incoming invitations</button>
+    <p role="status">{feedback()}</p>
+    <ul><For each={items()}>{item => <li>{item.community_name}
+      <button disabled={busy()} onClick={() => run(item.id, "accept")}>Accept</button>
+      <button disabled={busy()} onClick={() => run(item.id, "decline")}>Decline</button>
+    </li>}</For></ul>
+  </section>;
+}
+
+function Management(props: { generation: number; view: () => View; action: (kind: ActionKind, target?: string, enabled?: boolean) => void; sessionLost: () => void }) {
+  const [open, setOpen] = createSignal(false);
+  const [items, setItems] = createSignal<Invite[]>([]);
+  const [link, setLink] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [reviews, setReviews] = createSignal<Record<string, string>>({});
+  const generation = props.generation;
+  let active = true;
+  const controller = new AbortController();
+  const current = () => active && props.view().synchronized && props.view().generation === generation;
+  const path = () => `/api/v1/communities/${props.view().community?.id}`;
+  onCleanup(() => { active = false; controller.abort(); });
+  function fail(error: unknown) {
+    if (error instanceof HttpError && error.status === 401) props.sessionLost();
+    else {
+      if (error instanceof HttpError && error.status === 403) { setItems([]); setLink(""); }
+      setError(errorText(error));
+    }
+  }
+  async function invites(method = "GET", body?: unknown, id?: string) {
+    if (!current() || busy()) return;
+    setBusy(true); setError("");
+    try {
+      if (method !== "GET") {
+        setLink("");
+        const result = await api<{share_url?: string} | undefined>(path() + "/invites" + (id ? "/" + id : ""), method, body, controller.signal);
+        if (!current()) return;
+        if (result?.share_url) setLink(result.share_url);
+      }
+      const rows = await api<Invite[]>(path() + "/invites", "GET", undefined, controller.signal);
+      if (current()) setItems(rows);
+    } catch (error) { if (current()) fail(error); }
+    finally { if (current()) setBusy(false); }
+  }
+  async function review(id: string, operation: string) {
+    if (!current() || reviews()[id] === "Working…") return;
+    setReviews(old => ({...old, [id]: "Working…"}));
+    try {
+      await api(path() + "/join-requests/" + id + "/" + operation, "POST", undefined, controller.signal);
+      if (current()) setReviews(old => ({...old, [id]: "Submitted"}));
+    } catch (error) {
+      if (current()) {
+        if (error instanceof HttpError && error.status === 401) props.sessionLost();
+        else setReviews(old => ({...old, [id]: errorText(error)}));
+      }
+    }
+  }
+  return <section>
+    <h2>{props.view().community?.name}</h2>
+    <Show when={props.view().settings && props.view().community?.settings.approval_required !== undefined}>
+      <label><input type="checkbox" checked={props.view().community?.settings.approval_required} disabled={props.view().action_busy} onChange={e => {
+        const value = e.currentTarget.checked;
+        e.currentTarget.checked = !!props.view().community?.settings.approval_required;
+        props.action("settings", "", value);
+      }} /> Approval required</label>
+    </Show>
+    <Show when={props.view().invite}>
+      <button disabled={busy()} onClick={() => { if (open()) { setOpen(false); setLink(""); setItems([]); } else { setOpen(true); void invites(); } }}> {open() ? "Close invitations" : "Manage invitations"}</button>
+      <Show when={open()}>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const expiry = String(data.get("expiry"));
+          const limit = String(data.get("limit"));
+          void invites("POST", { kind: "link", expires_in: expiry ? Number(expiry) : null, max_uses: limit ? Number(limit) : null });
+        }}>
+          <label>Expiry in seconds (optional)<input name="expiry" type="number" min="1" max="2147483647" /></label>
+          <label>Use limit (optional)<input name="limit" type="number" min="1" max="2147483647" /></label>
+          <button disabled={busy()}>Create link</button>
+        </form>
+        <form onSubmit={event => { event.preventDefault(); void invites("POST", {kind: "direct", username: new FormData(event.currentTarget).get("username")}); }}>
+          <label>Exact local username<input name="username" required /></label><button disabled={busy()}>Send direct invitation</button>
+        </form>
+        <Show when={link()}><div><label>New invitation link<input readonly value={link()} /></label>
+          <button onClick={() => void navigator.clipboard.writeText(link()).catch(() => { if (current()) setError("Copy failed"); })}>Copy link</button>
+          <button onClick={() => setLink("")}>Dismiss link</button></div></Show>
+        <button disabled={busy()} onClick={() => invites()}>Refresh invitations</button>
+        <p role="status">{error()}</p>
+        <ul><For each={items()}>{item => <li><strong>{item.kind === "direct" ? "Direct invitation" : "Link invitation"}</strong>
+          <p>{item.uses_count}/{item.max_uses ?? "unlimited"} uses · {item.expires_at ? new Date(item.expires_at).toLocaleString() : "No expiry"}</p>
+          <p>Created {new Date(item.created_at).toLocaleString()} by {props.view().roster?.find(member => member.account_id === item.created_by_account_id)?.name ?? item.created_by_account_id}</p>
+          <Show when={item.target_account_id}><p>Recipient {props.view().roster?.find(member => member.account_id === item.target_account_id)?.name ?? item.target_account_id}</p></Show>
+          <small>{item.id}</small>
+          <button disabled={busy()} onClick={() => { if (confirm("Revoke invitation?")) void invites("DELETE", undefined, item.id); }}>Revoke</button>
+        </li>}</For></ul>
+      </Show>
+    </Show>
+    <Show when={props.view().review}>
+      <h3>Pending join requests</h3>
+      <ul><For each={props.view().queue ?? []}>{row => <li>{row.display_name} ({row.username})
+        <button disabled={reviews()[row.id] === "Working…" || reviews()[row.id] === "Submitted"} onClick={() => review(row.id, "approve")}>Approve</button>
+        <button disabled={reviews()[row.id] === "Working…" || reviews()[row.id] === "Submitted"} onClick={() => review(row.id, "reject")}>Reject</button>
+        <span role="status">{reviews()[row.id]}</span>
+      </li>}</For></ul>
+    </Show>
+    <h3>Members</h3>
+    <ul><For each={props.view().roster ?? []}>{row => <li>{row.name} — {row.owner ? "Owner" : row.moderator ? "Mod" : "User"}
+      <Show when={row.toggle_mod}><button disabled={props.view().action_busy} onClick={() => props.action("mod", row.account_id, !row.moderator)}>{row.moderator ? "Demote Mod" : "Promote to Mod"}</button></Show>
+      <Show when={row.remove}><button disabled={props.view().action_busy} onClick={() => { if (confirm("Remove " + row.name + "?")) props.action("remove", row.account_id); }}>Remove</button></Show>
+      <Show when={row.transfer}><button disabled={props.view().action_busy} onClick={() => { if (confirm("Transfer ownership to " + row.name + "? You will become Mod + User.")) props.action("transfer", row.account_id); }}>Transfer ownership</button></Show>
+    </li>}</For></ul>
+    <Show when={props.view().leave}><button disabled={props.view().action_busy} onClick={() => { if (confirm("Leave community?")) props.action("leave"); }}>Leave community</button></Show>
+  </section>;
+}
+
+function invitePath(): string | null {
+  if (location.pathname === "/invite") return "";
+  if (!location.pathname.startsWith("/invite/")) return null;
+  const segment = location.pathname.slice("/invite/".length);
+  try { const decoded = decodeURIComponent(segment); return /^[A-Za-z0-9_-]+$/.test(decoded) ? decoded : ""; }
+  catch { return ""; }
+}
+
 function App() {
   const [signedIn, setSignedIn] = createSignal(false);
+  let ticket = "";
+  const [checking, setChecking] = createSignal(true);
   const [error, setError] = createSignal("");
-  async function signOut() {
-    await fetch("/api/v1/auth/logout", { method: "POST", headers: { "x-roomchord-client": "web" } });
-    setSignedIn(false);
+  const [busy, setBusy] = createSignal(false);
+  const [mode, setMode] = createSignal<"login" | "signup" | "invite">("login");
+  const [token, setToken] = createSignal(invitePath());
+  const [valid, setValid] = createSignal(false);
+  const [invalidated, setInvalidated] = createSignal(false);
+  function takeTicket() { const initial = ticket; ticket = ""; return initial; }
+  function dismiss() { setToken(null); setValid(false); setInvalidated(false); setMode("login"); history.replaceState(null, "", "/"); }
+  function sessionLost() { ticket = ""; setSignedIn(false); setChecking(false); setError("Sign in to continue"); }
+  async function bootstrap() {
+    setChecking(true); setError("");
+    try { ticket = (await api<{ticket: string}>("/api/v1/auth/connect-ticket", "POST")).ticket; setSignedIn(true); }
+    catch (error) {
+      if (!(error instanceof HttpError && error.status === 401)) { setError(errorText(error)); return; }
+    }
+    setChecking(false);
   }
-  return (
-    <Show when={signedIn()} fallback={
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        const fields = new FormData(event.currentTarget);
-        const response = await fetch("/api/v1/auth/login", {
-          method: "POST", headers: { "x-roomchord-client": "web", "content-type": "application/json" },
-          body: JSON.stringify({ username: fields.get("username"), password: fields.get("password"), device_label: "Browser" }),
-        });
-        if (response.ok) setSignedIn(true);
-        else setError("Sign-in failed");
-      }}>
-        <h1>Local chat</h1>
-        <label for="username">Username</label>
-        <input id="username" name="username" required autocomplete="username" />
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" required autocomplete="current-password" />
-        <button type="submit">Connect</button>
+  void bootstrap();
+  async function signOut() {
+    ticket = ""; setSignedIn(false); dismiss(); setChecking(true);
+    try { await api("/api/v1/auth/logout", "POST"); setChecking(false); }
+    catch (error) { setError(errorText(error)); }
+  }
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy()) return;
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    const intent = mode();
+    if (intent === "invite" && (!valid() || !token())) return;
+    const body = {username: data.get("username"), password: data.get("password"), device_label: "Browser",
+      ...(intent === "invite" ? {invite_token: token()} : intent === "signup" ? {signup_code: data.get("signup_code")} : {})};
+    setBusy(true); setError("");
+    try {
+      await api("/api/v1/auth/" + (intent === "login" ? "login" : "register"), "POST", body);
+      if (intent === "invite") dismiss();
+      await bootstrap();
+    } catch (error) {
+      if (intent === "invite" && error instanceof HttpError && error.code === "invalid_invite") {
+        setInvalidated(true);
+        setValid(false);
+        setError("");
+      } else setError(errorText(error));
+    } finally { setBusy(false); }
+  }
+  return <Show when={signedIn()} fallback={
+    <Show when={!checking()} fallback={<><p role="status">{error() || "Checking session…"}</p><Show when={error()}><button onClick={bootstrap}>Retry session check</button></Show></>}>
+      <InviteEntry token={token} dismiss={dismiss} invalidated={invalidated()} previewChanged={valid => { setValid(valid); setInvalidated(false); }} />
+      <h1>Local chat</h1>
+      <button disabled={busy()} onClick={() => setMode("login")}>Sign in</button>
+      <button disabled={busy()} onClick={() => setMode("signup")}>Register with signup code</button>
+      <Show when={valid()}><button disabled={busy()} onClick={() => setMode("invite")}>Register with invitation</button></Show>
+      <h2>{mode() === "login" ? "Sign in" : mode() === "invite" ? "Register with invitation" : "Register with signup code"}</h2>
+      <form onSubmit={submit}>
+        <label for="username">Username</label><input id="username" name="username" required autocomplete="username" />
+        <label for="password">Password</label><input id="password" name="password" type="password" required autocomplete={mode() === "login" ? "current-password" : "new-password"} />
+        <Show when={mode() === "signup"}><label>Signup code<input name="signup_code" required /></label></Show>
+        <button type="submit" disabled={busy() || (mode() === "invite" && !valid())}>{mode() === "login" ? "Connect" : "Register"}</button>
         <p role="status">{error()}</p>
       </form>
-    }>
-      <Chat signOut={signOut} />
     </Show>
-  );
+  }>
+    <Chat initialTicket={takeTicket()} signOut={signOut} sessionLost={sessionLost} invite={token} dismiss={dismiss} />
+  </Show>;
 }
 
 const root = document.getElementById("app");

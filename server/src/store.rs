@@ -41,13 +41,13 @@ pub async fn access_for_account<'e>(
 #[derive(Default, PartialEq, Eq)]
 pub struct PolicyAccess {
     pub community_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
-    pub channel_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
+    pub conversation_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
     pub peers: std::collections::HashSet<Uuid>,
 }
 
 impl PolicyAccess {
     pub fn visible(&self, target: Uuid) -> bool {
-        self.channel_permissions
+        self.conversation_permissions
             .get(&target)
             .is_some_and(|mask| mask & crate::rbac::VIEW_CHANNEL != 0)
     }
@@ -65,7 +65,7 @@ pub async fn policy_access<'e>(
         community: Uuid,
         owner: Uuid,
         roles: Json<Vec<(Uuid, Option<String>, i64)>>,
-        channels: Json<Vec<(Uuid, String)>>,
+        conversations: Json<Vec<(Uuid, String)>>,
         grants: Json<Vec<(Uuid, Uuid, i64)>>,
         peers: Vec<Uuid>,
     }
@@ -75,11 +75,11 @@ pub async fn policy_access<'e>(
           FROM member_roles mr JOIN roles r ON r.id = mr.role_id AND r.community_id = mr.community_id
           WHERE mr.community_id = g.id AND mr.account_id = $1 AND r.deleted_at IS NULL) AS roles,
          (SELECT coalesce(jsonb_agg(jsonb_build_array(c.id,c.access_mode)), '[]')
-          FROM channels c WHERE c.community_id = g.id AND c.deleted_at IS NULL) AS channels,
+          FROM conversations c WHERE c.community_id = g.id AND c.deleted_at IS NULL) AS conversations,
          (SELECT coalesce(jsonb_agg(jsonb_build_array(s.role_id,s.scope_id,s.permissions)), '[]')
-          FROM role_scopes s JOIN channels c ON c.id = s.scope_id AND c.community_id = s.community_id
+          FROM role_scopes s JOIN conversations c ON c.id = s.scope_id AND c.community_id = s.community_id
           JOIN roles r ON r.id = s.role_id AND r.community_id = s.community_id
-          WHERE s.community_id = g.id AND s.scope_type = 'channel' AND s.deleted_at IS NULL
+          WHERE s.community_id = g.id AND s.scope_type = 'conversation' AND s.deleted_at IS NULL
           AND c.deleted_at IS NULL AND r.deleted_at IS NULL) AS grants,
          ARRAY(SELECT p.account_id FROM community_members p JOIN accounts a ON a.id = p.account_id
           WHERE p.community_id = g.id AND p.deleted_at IS NULL AND a.deleted_at IS NULL) AS peers
@@ -131,7 +131,7 @@ pub async fn policy_access<'e>(
             .community_permissions
             .insert(row.community, community.permissions(member, &roles));
         access.peers.extend(row.peers);
-        for (id, mode) in row.channels.0 {
+        for (id, mode) in row.conversations.0 {
             let channel = rbac::Channel {
                 id,
                 community: row.community,
@@ -139,7 +139,7 @@ pub async fn policy_access<'e>(
                 scoped: mode == "scoped",
                 active: true,
             };
-            access.channel_permissions.insert(
+            access.conversation_permissions.insert(
                 id,
                 community.channel_permissions(member, &roles, &channel, &grants),
             );

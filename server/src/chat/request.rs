@@ -211,7 +211,7 @@ impl RequestLayer {
         }
         let policy = store::policy_access(&mut *tx, account).await?;
         if !policy
-            .channel_permissions
+            .conversation_permissions
             .get(&target)
             .copied()
             .is_some_and(crate::rbac::can_send)

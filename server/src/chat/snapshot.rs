@@ -65,7 +65,7 @@ pub(super) async fn build(
     let policy = store::policy_access(&mut **tx, account_id).await?;
     let communities: Vec<_> = policy.community_permissions.keys().copied().collect();
     let channels: Vec<_> = policy
-        .channel_permissions
+        .conversation_permissions
         .keys()
         .copied()
         .filter(|id| policy.visible(*id))

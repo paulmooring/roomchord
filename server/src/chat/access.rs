@@ -16,7 +16,7 @@ use crate::store;
 pub(super) struct AccessState {
     pub community_permissions: HashMap<Uuid, crate::rbac::Permissions>,
     pub visible_conversation_ids: HashSet<Uuid>,
-    channel_permissions: HashMap<Uuid, crate::rbac::Permissions>,
+    conversation_permissions: HashMap<Uuid, crate::rbac::Permissions>,
     pub peers: HashSet<Uuid>,
     pub epoch: u64,
     initialized: bool,
@@ -76,18 +76,18 @@ impl AccessEntry {
 
     fn refresh(&self, state: &mut AccessState, policy: store::PolicyAccess) {
         let visible: HashSet<_> = policy
-            .channel_permissions
+            .conversation_permissions
             .iter()
             .filter_map(|(&id, &mask)| (mask & crate::rbac::VIEW_CHANNEL != 0).then_some(id))
             .collect();
         if state.community_permissions != policy.community_permissions
-            || state.channel_permissions != policy.channel_permissions
+            || state.conversation_permissions != policy.conversation_permissions
             || state.visible_conversation_ids != visible
             || state.peers != policy.peers
         {
             state.community_permissions = policy.community_permissions;
             state.visible_conversation_ids = visible;
-            state.channel_permissions = policy.channel_permissions;
+            state.conversation_permissions = policy.conversation_permissions;
             state.peers = policy.peers;
             state.epoch += 1;
         }

@@ -30,9 +30,10 @@ are immutable. No database UUID generator is used.
   general memberships and seeds only Owner, Mod and User. Other legacy channels
   are retained in scoped mode. For an unusual legacy layout, membership in a
   different channel alone does not grant access to existing general history.
-  Tombstoned local/general rows are restored for bootstrap after capturing
-  the old active membership set. This deliberately limits the compatibility
-  projection to community-mode channels until slice 2.
+  | Tombstoned local/general rows are not restored: the community is restored for
+  | bootstrap but a tombstoned #general channel stays tombstoned so its deleted
+  | history remains inaccessible. This deliberately limits the compatibility
+  | projection to community-mode channels until slice 2.
 - Legacy join times were unavailable. Backfilled `joined_at` values use the
   migration transaction timestamp.
 

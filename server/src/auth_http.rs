@@ -632,6 +632,9 @@ async fn create_invite(
             expires_in,
             max_uses,
         } => {
+            if expires_in.is_some_and(|v| v < 0) || max_uses.is_some_and(|v| v <= 0) {
+                return Err(AuthError::BadRequest.into());
+            }
             let token = crate::auth::new_code();
             let digest = crate::auth::token_hash(&token);
             (
@@ -647,15 +650,15 @@ async fn create_invite(
             username,
             expires_in,
         } => {
+            if expires_in <= 0 {
+                return Err(AuthError::BadRequest.into());
+            }
             check_direct_limit(&state, actor)?;
             let name =
                 crate::auth::normalize_username(&username).map_err(|_| AuthError::NotFound)?;
             ("direct", Some(name), None, None, Some(expires_in), Some(1))
         }
     };
-    if expires.is_some_and(|v| v < 0) || max_uses.is_some_and(|v| v <= 0) {
-        return Err(AuthError::BadRequest.into());
-    }
     let mut result = state
         .chat
         .invitation(

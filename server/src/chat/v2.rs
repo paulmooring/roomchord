@@ -2985,6 +2985,15 @@ mod tests {
             assert_eq!(response.status(), StatusCode::CREATED);
             let invite: Value =
                 serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+            // A direct invite must carry a positive expiry; no-expiry is link-only.
+            let response = http
+                .send_request(request(
+                    &path,
+                    &owner_secret,
+                    json!({"kind":"direct","username":"Applicant","expires_in":0}),
+                ))
+                .await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let response = http
                 .send_request(request(
                     &format!(

@@ -10,7 +10,7 @@ pub const PAGE_SIZE: usize = 32;
 pub async fn history(pool: &PgPool, channel: Uuid, after: i64) -> sqlx::Result<Vec<Message>> {
     let rows: Vec<(Uuid, i64, String, String)> = sqlx::query_as(
         "SELECT id, sequence, author, body FROM messages
-         WHERE channel_id = $1 AND sequence > $2 ORDER BY sequence LIMIT $3",
+         WHERE conversation_id = $1 AND sequence > $2 ORDER BY sequence LIMIT $3",
     )
     .bind(channel)
     .bind(after)
@@ -38,16 +38,16 @@ pub async fn history_v2(
 ) -> sqlx::Result<Vec<chat_core::v2::Message>> {
     let (query, cursor) = if let Some(after) = after {
         (
-            r#"SELECT id, channel_id, sequence, account_id, body,
+            r#"SELECT id, conversation_id, sequence, account_id, body,
                  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-          FROM messages WHERE channel_id = $1 AND sequence > $2 ORDER BY sequence LIMIT $3"#,
+          FROM messages WHERE conversation_id = $1 AND sequence > $2 ORDER BY sequence LIMIT $3"#,
             Some(after),
         )
     } else {
         (
-            r#"SELECT id, channel_id, sequence, account_id, body,
+            r#"SELECT id, conversation_id, sequence, account_id, body,
                  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-          FROM messages WHERE channel_id = $1 AND ($2::bigint IS NULL OR sequence < $2)
+          FROM messages WHERE conversation_id = $1 AND ($2::bigint IS NULL OR sequence < $2)
           ORDER BY sequence DESC LIMIT $3"#,
             before,
         )
@@ -69,6 +69,10 @@ pub async fn history_v2(
                     author_account_id,
                     body,
                     created_at,
+                    edited_at: None,
+                    deleted_at: None,
+                    version: 0,
+                    author_display_name: None,
                 }
             },
         )
@@ -94,7 +98,7 @@ pub async fn send(
 ) -> sqlx::Result<SendOutcome> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO message_sequences (channel_id, last_sequence) VALUES ($1, 0)
+        "INSERT INTO message_sequences (conversation_id, last_sequence) VALUES ($1, 0)
          ON CONFLICT DO NOTHING",
     )
     .bind(channel)
@@ -102,13 +106,13 @@ pub async fn send(
     .await?;
     // Hold the channel lock until the message commits, so cursor order follows commit order.
     let _: i64 = sqlx::query_scalar(
-        "SELECT last_sequence FROM message_sequences WHERE channel_id = $1 FOR UPDATE",
+        "SELECT last_sequence FROM message_sequences WHERE conversation_id = $1 FOR UPDATE",
     )
     .bind(channel)
     .fetch_one(&mut *tx)
     .await?;
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT body FROM messages WHERE channel_id = $1 AND account_id = $2 AND request_id = $3",
+        "SELECT body FROM messages WHERE conversation_id = $1 AND account_id = $2 AND request_id = $3",
     )
     .bind(channel)
     .bind(account)
@@ -125,13 +129,13 @@ pub async fn send(
     }
     let sequence: i64 = sqlx::query_scalar(
         "UPDATE message_sequences SET last_sequence = last_sequence + 1
-         WHERE channel_id = $1 RETURNING last_sequence",
+         WHERE conversation_id = $1 RETURNING last_sequence",
     )
     .bind(channel)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO messages (id, channel_id, sequence, account_id, request_id, author, body)
+        "INSERT INTO messages (id, conversation_id, sequence, account_id, request_id, author, body)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(Uuid::now_v7())
@@ -155,8 +159,8 @@ pub async fn append_v2(
     body: &str,
 ) -> sqlx::Result<chat_core::v2::Message> {
     let seq: i64 = sqlx::query_scalar(
-        "INSERT INTO message_sequences (channel_id, last_sequence) VALUES ($1, 1)
-         ON CONFLICT (channel_id) DO UPDATE SET last_sequence = message_sequences.last_sequence + 1
+        "INSERT INTO message_sequences (conversation_id, last_sequence) VALUES ($1, 1)
+         ON CONFLICT (conversation_id) DO UPDATE SET last_sequence = message_sequences.last_sequence + 1
          RETURNING last_sequence",
     )
     .bind(access.channel_id)
@@ -164,7 +168,7 @@ pub async fn append_v2(
     .await?;
     let message_id = Uuid::now_v7();
     let created_at = sqlx::query_scalar(
-        r#"INSERT INTO messages (id, channel_id, sequence, account_id, request_id, author, body)
+        r#"INSERT INTO messages (id, conversation_id, sequence, account_id, request_id, author, body)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
     )
@@ -184,6 +188,10 @@ pub async fn append_v2(
         author_account_id: access.account_id,
         body: body.into(),
         created_at,
+        edited_at: None,
+        deleted_at: None,
+        version: 0,
+        author_display_name: None,
     })
 }
 

@@ -1,0 +1,440 @@
+{
+  "spec": "006-channels-dms-and-threads",
+  "baseline_commit": "912b8fec0cc8c1aa842b9216e00cfc9d0f14a3e5",
+  "design_doc": "specs/006-channels-dms-and-threads/DESIGN.md",
+  "requirements_doc": "specs/006-channels-dms-and-threads/REQUIREMENTS.md",
+  "roster_profiles": [
+    "default",
+    "architect",
+    "review",
+    "ops",
+    "mentor"
+  ],
+  "parallelism_summary": {
+    "critical_path": [
+      "spec006-t1",
+      "spec006-t2",
+      "spec006-t3",
+      "spec006-t6",
+      "spec006-t9",
+      "spec006-t10"
+    ],
+    "parallel_branches": [
+      {
+        "after": "spec006-t1",
+        "concurrent_tracks": [
+          "Server foundation: spec006-t2 -> spec006-t3 (server/ only)",
+          "Client track: spec006-t7 -> spec006-t8 (chat-core/src/v2/{retry,browser}.rs and web/ only)"
+        ]
+      },
+      {
+        "after": "spec006-t3",
+        "concurrent_tracks": [
+          "spec006-t4 (server/src/chat/request/channels.rs)",
+          "spec006-t5 (server/src/chat/request/dms.rs)",
+          "spec006-t6 (server/src/chat/request/threads_messages.rs + send_message/history_page)"
+        ]
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "spec006-t1",
+      "title": "Add chat-core RBAC, Protocol v2 wire types, and SnapshotState categories",
+      "assignee": "default",
+      "parents": [],
+      "priority": 100,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "chat-core/src/rbac.rs",
+        "chat-core/src/lib.rs",
+        "chat-core/src/v2.rs",
+        "chat-core/src/v2/snapshot.rs",
+        "server/src/rbac.rs",
+        "chat-core/src/v2/browser.rs (minimal compile-fix adapters only)",
+        "server/src/messages.rs (minimal compile-fix adapters only)",
+        "server/src/chat/snapshot.rs (minimal compile-fix adapters only)",
+        "server/src/chat/request.rs (minimal compile-fix adapters only)",
+        "server/src/chat/v2.rs (minimal compile-fix adapters only)"
+      ],
+      "covers_ac": [
+        "AC-6",
+        "AC-7",
+        "AC-21"
+      ],
+      "acceptance_criteria": [
+        "Pure RBAC evaluator lives in chat-core/src/rbac.rs with zero Tokio/SQLx dependencies, compiles for wasm32-unknown-unknown, and is re-exported by server/src/rbac.rs.",
+        "Community::category_permissions, Community::channel_permissions (category + channel access_mode inheritance gate per OQ-1), Community::can_set_role_scope (symmetric grant+revoke anti-escalation, reject Owner, allow Mod self-lockout per OQ-2), and parse_permission_names pass unit tests.",
+        "chat_core::valid_name trims leading/trailing Unicode whitespace, requires 1-64 Unicode chars, and rejects ASCII control chars (0x00-0x1f, 0x7f) per OQ-6.",
+        "chat-core/src/v2.rs adds ErrorCode::Conflict (non-retryable), Patch<T> (Absent/Null/Value tri-state serde), AccountTarget, Category, extended Conversation (no participant_ids), extended Message (body: Option<String>, edited_at, deleted_at, version), EventKind::{CategoryUpserted, CategoryRemoved, MessageUpdated, MessageDeleted}, and all 16 ClientMessage/ServerMessage pairs from DESIGN.md §4.3.",
+        "chat-core/src/v2/snapshot.rs adds categories to SnapshotLists and SnapshotState with strict version monotonicity, data == {} validation on CategoryRemoved, and tombstone clearing on snapshot replacement.",
+        "Forward-compatibility tests verify pre-006 v2 decoders ignore new snapshot lists, event kinds, error codes, and extra fields, and Patch::Absent vs Patch::Null produce distinct canonical JSON hashes.",
+        "Entire Rust workspace compiles cleanly and passes cargo fmt, clippy, unit tests, and wasm32 target check."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test -p chat-core --locked",
+        "cargo test --workspace --locked",
+        "cargo check -p chat-core --target wasm32-unknown-unknown --locked"
+      ],
+      "body": "## Goal\nEstablish the shared `chat-core` foundation for Spec 006 (RBAC evaluator, name validator, Protocol v2 wire extensions, and `SnapshotState` category tracking) while keeping the entire Rust workspace green so both the server track (`spec006-t2`) and the client track (`spec006-t7`) can proceed in parallel.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §1, §3.1, §4.1–§4.4, §7.1\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §1, §2 (items 1–4), §3.1, §6 (AC-6, AC-7, AC-21)\n- `specs/003-sync-protocol-and-resync/SYNC.md` (registered `category` entity)\n\n## Required Implementation & Settled Contracts\n1. **Move pure RBAC to `chat-core/src/rbac.rs`** (exported from `chat-core/src/lib.rs`, re-exported via `pub use chat_core::rbac::*;` in `server/src/rbac.rs`; zero Tokio/SQLx deps, WASM-compatible):\n   - Add `pub struct Category { pub id: Uuid, pub community: Uuid, pub scoped: bool, pub active: bool }`.\n   - Update `pub struct Channel { pub id: Uuid, pub community: Uuid, pub category: Option<Uuid>, pub category_scoped: bool, pub scoped: bool, pub active: bool }`.\n   - Implement `Community::category_permissions(&self, m, roles, category, grants) -> Permissions`: returns `0` if ineligible/inactive/foreign; `OWNER` if owner; `inherited = if category.scoped { 0 } else { self.permissions(m, roles) & CHANNEL_BITS }`; OR in active `Scope::Category(category.id)` grants masked by `CHANNEL_BITS`.\n   - Update `Community::channel_permissions(&self, m, roles, channel, grants) -> Permissions`: `inherits_community = !channel.scoped && !channel.category_scoped`; OR in active grants matching `Scope::Channel(channel.id)` OR `Scope::Category(cat_id)` when `channel.category == Some(cat_id)`.\n   - Implement `Community::can_set_role_scope(&self, actor, actor_roles, target_role, scope_authority, old_mask, new_mask) -> bool`: requires `eligible(actor) && role_eligible(target_role)` (rejects inactive, foreign, and `SystemKind::Owner`), `new_mask & !CHANNEL_BITS == 0`, `scope_authority & MANAGE_CHANNELS != 0`, and `(old_mask ^ new_mask) & !scope_authority == 0` (symmetric grant+revoke anti-escalation; `Owner` always passes; `Mod` self-lockout is permitted).\n   - Implement `pub fn parse_permission_names(names: &[String]) -> Option<Permissions>`: maps the 9 canonical snake_case permission names to bits; returns `None` on unknown or duplicate names.\n2. **Add `pub fn valid_name(raw: &str) -> Option<String>` in `chat-core/src/lib.rs`:**\n   - Trims leading/trailing Unicode whitespace; returns `None` if empty, `chars().count() > 64`, or any `c.is_ascii_control()` (`\\x00`–`\\x1f`, `\\x7f`); otherwise returns `Some(trimmed.to_string())`.\n3. **Extend Protocol v2 wire types in `chat-core/src/v2.rs`:**\n   - Add `ErrorCode::Conflict` (`\"conflict\"`, `retryable() == false`).\n   - Add tri-state `pub enum Patch<T> { #[default] Absent, Null, Value(T) }` with `pub fn is_absent(&self) -> bool` and custom serde: `Absent` omitted via `#[serde(default, skip_serializing_if = \"Patch::is_absent\")]`, `Null` serializes/deserializes JSON `null`, `Value(v)` serializes/deserializes `v`.\n   - Add `pub struct AccountTarget { #[serde(default, skip_serializing_if = \"Option::is_none\")] pub account_id: Option<Uuid>, #[serde(default, skip_serializing_if = \"Option::is_none\")] pub username: Option<String> }`.\n   - Add `pub struct Category { pub id: Uuid, pub community_id: Uuid, pub name: String, pub position: i32, pub access_mode: String, pub version: i64 }`.\n   - Extend `Conversation` with optional/defaulted fields: `category_id: Option<Uuid>`, `parent_message_id: Option<Uuid>`, `position: i32` (`#[serde(default)]`), `access_mode: Option<String>`, `created_by_account_id: Option<Uuid>`, `archived_at: Option<String>`. Keep `id`, `kind`, `community_id`, `parent_id`, `name`, `version`, `last_seq`. Do **NOT** add `participant_ids`.\n   - Extend `Message` keeping existing field names (`message_id`, `conversation_id`, `seq`, `author_account_id`, `created_at`): change `body` to `#[serde(default, skip_serializing_if = \"Option::is_none\")] pub body: Option<String>`, add `edited_at: Option<String>`, `deleted_at: Option<String>`, `#[serde(default)] pub version: i64`.\n   - Add `EventKind` variants: `CategoryUpserted`, `CategoryRemoved`, `MessageUpdated`, `MessageDeleted`.\n   - Add all 16 new `ClientMessage` and matching `ServerMessage` variants with exact tags & fields from `DESIGN.md §4.3`: `create_category`/`category_created`, `update_category`/`category_updated`, `delete_category`/`category_deleted`, `create_channel`/`channel_created`, `update_channel`/`channel_updated` (uses `category_id: Patch<Uuid>`), `delete_channel`/`channel_deleted`, `set_role_scope`/`role_scope_updated`, `create_dm`/`dm_ready`, `create_group_dm`/`group_dm_created`, `update_group_dm`/`group_dm_updated` (uses `name: Patch<String>`), `add_group_dm_member`/`group_dm_member_added`, `leave_group_dm`/`group_dm_left`, `create_thread`/`thread_created`, `archive_thread`/`thread_updated`, `edit_message`/`message_updated`, `delete_message`/`message_deleted`.\n4. **Update `chat-core/src/v2/snapshot.rs`:**\n   - Add `#[serde(default, skip_serializing_if = \"Vec::is_empty\")] pub categories: Vec<Category>` to `SnapshotLists`.\n   - Track categories and category tombstones in `SnapshotState` (`CategoryUpserted` / `CategoryRemoved`), validating `entity.type == \"category\"`, matching `key`, monotonic `version`, `data == {}` on removal, and clearing tombstones on full snapshot replacement.\n5. **Keep workspace compiling cleanly:**\n   - Apply only the minimal mechanical struct-literal / match-arm adapters in `server/` and `chat-core/src/v2/browser.rs` required for the extended `Conversation`/`Message` fields and new enum variants so existing tests remain green.\n\n## Acceptance Criteria\n- Unit tests in `chat-core` cover: `category_permissions`, `channel_permissions` across all 4 `(category.scoped, channel.scoped)` combinations + `Owner` override, `can_set_role_scope` (grant, revoke, escalation block, `Owner` reject, `Mod` self-lockout), `parse_permission_names` (valid, unknown, duplicate), `valid_name` (trimming, Unicode, 64-char limit, control chars), `Patch<T>` round-trip & canonical serialization differences (`Absent` vs `Null` vs `Value`), v2 forward-compatibility decoding, and `SnapshotState` category upsert/remove/tombstone/replace.\n- All verification commands pass with zero warnings."
+    },
+    {
+      "id": "spec006-t2",
+      "title": "Apply migration 0007 and update store, messages, and CLI for conversations",
+      "assignee": "default",
+      "parents": [
+        "spec006-t1"
+      ],
+      "priority": 90,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "server/migrations/0007_conversations_threads_edits.sql",
+        "server/src/store.rs",
+        "server/src/messages.rs",
+        "server/src/cli.rs",
+        "server/src/community_upgrade.rs",
+        "server/tests/owner_bootstrap.rs",
+        "server/src/chat/snapshot.rs (channels->conversations SQL compatibility only)",
+        "server/src/chat/request.rs (channels->conversations & append_v2 call-site compatibility only)",
+        "server/src/chat/v2.rs (channels->conversations test fixture compatibility only)"
+      ],
+      "covers_ac": [
+        "AC-1",
+        "AC-2",
+        "AC-3",
+        "AC-4",
+        "AC-7"
+      ],
+      "acceptance_criteria": [
+        "Migration 0007_conversations_threads_edits.sql applies cleanly on fresh databases and populated pre-006/006 upgrades, preserving #general UUID, messages, message_sequences, and role_scopes.",
+        "Zero foreign keys exist from messages or message_sequences to any other table (verified via pg_constraint query in test).",
+        "DB constraints and triggers enforce all conversation kind invariants, immutable identity columns on UPDATE, no nested threads, dm_pair_a < dm_pair_b, unique active DM pair, unique active thread per parent_message_id, case-insensitive unique active channel and category names, same-community non-deleted category_id, dm/group_dm-only conversation_participants, and updated validate_role_scope() for conversations(kind='channel') and categories.",
+        "Legacy view public_channel_members, table channels, and columns messages.request_id (plus unique index) and messages.author are dropped; legacy v1 helpers in server/src/messages.rs are removed.",
+        "server/src/messages.rs exposes history_v2, append_v2, message_active_in_conversation, edit_v2, and delete_v2 with real-PG tests.",
+        "server/src/store.rs implements single-statement PolicyAccess (including categories, category role_scopes, dm_conversation_ids, dm_peers for 0-community accounts) and 10-step FK-ordered purge_deleted that never hard-deletes messages or message_sequences.",
+        "cli.rs, community_upgrade.rs tests, owner_bootstrap.rs, and existing server tests pass against real PostgreSQL."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test --workspace --locked",
+        "cargo test -p server --locked -- --ignored"
+      ],
+      "body": "## Goal\nImplement migration `0007_conversations_threads_edits.sql`, update the messaging boundary (`server/src/messages.rs`), generalize `store::policy_access` and `store::purge_deleted` (`server/src/store.rs`), and adapt CLI/upgrade/existing fixtures so the entire server runs on the unified `conversations` schema.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §2.1–§2.4, §3.2\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §1 (Decision 013), §2 (item 8), §6 (AC-1–AC-4, AC-7)\n\n## Required Implementation & Settled Contracts\n1. **Create `server/migrations/0007_conversations_threads_edits.sql`** exactly per `DESIGN.md §2.1–§2.3`:\n   - Create `categories` with `UNIQUE (community_id, id)`, partial unique index `categories_active_name` on `(community_id, lower(name)) WHERE deleted_at IS NULL`, `categories_community_idx`, and `BEFORE UPDATE` `bump_entity_version()` trigger.\n   - Create `conversations` with all kind `CHECK` constraints, `UNIQUE (community_id, id)`, composite FK `(community_id, category_id) REFERENCES categories(community_id, id)`, partial unique indexes (`conversations_active_channel_name`, `conversations_active_dm_pair`, `conversations_active_thread_message`), `conversations_community_idx`, `conversations_parent_idx`, and `bump_entity_version()` trigger.\n   - Create `conversation_participants` with `conversation_participants_account_idx` and `bump_entity_version()` trigger.\n   - Create triggers `validate_conversation()` (rejects immutable column updates with `23514`, validates thread parent is non-thread with matching `community_id` with `23514`, rejects soft-deleted `category_id` on insert/change with `23503`) and `validate_conversation_participant()` (rejects non-`dm`/`group_dm` with `23514`).\n   - Backfill all rows from `channels` into `conversations` preserving `id`, `community_id`, `name`, `access_mode`, `version`, `deleted_at` (`kind = 'channel'`, `position = 0`).\n   - `DROP VIEW IF EXISTS public_channel_members; DROP TABLE channels;`.\n   - Replace `validate_role_scope()` to validate `scope_type = 'channel'` against `conversations (id, kind='channel', community_id)` and `scope_type = 'category'` against `categories (id, community_id)`.\n   - Rename `channel_id` → `conversation_id` on `message_sequences` and `messages`, rename `messages_channel_id_sequence_key` → `messages_conversation_id_sequence_key`, drop `messages_channel_id_account_id_request_id_key`, drop `messages.request_id` and `messages.author`, make `messages.body` nullable, add `version bigint NOT NULL DEFAULT nextval('entity_version_seq')`, `edited_at timestamptz NULL`, `deleted_at timestamptz NULL`, `messages_body_state_check`, and `BEFORE UPDATE OF body, edited_at, deleted_at` `bump_entity_version()` trigger. **Zero FKs on `messages` or `message_sequences`.**\n2. **Update `server/src/messages.rs`** (Decision 013 boundary; drop legacy v1 `history`, `send`, `SendOutcome`, `PAGE_SIZE`):\n   - `history_v2(pool, conversation_id, before, after, limit) -> sqlx::Result<Vec<chat_core::v2::Message>>`: queries `conversation_id`, `body`, `created_at`, `edited_at`, `deleted_at`, `version` (RFC 3339 UTC microsecond format).\n   - `append_v2(tx, conversation_id: Uuid, account_id: Uuid, body: &str) -> sqlx::Result<chat_core::v2::Message>`: inserts into `message_sequences` and `messages` (returning `created_at`, `version`).\n   - `message_active_in_conversation(tx, conversation_id: Uuid, message_id: Uuid) -> sqlx::Result<bool>`: `SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND deleted_at IS NULL)`.\n   - `edit_v2(tx, conversation_id: Uuid, message_id: Uuid, actor: Uuid, new_body: &str) -> sqlx::Result<EditOutcome>`: locks message row `FOR UPDATE`; returns `NotFound` if missing or `deleted_at IS NOT NULL`, `Forbidden` if `account_id != actor`, `Unchanged(msg)` if `body.as_deref() == Some(new_body)` (no version bump or `edited_at` change), or updates `body`, `edited_at = now()` and returns `Updated(msg)`.\n   - `delete_v2(tx, conversation_id: Uuid, message_id: Uuid, actor: Uuid, can_moderate: bool) -> sqlx::Result<DeleteOutcome>`: locks message row `FOR UPDATE`; returns `NotFound` if missing, `Forbidden` if `account_id != actor && !can_moderate`, `AlreadyDeleted { seq, deleted_at, version }` if already deleted (no version bump), or sets `body = NULL, deleted_at = now()` and returns `Deleted { seq, deleted_at, version }`.\n3. **Update `server/src/store.rs`:**\n   - Generalize `PolicyAccess { pub community_permissions, pub channel_permissions, pub dm_conversation_ids: HashSet<Uuid>, pub peers: HashSet<Uuid> }` with `visible(&self, top_level_conversation_id: Uuid) -> bool` and `can_send(&self, top_level_conversation_id: Uuid) -> bool`.\n   - Implement single-statement SQL `policy_access(executor, account)` per `DESIGN.md §3.2`: loads community roles, active categories `(id, access_mode)`, active channel conversations `(id, category_id, access_mode)`, active `role_scopes` for both active channels and active categories, `community_peers`, AND (via CTEs/scalar subqueries so 0-community accounts work) active `dm_conversation_ids` and `dm_peers`. Evaluates channel masks via `chat_core::rbac::Community::channel_permissions` with `category_scoped`.\n   - Update `store::purge_deleted` to the exact 10-step FK dependency order in `DESIGN.md §2.4` and assert it never deletes rows from `messages` or `message_sequences`.\n   - Update `access_for_account` and test helpers (`fixture_community`, etc.) to use `conversations WHERE kind = 'channel'` (no `public_channel_members` view).\n4. **Update CLI, upgrade tests, and existing `channels` table call sites:**\n   - Update `server/src/cli.rs` (`bootstrap_owner` and tests) and `server/tests/owner_bootstrap.rs` to insert/query `conversations` (`kind = 'channel'`).\n   - Update `server/src/community_upgrade.rs` tests: seed pre-006 v5 messages via inline SQL (replacing removed v1 `messages::send`), verify post-007 `conversations` & `message_sequences.conversation_id` & preserved `#general` UUID/messages/sequences.\n   - Update existing `channels` table queries in `server/src/chat/{snapshot,request,v2}.rs` to `conversations WHERE kind = 'channel'` and adapt `append_v2` call sites so all existing Spec 003/005 PG tests pass on migration `0007`.\n\n## Acceptance Criteria\n- PG tests verify: fresh + pre-006 upgrade parity (AC-1), zero FKs on `messages`/`message_sequences` via `pg_constraint` (AC-2), every DB constraint and trigger including immutable columns, no nested threads, DM pair ordering/uniqueness, thread `parent_message_id` uniqueness, case-insensitive channel/category name uniqueness, soft-deleted category rejection, `conversation_participants` kind check, and `validate_role_scope` for both `channel` and `category` (AC-3), `purge_deleted` 10-step ordering + preservation of soft-deleted messages (AC-4), `policy_access` for categories/scoped channels/0-community DMs/peers (AC-7), and `messages::{append_v2, edit_v2, delete_v2, message_active_in_conversation}`.\n- All verification commands pass cleanly."
+    },
+    {
+      "id": "spec006-t3",
+      "title": "Generalize access barrier, snapshots, write-time auth, limiter, and cache",
+      "assignee": "default",
+      "parents": [
+        "spec006-t2"
+      ],
+      "priority": 85,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "server/src/config.rs",
+        "server/src/throttle.rs",
+        "server/src/auth_http.rs",
+        "server/src/main.rs",
+        "server/src/chat.rs",
+        "server/src/chat/access.rs",
+        "server/src/chat/history_cache.rs",
+        "server/src/chat/snapshot.rs",
+        "server/src/chat/request.rs",
+        "server/src/chat/request/channels.rs (compiling stub only)",
+        "server/src/chat/request/dms.rs (compiling stub only)",
+        "server/src/chat/request/threads_messages.rs (compiling stub only)",
+        "server/src/chat/test_support.rs (shared test harness extracted from v2.rs)",
+        "server/src/chat/v2.rs"
+      ],
+      "covers_ac": [
+        "AC-11",
+        "AC-14",
+        "AC-20",
+        "AC-21"
+      ],
+      "acceptance_criteria": [
+        "Config parses GROUP_DM_MAX_PARTICIPANTS (default 16, validated >= 2) and wires it into Chat and RequestLayer.",
+        "DirectLookupLimiter (10/60s sliding window, 4096 account capacity, atomic multi-token check_and_consume(actor, tokens)) is shared via Arc between auth_http::router (Spec 005 direct invites) and Chat/RequestLayer (Spec 006 DM/group-DM username lookups).",
+        "AccessState and access barrier generalize ScopeKey to Community(Uuid), Conversation(Uuid), and Accounts(Vec<Uuid>) with scope_transaction locking communities, conversations, or sorted accounts FOR NO KEY UPDATE; AccessEntry::refresh unions dm_conversation_ids into visible_conversation_ids without adding thread IDs.",
+        "HistoryCache implements version-safe insert_messages (highest-version-wins), apply_edit, apply_delete, reconcile_page, and clear_conversation with unit tests proving stale SQL reads or out-of-order events never resurrect deleted or pre-edit bodies.",
+        "snapshot::build emits categories[], conversations[] (channels, DMs, group DMs, and threads whose parent is visible, with all Spec 006 fields), participants[] for active DMs/group DMs, category + channel role_scopes[], and users[] including DM/group-DM peers.",
+        "Audience, allows_lists, allows_event, resync_required, Target, request_dedup stored envelopes (recording access_conversation_id with pre-006 fallback), and first_leave exemption (CommunityLeft and GroupDmLeft) all support categories, DMs, group DMs, threads, and message edit/delete events.",
+        "execute_request routes all 16 new requests through RequestLayer child modules request/channels.rs, request/dms.rs, and request/threads_messages.rs (created as compiling stubs) and exposes shared WebSocket/PG test helpers in chat/test_support.rs so t4, t5, and t6 can implement in parallel without file collisions."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test --workspace --locked",
+        "cargo test -p server --locked -- --ignored"
+      ],
+      "body": "## Goal\nBuild all shared Spec 006 server infrastructure — generalized `ScopeKey` access barrier, snapshot projection, write-time authorization, `request_dedup` targets, version-safe `HistoryCache`, shared `DirectLookupLimiter`, `GROUP_DM_MAX_PARTICIPANTS` config, and clean child-module dispatch seams — so the three feature handler tasks (`spec006-t4`, `spec006-t5`, `spec006-t6`) can execute in parallel with zero file overlap.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §4.2, §4.3, §5.1–§5.3 (Flow B & HistoryCache), §8\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §2 (items 5–7), §6 (AC-11, AC-14, AC-20, AC-21)\n\n## Required Implementation & Settled Contracts\n1. **Config (`server/src/config.rs`):**\n   - Add `pub group_dm_max_participants: usize` parsed from `GROUP_DM_MAX_PARTICIPANTS` (default `16`, error if `< 2`). Add unit tests for default, valid override, and invalid `< 2`.\n2. **Shared `DirectLookupLimiter` (`server/src/throttle.rs`, `server/src/auth_http.rs`, `server/src/main.rs`, `server/src/chat.rs`):**\n   - Implement `pub struct DirectLookupLimiter` (60s sliding window, capacity 10/min per `account_id`, bounded at 4,096 accounts):\n     - `pub fn new() -> Self`\n     - `pub fn check_and_consume(&self, actor: Uuid, tokens: usize) -> Result<(), u64>` (returns `retry_after_ms` on `Err`; if `tokens == 0` → `Ok(())`; prunes entries older than 60s; atomic check: if `attempts.len() + tokens > 10`, consumes **0** tokens and returns `Err(retry_after_ms)` from `attempts[attempts.len() + tokens - 10]`; else pushes `tokens` timestamps).\n   - Instantiate once in `main.rs` as `Arc<DirectLookupLimiter>` and pass to both `auth_http::router` (replacing `AuthState::direct_limit` for Spec 005 direct invites, calling `check_and_consume(actor, 1)`) and `Chat` → `RequestLayer` (with default constructor in tests).\n3. **Generalized `ScopeKey` access barrier (`server/src/chat/access.rs`):**\n   - Define `pub(super) enum ScopeKey { Community(Uuid), Conversation(Uuid), Accounts(Vec<Uuid>) }`.\n   - Update `AccessState.stale_scope: Option<ScopeKey>` and `scope_transaction(pool, scope: &ScopeKey)`:\n     - `Community(id)` → `SELECT id FROM communities WHERE id = $1 FOR NO KEY UPDATE`\n     - `Conversation(id)` → `SELECT id FROM conversations WHERE id = $1 FOR NO KEY UPDATE`\n     - `Accounts(ids)` → `SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE` (verifying `rows.len() == ids.len()`, omitting `deleted_at IS NULL` so soft-deleted accounts never block reconciliation).\n   - Update `AccessEntry::refresh` so `visible_conversation_ids = { id | channel_permissions[id] & VIEW_CHANNEL != 0 } ∪ policy.dm_conversation_ids` (never inserting thread IDs).\n   - Update `AccessBarrier` / `mark_stale` / `reconcile` to carry `&ScopeKey`.\n4. **Version-safe `HistoryCache` (`server/src/chat/history_cache.rs`):**\n   - `insert_messages(conversation, messages)`: only overwrite `entry.messages[msg.seq]` if absent or `msg.version > existing.version`.\n   - `apply_edit(conversation, message: &Message)`: if conversation is cached and `entry.messages.get_mut(&message.seq)` matches `message.message_id` with `message.version > existing.version`, replace it (never insert into an uncached conversation).\n   - `apply_delete(conversation, message_id: Uuid, seq: i64, deleted_at: &str, version: i64)`: if cached and matching `message_id` with `version > existing.version`, set `body = None`, `deleted_at = Some(...)`, `version`.\n   - `reconcile_page(conversation, rows: &mut [Message])`: merge any higher cached `version` back into `rows` after inserting SQL rows.\n   - `clear_conversation(conversation: Uuid)`: remove cached entry (used on channel delete / emptied group DM / uncertain commit).\n5. **Generalized `Audience` & `snapshot::build` (`server/src/chat/snapshot.rs`):**\n   - Generalize `Audience` per `DESIGN.md §5.2`: `Conversation { entity: Uuid, access: Uuid }`, `Category { community: Uuid, entity: Uuid }`, `ReadState { conversation: Uuid, access: Uuid, owner: Uuid }`, plus existing variants.\n   - Update `snapshot::build` to emit:\n     - `categories[]` (active categories in caller's communities ordered by `(position, id)`)\n     - `conversations[]` (active visible channels, active DMs/group DMs, and active threads where `parent_id` is visible, with all Spec 006 fields and `last_seq` via `LEFT JOIN message_sequences s ON s.conversation_id = c.id`)\n     - `participants[]` (active `conversation_participants` for caller's active DMs/group DMs)\n     - `role_scopes[]` (active channel scopes matching active channels AND active category scopes matching active categories)\n     - `users[]` (self + all active accounts in `policy.peers`, which now includes DM/group-DM co-participants).\n6. **Write-time authorization & dispatch scaffolding (`server/src/chat/v2.rs`, `server/src/chat/request.rs`):**\n   - Update `allows_lists`, `allows_event`, and `resync_required` per `DESIGN.md §5.2` (`categories[]`, thread `parent_id` check, `category_*`, `conversation_*`, `message_created`/`message_updated`/`message_deleted`, `participant_*`).\n   - Update `Target` and `request_dedup` stored envelopes (`{\"conversation_id\": ..., \"access_conversation_id\": ..., \"response\": ...}` with pre-006 fallback to `conversation_id`), validating all Spec 003/005/006 `ServerMessage` variants in `Target::stored`.\n   - Generalize `recover_unknown` to accept `ScopeKey`.\n   - Extend `first_leave` exemption in `execute_request` to cover both `ServerMessage::CommunityLeft` and `ServerMessage::GroupDmLeft`.\n   - Route all 16 new mutating `ClientMessage` variants through `execute_request` (rate-limited by `RequestLimiter`, UUIDv7 `request_id` checked) into three child modules declared in `server/src/chat/request.rs`:\n     - `mod channels;` (`server/src/chat/request/channels.rs`): `RequestLayer::handle_channel_category(&self, access_registry, account, request) -> ...`\n     - `mod dms;` (`server/src/chat/request/dms.rs`): `RequestLayer::handle_dm(&self, access_registry, account, request) -> ...`\n     - `mod threads_messages;` (`server/src/chat/request/threads_messages.rs`): `RequestLayer::handle_thread_or_message_edit(&self, access_registry, account, request) -> ...`\n     Create each child file with a compiling stub so `t4`, `t5`, and `t6` own their respective files exclusively.\n   - Extract/re-export shared `#[cfg(test)]` WebSocket/PG test harness helpers from `v2.rs` into `server/src/chat/test_support.rs` (`pub(super)`) so `t4`, `t5`, `t6`, and `t9` can write full live-connection PG integration tests without editing `v2.rs`.\n\n## Acceptance Criteria\n- Unit & PG tests cover: `Config::group_dm_max_participants`, `DirectLookupLimiter` (sliding window, atomic multi-token rejection consuming 0 tokens, retry_after_ms calculation, shared across HTTP + Chat), `HistoryCache` (version monotonicity, edit/delete/reconcile_page, uncached no-op), `ScopeKey::{Community, Conversation, Accounts}` reconciliation, `snapshot::build` emitting categories/DMs/threads/participants/DM peer `users[]`, `allows_lists`/`allows_event` for threads/categories/message edits/deletes, and `Target::stored` for all new response variants.\n- All verification commands pass cleanly."
+    },
+    {
+      "id": "spec006-t4",
+      "title": "Implement category, channel, and set_role_scope request handlers",
+      "assignee": "default",
+      "parents": [
+        "spec006-t3"
+      ],
+      "priority": 80,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "server/src/chat/request/channels.rs"
+      ],
+      "covers_ac": [
+        "AC-5",
+        "AC-6",
+        "AC-7",
+        "AC-8",
+        "AC-9"
+      ],
+      "acceptance_criteria": [
+        "create_category, update_category, delete_category, create_channel, update_channel, delete_channel, and set_role_scope are implemented in server/src/chat/request/channels.rs strictly following the DESIGN.md §5.1 lock DAG and §5.3 Flow A.",
+        "Tri-state update_channel.category_id handles Patch::Absent (unchanged), Patch::Null (uncategorize), and Patch::Value(cat_id) (move to active same-community category), with distinct request_dedup canonical hashes.",
+        "set_role_scope enforces CHANNEL_BITS-only validation, rejects Owner target (bad_request), enforces symmetric grant+revoke anti-escalation via chat_core::rbac::Community::can_set_role_scope, permits Mod self-lockout, and soft-deletes active role_scopes on permissions: [] (emitting role_scope_removed, no-op if absent).",
+        "delete_category moves active channels to category_id = NULL (bumping versions, emitting conversation_upserted), soft-deletes category role_scopes (emitting role_scope_removed), and runs AccessBarrier with ScopeKey::Community.",
+        "delete_channel soft-deletes the channel, all active child threads, and channel role_scopes, runs AccessBarrier with ScopeKey::Community, clears HistoryCache for channel + threads, and allows renaming/deleting #general cleanly.",
+        "Duplicate active channel or category names (case-insensitive) return ErrorCode::Conflict; unauthorized actors and outsiders receive ErrorCode::Forbidden without existence leaks.",
+        "Real-PostgreSQL WebSocket integration tests inside server/src/chat/request/channels.rs verify AC-5, AC-6, AC-7, AC-8, and AC-9."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test -p server --locked request::channels",
+        "cargo test -p server --locked -- --ignored request::channels"
+      ],
+      "body": "## Goal\nImplement all 7 category, channel, and `role_scopes` mutating request handlers in `server/src/chat/request/channels.rs` along with comprehensive real-PostgreSQL WebSocket integration tests.\n\n## File Ownership Boundary (Parallel-Safe)\nModify **only** `server/src/chat/request/channels.rs` (using the `RequestLayer::handle_channel_category` seam and `chat::test_support` helpers established in `spec006-t3`). Do not modify `dms.rs`, `threads_messages.rs`, `v2.rs`, or `chat-core/`.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §3.1, §4.3, §4.4, §5.1, §5.3 (Flow A), §6.1, §6.2\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §3.1, §6 (AC-5–AC-9)\n\n## Required Implementation\nImplement `RequestLayer::handle_channel_category` strictly obeying the global lock hierarchy (Level 0 `request_dedup` → Level 1 `communities FOR NO KEY UPDATE` → Level 2 `categories` → `conversations` → `roles` → `role_scopes` in ascending ID order → Level 5 `AccessBarrier`):\n1. **`create_category`:** Community-scoped `MANAGE_CHANNELS`; validate `valid_name` and `access_mode` (`\"community\" | \"scoped\"`, default `\"community\"`); `INSERT INTO categories` (catch `23505` on `categories_active_name` → `conflict`); emit `category_upserted` (`Audience::Category`). No `AccessBarrier` needed (0 channels).\n2. **`update_category`:** Resolve `community_id`, lock `communities FOR NO KEY UPDATE`, lock category `FOR UPDATE` (outsider → `forbidden`, member + missing → `not_found`); check effective `MANAGE_CHANNELS` via `category_permissions`; validate fields; no-op returns existing without bumping version or emitting event; if `access_mode` changed, acquire `AccessBarrier` for active community members with `ScopeKey::Community(cid)`, commit, refresh `AccessState`; emit `category_upserted`.\n3. **`delete_category`:** Community-scoped `MANAGE_CHANNELS`; lock category `FOR UPDATE`, active child channels `ORDER BY id FOR UPDATE`, active category `role_scopes ORDER BY id FOR UPDATE`; soft-delete category, set `category_id = NULL` on active channels (`RETURNING` new versions), soft-delete category `role_scopes`; run `AccessBarrier` (`ScopeKey::Community(cid)`), commit, refresh `AccessState`; emit `category_removed`, `role_scope_removed` (each), `conversation_upserted` (each moved channel).\n4. **`create_channel`:** Community-scoped `MANAGE_CHANNELS`; validate `valid_name` and `access_mode`; if `category_id` is `Some`, verify active category in `community_id` (`not_found` otherwise); `INSERT INTO conversations (kind='channel', ...)` (catch `23505` on `conversations_active_channel_name` → `conflict`); run `AccessBarrier` (`ScopeKey::Community(cid)`), commit, refresh `AccessState`; emit `conversation_upserted` (`Audience::Conversation { entity: id, access: id }`).\n5. **`update_channel`:** Resolve `community_id`, lock `communities FOR NO KEY UPDATE`, lock channel `FOR UPDATE` (`kind = 'channel' AND deleted_at IS NULL`); verify effective `MANAGE_CHANNELS` via `channel_permissions`; if `category_id` changes (`Patch::Null` or `Patch::Value(new_cat)` differing from current), verify community-scoped `MANAGE_CHANNELS` OR effective `MANAGE_CHANNELS` on both old and new scopes, and verify `new_cat` is an active category in `community_id` (`not_found`); apply `name`, `category_id`, `position`, `access_mode`, `archived` (`true` → `coalesce(archived_at, now())`, `false` → `NULL`); no-op returns current without version bump/event; if `access_mode` or `category_id` changed, run `AccessBarrier` (`ScopeKey::Community(cid)`); emit `conversation_upserted`.\n6. **`delete_channel`:** Community-scoped `MANAGE_CHANNELS` (no special-case protection for `#general`); lock channel `FOR UPDATE`, active child threads `ORDER BY id FOR UPDATE`, active channel `role_scopes ORDER BY id FOR UPDATE`; soft-delete all three; run `AccessBarrier` (`ScopeKey::Community(cid)`), commit, refresh `AccessState`, call `history_cache.clear_conversation` for channel and each deleted thread; emit `role_scope_removed` (each), `conversation_removed` (each child thread with `access = channel_id`, and channel itself).\n7. **`set_role_scope`:** Validate `permissions` via `parse_permission_names` and require `mask & !CHANNEL_BITS == 0` (`bad_request`); lock `communities FOR NO KEY UPDATE`, lock target `role FOR UPDATE` (missing → `not_found`, `system_kind == 'owner'` → `bad_request`); verify target active `category` or active `channel` in `community_id` (`not_found`); compute actor's `scope_authority` and existing `old_mask`; check `community.can_set_role_scope(...)` (`forbidden` if false); if `new_mask == 0`, soft-delete active `role_scopes` row (no-op if absent); else upsert `role_scopes (ON CONFLICT (role_id, scope_type, scope_id) DO UPDATE SET permissions = $new, deleted_at = NULL)`; if changed, run `AccessBarrier` (`ScopeKey::Community(cid)`), commit, refresh `AccessState`, emit `role_scope_upserted` or `role_scope_removed`.\n\n## Acceptance Criteria\n- Real-PG WebSocket integration tests in `request/channels.rs` cover: Owner & Mod CRUD + reorder + archive/unarchive + move category / `category_id: null` + User/outsider `forbidden` (AC-5); `set_role_scope` grant/update/clear/`Owner` reject/community-bit reject/anti-escalation/Mod self-lockout (AC-6); private `scoped` & read-only channels across channel and category scopes + category `access_mode = 'scoped'` gate + Owner override (AC-7); `delete_category` moving channels to uncategorized & resnapshotting + `delete_channel` cascading soft-delete to seeded child threads & scopes and revoking live access (AC-8); renaming and deleting `#general` cleanly + duplicate case-insensitive active channel & category names returning `conflict` and allowing reuse after soft-delete (AC-9); `request_dedup` idempotency and `Patch::Absent` vs `Patch::Null` conflict detection.\n- All verification commands pass cleanly."
+    },
+    {
+      "id": "spec006-t5",
+      "title": "Implement 1:1 DM and group DM request handlers and peer sync",
+      "assignee": "default",
+      "parents": [
+        "spec006-t3"
+      ],
+      "priority": 80,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "server/src/chat/request/dms.rs"
+      ],
+      "covers_ac": [
+        "AC-10",
+        "AC-11",
+        "AC-12",
+        "AC-13",
+        "AC-14",
+        "AC-21"
+      ],
+      "acceptance_criteria": [
+        "create_dm, create_group_dm, update_group_dm, add_group_dm_member, and leave_group_dm are implemented in server/src/chat/request/dms.rs strictly following DESIGN.md §5.1 lock DAG and §5.3 Flow C.",
+        "create_dm locks sorted [min(a,b), max(a,b)] accounts FOR NO KEY UPDATE with ScopeKey::Accounts, deduplicates repeated and concurrent A<->B creations idempotently (dm_ready without resnapshot when existing), allows 0-community accounts (OQ-4), rejects self-DM (bad_request) and unknown/deleted targets (not_found).",
+        "Exact-username lookups use the shared DirectLookupLimiter (1 token per username entry, 0 per account_id, max 10 username entries per create_group_dm, returning rate_limited + retry_after_ms and sharing the 10/min bucket with Spec 005 direct invites per OQ-5).",
+        "create_group_dm enforces 2..=group_dm_max_participants distinct non-self active accounts; update_group_dm supports tri-state Patch<String> name; add_group_dm_member enforces cap (conflict), idempotent existing member, and reactivates previously left members with full history.",
+        "leave_group_dm soft-deletes participant row, soft-deletes group DM + active child threads and clears HistoryCache when 0 active participants remain, runs AccessBarrier across all former + remaining members (pruning non-community peers from AccessState.peers), and delivers group_dm_left via first_leave while subsequent replays return forbidden.",
+        "Real-PostgreSQL WebSocket (and shared HTTP/WS limiter) integration tests inside server/src/chat/request/dms.rs verify AC-10, AC-11, AC-12, AC-13, AC-14, and ScopeKey::Accounts uncertain-commit reconciliation."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test -p server --locked request::dms",
+        "cargo test -p server --locked -- --ignored request::dms"
+      ],
+      "body": "## Goal\nImplement all 5 DM and group DM mutating request handlers in `server/src/chat/request/dms.rs` along with comprehensive real-PostgreSQL WebSocket and rate-limit integration tests.\n\n## File Ownership Boundary (Parallel-Safe)\nModify **only** `server/src/chat/request/dms.rs` (using the `RequestLayer::handle_dm` seam, `DirectLookupLimiter`, `group_dm_max_participants`, `ScopeKey::{Accounts, Conversation}`, and `chat::test_support` helpers established in `spec006-t3`). Do not modify `channels.rs`, `threads_messages.rs`, `v2.rs`, or `chat-core/`.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §4.3, §4.4, §5.1, §5.3 (Flow B & Flow C), §6.1, §6.2\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §3.2, §6 (AC-10–AC-14, AC-21)\n\n## Required Implementation\nImplement `RequestLayer::handle_dm` strictly obeying the global lock hierarchy (`create_dm`/`create_group_dm` lock Level 3 `accounts ORDER BY id FOR NO KEY UPDATE` and never lock `communities` or pre-existing `conversations`; `update_group_dm`/`add_group_dm_member`/`leave_group_dm` lock Level 1 `conversations FOR NO KEY UPDATE` → Level 2 `conversation_participants ORDER BY account_id FOR UPDATE` → child threads → Level 3 `accounts` → Level 5 `AccessBarrier`):\n1. **`create_dm`:**\n   - Validate exact one of `target_account_id` or `username` (`bad_request`). If `username`, call `direct_lookup.check_and_consume(actor, 1)` (`rate_limited` + `retry_after_ms`) and normalize via `auth::normalize_username` (invalid syntax → `not_found`).\n   - Resolve active target account (`deleted_at IS NULL`; missing → `not_found`). Reject `target_id == actor` (`bad_request`). Allow 0-community active accounts (OQ-4).\n   - Sort `pair = (min(actor, target_id), max(actor, target_id))`; lock `accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE` and verify both are active (`not_found` otherwise).\n   - Query existing active DM by `(dm_pair_a, dm_pair_b)`. If found: store `request_dedup` with `access_conversation_id = conv.id`, commit, return `dm_ready` (no `AccessBarrier`, no resnapshot, no events).\n   - If not found: insert `conversations (kind='dm', dm_pair_a, dm_pair_b, created_by_account_id)` + 2 `conversation_participants` rows → store `request_dedup` → acquire `AccessBarrier` for `[pair.0, pair.1]` with `ScopeKey::Accounts(vec![pair.0, pair.1])` → commit → refresh `AccessState` → emit `conversation_upserted`, `participant_upserted` ×2, `user_upserted` ×2.\n2. **`create_group_dm`:**\n   - Validate optional `name` (`valid_name`), non-empty `members`, each `AccountTarget` has exact one of `account_id` or `username`, `1 + members.len() <= group_dm_max_participants` (`bad_request`).\n   - Count `username` entries: if `> 10` → `bad_request`; else consume via `direct_lookup.check_and_consume(actor, username_count)` (`rate_limited` + `retry_after_ms`).\n   - Resolve every active target (`not_found` if any unknown/deleted/invalid syntax); reject if `actor` is in targets or any resolved `account_id` duplicates (`bad_request`).\n   - Let `all = sorted([actor, ...targets])`; lock `accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE` and re-verify all active.\n   - Insert `conversations (kind='group_dm', name, created_by_account_id)` + `conversation_participants` for all → store `request_dedup` → `AccessBarrier` for `all` with `ScopeKey::Accounts(all)` → commit → refresh `AccessState` → emit `conversation_upserted`, `participant_upserted` ×N, `user_upserted` ×N.\n3. **`update_group_dm`:**\n   - Validate `name` (`Patch::Value(s)` via `valid_name`). Lock `conversations WHERE id = $1 AND kind = 'group_dm' AND deleted_at IS NULL FOR NO KEY UPDATE`; verify `actor` is active participant (`forbidden` otherwise). Apply `Absent`/`Null`/`Value`; if changed, update and emit `conversation_upserted`.\n4. **`add_group_dm_member`:**\n   - Validate exact one of `account_id` or `username`; if `username`, consume 1 token from `direct_lookup`.\n   - Lock group DM conversation `FOR NO KEY UPDATE` → lock `conversation_participants ORDER BY account_id FOR UPDATE` → verify `actor` is active participant (`forbidden` otherwise) → resolve & lock active target `accounts FOR NO KEY UPDATE` (`not_found` otherwise).\n   - If target is already active participant → idempotent no-op returning `group_dm_member_added` without version bump or events.\n   - If active participant count `>= group_dm_max_participants` → return `conflict` (also holds when cap was lowered below existing size).\n   - Upsert `conversation_participants ... ON CONFLICT (conversation_id, account_id) DO UPDATE SET deleted_at = NULL, joined_at = now()` → `AccessBarrier` for `sorted(active ∪ {target})` with `ScopeKey::Conversation(conv_id)` → commit → refresh `AccessState` → emit `participant_upserted` and `user_upserted` (for `target`).\n5. **`leave_group_dm`:**\n   - Lock group DM conversation `FOR NO KEY UPDATE` → lock `conversation_participants ORDER BY account_id FOR UPDATE` → verify `actor` is active participant (`forbidden` otherwise).\n   - Soft-delete actor's row (`deleted_at = now()`). If 0 active participants remain, lock active child threads `ORDER BY id FOR UPDATE`, soft-delete child threads and the group DM conversation in the same transaction.\n   - Run `AccessBarrier` for `sorted(remaining ∪ {actor})` with `ScopeKey::Conversation(conv_id)` → commit → refresh `AccessState` → if deleted, `history_cache.clear_conversation` for group + deleted threads → emit `participant_removed` (and `conversation_removed` for group + threads if deleted).\n   - Caller receives `group_dm_left` on initial response (`first_leave`); subsequent dedup replays and `request_status` return `forbidden`.\n\n## Acceptance Criteria\n- Real-PG WebSocket integration tests in `request/dms.rs` cover: `create_dm` by `account_id` & normalized `username`, self-DM `bad_request`, unknown/deleted `not_found`, 0-community accounts, repeated & concurrent `A<->B` idempotent dedup, `ScopeKey::Accounts` reconciliation (AC-10, AC-21); shared 10/min rate limit across Spec 005 direct invites & Spec 006 DM/group-DM lookups + atomic multi-token rejection + `>10` usernames `bad_request` + 0 tokens for `account_id` (AC-11); `create_group_dm`, `update_group_dm` tri-state name, `add_group_dm_member` cap `conflict`/idempotent/re-add with history, lowered-cap behavior, non-participant `forbidden` (AC-12); last-member leave soft-deleting group DM + seeded child threads (AC-13); non-community peer `users[]`/`user_upserted`, peer pruning on leave, `first_leave` delivery + replay `forbidden` (AC-14).\n- All verification commands pass cleanly."
+    },
+    {
+      "id": "spec006-t6",
+      "title": "Implement thread, message edit/delete, and generalized send/history handlers",
+      "assignee": "default",
+      "parents": [
+        "spec006-t3"
+      ],
+      "priority": 80,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "server/src/chat/request/threads_messages.rs",
+        "server/src/chat/request.rs (send_message generalization only)",
+        "server/src/chat/v2.rs (history_page and history_rows generalization only)"
+      ],
+      "covers_ac": [
+        "AC-15",
+        "AC-16",
+        "AC-17",
+        "AC-18",
+        "AC-19",
+        "AC-20"
+      ],
+      "acceptance_criteria": [
+        "create_thread, archive_thread, edit_message, and delete_message are implemented in server/src/chat/request/threads_messages.rs strictly following DESIGN.md §5.1 lock DAG and §5.3 Flows D & E.",
+        "create_thread validates send permission on non-archived top-level parent, rejects nested threads (bad_request), archived parents (forbidden), missing/deleted parent_message_id via messages::message_active_in_conversation (not_found), and duplicate active threads (conflict), without mutating AccessState or triggering resnapshots.",
+        "archive_thread enforces creator / moderate_messages (channel threads) / active participant (DM & group DM threads) authorization, rejects unarchiving when parent channel is archived (forbidden), and is idempotent when already in target state.",
+        "edit_message enforces author-only, conversation visibility, non-archived target & parent, valid_body, updates HistoryCache via apply_edit, emits message_updated (routed via parent_id for threads), and is a no-op on identical body.",
+        "delete_message enforces author or moderate_messages (channel/channel-thread only; author-only in DMs/group DMs), allows author and moderator deletion in archived channels/threads (OQ-3), preserves contiguous seq with body = NULL, updates HistoryCache via apply_delete, emits message_deleted, is idempotent on already-deleted messages, and leaves any attached thread intact when deleting parent_message_id.",
+        "send_message and history_page/history_rows work uniformly across channels, DMs, group DMs, and threads, enforce archived_at on send_message (target and parent), use generalized ScopeKey on uncertain commit, and call HistoryCache::reconcile_page on SQL reads.",
+        "Real-PostgreSQL WebSocket integration tests inside server/src/chat/request/threads_messages.rs verify AC-15, AC-16, AC-17, AC-18, AC-19, and AC-20."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test -p server --locked request::threads_messages",
+        "cargo test -p server --locked -- --ignored request::threads_messages"
+      ],
+      "body": "## Goal\nImplement thread creation/archiving (`create_thread`, `archive_thread`), message editing/soft-deletion (`edit_message`, `delete_message`), and generalize `send_message` and `history_page`/`history_rows` to operate uniformly across channels, DMs, group DMs, and threads with version-safe `HistoryCache` reconciliation.\n\n## File Ownership Boundary (Parallel-Safe)\nModify **only**:\n- `server/src/chat/request/threads_messages.rs` (new handlers + real-PG WebSocket integration tests using `chat::test_support`)\n- `send_message` in `server/src/chat/request.rs`\n- `history_page` / `history_rows` in `server/src/chat/v2.rs`\nDo not modify `channels.rs`, `dms.rs`, `chat-core/`, or `web/`.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §5.1–§5.3 (Flows D & E, HistoryCache), §6.1, §6.2\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §3.3, §3.4, §6 (AC-15–AC-20)\n\n## Required Implementation\n1. **`create_thread` (`request/threads_messages.rs`):**\n   - Validate `valid_name(&name)` (`bad_request`).\n   - Inside tx (`request_dedup` reserved): read parent `(kind, community_id, archived_at, deleted_at)`. If missing/deleted → `forbidden`. If `parent.kind == 'thread'`, check whether caller can see `parent.parent_id`: visible → `bad_request` (no nesting), outsider → `forbidden`.\n   - Acquire scope lock (`Community(cid)` for channel, `Conversation(parent_id)` for DM/group DM) `FOR NO KEY UPDATE`, lock parent `FOR SHARE` (re-check active & `archived_at.is_none()` → `forbidden` if archived).\n   - Check `policy.can_send(parent_id)` (`forbidden` if false).\n   - Cross messaging boundary via `messages::message_active_in_conversation(&mut tx, parent_id, parent_message_id)` (`not_found` if false).\n   - `INSERT INTO conversations (id, kind='thread', community_id, parent_id, parent_message_id, name, created_by_account_id)` (catch `23505` on `conversations_active_thread_message` → `conflict`).\n   - Store `request_dedup` with `{\"conversation_id\": thread_id, \"access_conversation_id\": parent_id, \"response\": thread_created}`. Commit without `AccessBarrier` (zero `AccessState` mutation or resnapshot). Emit `conversation_upserted` with `Audience::Conversation { entity: thread_id, access: parent_id }`.\n2. **`archive_thread` (`request/threads_messages.rs`):**\n   - Read target `(kind, community_id, parent_id)`. Missing → `forbidden`; if `kind <> 'thread'`, return `bad_request` if caller can see it else `forbidden`.\n   - Acquire scope lock (`Community(cid)` or `Conversation(parent_id)`) `FOR NO KEY UPDATE`, lock parent `FOR SHARE` (active), lock thread `FOR UPDATE` (active).\n   - Authorize: `policy.visible(parent_id)` required; channel thread requires `thread.created_by_account_id == Some(actor)` OR `MODERATE_MESSAGES` on parent channel; DM/group-DM thread permits any active participant. Reject unarchiving (`archived == false`) if `parent.archived_at.is_some()` (`forbidden`).\n   - Idempotent no-op if `archived == thread.archived_at.is_some()`. Else update `archived_at`, commit, emit `conversation_upserted` (`Audience::Conversation { entity: thread_id, access: parent_id }`).\n3. **`edit_message` (`request/threads_messages.rs`):**\n   - Validate `chat_core::valid_body(&body)` (`bad_request`).\n   - Resolve `(kind, community_id, parent_id)` and `access_id = parent_id.unwrap_or(conversation_id)`; acquire scope lock (`Community(cid)` or `Conversation(access_id)`) `FOR NO KEY UPDATE`; lock target (and parent if thread) `FOR SHARE`; verify active & `policy.visible(access_id)` & neither target nor parent is archived (`forbidden`).\n   - Call `messages::edit_v2(&mut tx, conversation_id, message_id, actor, &body)` (`NotFound` → `not_found`, `Forbidden` → `forbidden`).\n   - Store `request_dedup` (`access_conversation_id = access_id`), commit (with `recover_unknown` on uncertain commit). If `Updated(msg)`: `history_cache.apply_edit(conversation_id, &msg)` and emit `message_updated` (`Audience::Conversation { entity: conversation_id, access: access_id }`).\n4. **`delete_message` (`request/threads_messages.rs`):**\n   - Resolve `(kind, community_id, parent_id)` and `access_id = parent_id.unwrap_or(conversation_id)`; acquire scope lock `FOR NO KEY UPDATE`; lock target (and parent if thread) `FOR SHARE`; verify active & `policy.visible(access_id)` (archived conversations/threads ARE allowed per OQ-3).\n   - Compute `can_moderate = community_id.is_some() && policy.channel_permissions.get(&access_id).is_some_and(|m| m & MODERATE_MESSAGES != 0)` (always `false` for DMs/group DMs and DM threads).\n   - Call `messages::delete_v2(&mut tx, conversation_id, message_id, actor, can_moderate)` (`NotFound` → `not_found`, `Forbidden` → `forbidden`).\n   - Store `request_dedup` (`access_conversation_id = access_id`), commit (with `recover_unknown`). If `Deleted { seq, deleted_at, version }`: `history_cache.apply_delete(conversation_id, message_id, seq, &deleted_at, version)` and emit `message_deleted` (`Audience::Conversation { entity: conversation_id, access: access_id }`). Never touch `conversations` (Decision 013).\n5. **Generalize `send_message` (`request.rs`) & `history_page`/`history_rows` (`v2.rs`):**\n   - `send_message`: resolve `access_id = parent_id.unwrap_or(conversation_id)`, acquire scope lock (`Community(cid)` or `Conversation(access_id)`), lock target + parent `FOR SHARE`, verify active and `archived_at IS NULL` on both, check `policy.can_send(access_id)`, call `messages::append_v2`, store `access_conversation_id = access_id` in `request_dedup`, use generalized `ScopeKey` in `recover_unknown`, emit `message_created` with `Audience::Conversation { entity: conversation_id, access: access_id }`.\n   - `history_page` / `history_rows`: resolve `access_id = parent_id.unwrap_or(conversation_id)` for write-time `Target::Conversation(access_id)` check, allow reading archived conversations/threads, call `history_cache.reconcile_page(conversation_id, &mut rows)` after inserting SQL rows so stale reads never resurrect deleted/pre-edit bodies.\n\n## Acceptance Criteria\n- Real-PG WebSocket integration tests in `request/threads_messages.rs` cover: `create_thread` on channels/DMs/group DMs, nested `bad_request`, archived parent `forbidden`, missing/deleted `parent_message_id` `not_found`, duplicate `conflict` (AC-15); thread creation does NOT bump `AccessState.epoch` or emit resnapshot, and revoking parent access immediately cuts off thread live events, history, and dedup/status replays at write time (AC-16); `archive_thread` authz & parent-archived unarchive rejection, archived channel/thread rejecting `send_message`/`edit_message` while keeping history, deleting `parent_message_id` leaving thread intact (AC-17); `edit_message` author-only, identical-body no-op, concurrent edit+delete race (AC-18); `delete_message` author & `moderate_messages` (channel only), archived self-delete, contiguous `seq`, idempotent repeat (AC-19); uniform ordering, `request_dedup`, `request_status`, `history` paging, and `HistoryCache` version reconciliation across channels, DMs, group DMs, and threads (AC-20).\n- All verification commands pass cleanly."
+    },
+    {
+      "id": "spec006-t7",
+      "title": "Extend chat-core BrowserClient for multi-conversation and thread panels",
+      "assignee": "default",
+      "parents": [
+        "spec006-t1"
+      ],
+      "priority": 85,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "chat-core/src/v2/retry.rs",
+        "chat-core/src/v2/browser.rs"
+      ],
+      "covers_ac": [
+        "AC-20",
+        "AC-22"
+      ],
+      "acceptance_criteria": [
+        "PendingRequests replaces single-target retain_target(Option<Uuid>) with retain_targets(&BTreeSet<Uuid>) and adds delivery_view_for(conversation_id) so switching channels or opening threads preserves in-flight sends across conversations.",
+        "BrowserClient replaces single-conversation message storage with caches: BTreeMap<Uuid, ConversationCache> bounded to 32 conversations via LRU while pinning active_conversation and active_thread.",
+        "BrowserClient tracks active_conversation (top-level channel/DM/group DM) and active_thread (child thread of active_conversation) simultaneously, clearing active_thread when switching top-level conversations or when access is revoked.",
+        "MessageUpdated, MessageDeleted, and HistoryPage reconcile messages via highest-version-wins so out-of-order events or stale history pages never resurrect deleted or pre-edit bodies.",
+        "Thread reply counts derive in O(1) from reducer.state.last_seq(thread_id) and active threads are indexed by parent_message_id for message thread chips.",
+        "Permission-derived UI flags (can_manage_channels, per-channel can_send/can_moderate, per-message can_edit/can_delete/can_start_thread, per-thread can_archive) are computed directly via chat_core::rbac, and DM navigation works for 0-community accounts (OQ-4).",
+        "Generalized Mutation command tracker handles all Spec 005 + Spec 006 mutating commands with retry, 1-hour expiry, and request_status reconciliation; WASM methods select_conversation, open_thread, close_thread, load_older, send_to, command, and view compile cleanly for wasm32-unknown-unknown."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy -p chat-core --all-targets --locked -- -D warnings",
+        "cargo test -p chat-core --locked",
+        "cargo build -p chat-core --target wasm32-unknown-unknown --release --locked"
+      ],
+      "body": "## Goal\nUpgrade `chat-core`'s `PendingRequests` (`retry.rs`) and `BrowserClient` (`browser.rs`) to manage multiple conversations + an open thread side panel simultaneously, reconcile message edits/deletes via highest-`version`-wins, compute all permission flags via `chat_core::rbac`, and expose a clean WASM API for SolidJS.\n\n## File Ownership Boundary (Parallel-Safe)\nModify **only** `chat-core/src/v2/retry.rs` and `chat-core/src/v2/browser.rs`. Runs completely in parallel with the server track (`spec006-t2`..`spec006-t6`).\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §3.1, §4.2–§4.4, §6.2, §7.1\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §1 (Decision 025), §3.5, §6 (AC-20, AC-22)\n\n## Required Implementation & Settled WASM/View Contract (Consumed by `spec006-t8`)\n1. **`PendingRequests` (`chat-core/src/v2/retry.rs`):**\n   - Replace `retain_target(Option<Uuid>)` with `retain_targets(&BTreeSet<Uuid>)` retaining in-flight sends for any currently accessible conversation or thread.\n   - Add `delivery_view_for(conversation_id: Uuid)` so the main pane and open thread panel each render their own pending/failed/retrying send indicators independently.\n2. **Multi-conversation + thread state (`chat-core/src/v2/browser.rs`):**\n   - Replace single-conversation message buffer with `caches: BTreeMap<Uuid, ConversationCache>` bounded at 32 entries via LRU eviction (always pinning `active_conversation` and `active_thread`).\n   - Track `active_conversation: Option<Uuid>` (top-level `channel | dm | group_dm`; handles 0 visible channels cleanly without crashing and allows selecting DMs even when community state is `lobby`/`pending`/`rejected` per OQ-4) and `active_thread: Option<Uuid>` (child thread whose `parent_id == active_conversation`).\n   - Handle `EventKind::MessageUpdated`, `EventKind::MessageDeleted`, and `ServerMessage::HistoryPage` using highest-`version`-wins per `seq` (and `message_id` match) so an older history page or out-of-order event never overwrites a newer edit or resurrects a deleted body (`body: None`, `deleted: true`).\n   - Index active threads by `parent_message_id` and compute `reply_count` in `O(1)` from `reducer.state.last_seq(thread_id)`.\n   - Compute UI capability flags directly from `chat_core::rbac` (zero permission logic left for TypeScript):\n     - `can_manage_channels` (community-scoped `MANAGE_CHANNELS`)\n     - per-conversation `can_send`, `can_moderate`, `can_manage` (channel-scoped `MANAGE_CHANNELS`)\n     - per-message `can_edit` (author && !deleted && !archived && !parent_archived), `can_delete` (!deleted && (author || can_moderate) — allowed in archived per OQ-3), `can_start_thread` (top-level conversation && !deleted && !archived && can_send && no active thread attached)\n     - per-thread `can_archive` (channel thread: creator || `can_moderate` && !(archived && parent_archived); DM/group-DM thread: active participant).\n   - Generalize the `Mutation` command tracker to accept all Spec 005 + Spec 006 mutating commands (categories, channels, `role_scopes`, DMs, group DMs, threads, message edit/delete) with consistent retry, 1-hour expiry, and `request_status` reconciliation.\n3. **Settled WASM API & `view()` JSON contract (for `spec006-t8`):**\n   - Export WASM methods on `BrowserClient`: `select_conversation(id: &str)`, `open_thread(id: &str)`, `close_thread()`, `load_older(conversation_id: &str)`, `send_to(conversation_id: &str, body: &str, elapsed_ms: f64, wall_ms: f64)`, `command(payload_json: &str, elapsed_ms: f64, wall_ms: f64)`, and `view() -> JsValue`.\n   - `view()` JSON includes:\n     - `categories`: sorted by `(position, id)`, each carrying `id`, `name`, `position`, `access_mode`, and `channels` (visible channels in that category sorted by `(position, id)`), hiding empty categories when `!can_manage_channels`.\n     - `uncategorized_channels`: visible channels with `category_id == None` sorted by `(position, id)`.\n     - `dms` & `group_dms`: each with `id`, `kind`, derived `label` (peer `display_name` for 1:1 DM; custom `name` or comma-joined participant `display_name`s for group DM), `name` (raw optional), `participants` (`[{ account_id, display_name }]`).\n     - `active_conversation`: metadata + `archived`, `can_send`, `can_moderate`, `can_manage`, `messages` (with `message_id`, `seq`, `author_account_id`, `author_display_name`, `body`, `created_at`, `edited`, `deleted`, `can_edit`, `can_delete`, `can_start_thread`, `thread: Option<{ id, name, reply_count, archived }>`) + pending deliveries.\n     - `active_thread`: `Option<{ id, parent_id, parent_message_id, name, archived, parent_archived, can_send, can_archive, parent_message_preview, messages, pending }>`.\n     - `users`: known peer accounts for the \"New DM / Group DM\" co-member picker.\n     - `can_manage_channels`, `roles`, `role_scopes`, and active command status/errors.\n\n## Acceptance Criteria\n- Comprehensive unit tests in `chat-core` cover: multi-conversation switching + LRU eviction pinning active conversation & active thread; concurrent thread panel state & auto-close on parent switch/access revocation; `MessageUpdated`/`MessageDeleted`/`HistoryPage` highest-version-wins reconciliation; `O(1)` `last_seq` reply counts & `parent_message_id` thread-chip indexing (including on soft-deleted parent messages); `chat_core::rbac` flag derivation (Owner/Mod/User, scoped/read-only/archived channels, DM threads); 0-community DM usability; `PendingRequests::retain_targets` & `delivery_view_for`; generalized `command()` tracking.\n- All verification commands (including `wasm32-unknown-unknown` release build) pass cleanly."
+    },
+    {
+      "id": "spec006-t8",
+      "title": "Build SolidJS UI for categories, channels, DMs, edits, and threads",
+      "assignee": "default",
+      "parents": [
+        "spec006-t7"
+      ],
+      "priority": 75,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "web/src/index.tsx",
+        "web/src/style.css"
+      ],
+      "covers_ac": [
+        "AC-9",
+        "AC-23"
+      ],
+      "acceptance_criteria": [
+        "SolidJS renders strictly from BrowserClient::view() with zero duplicated RBAC, sync, or version-reconciliation logic in TypeScript.",
+        "Sidebar renders community header, management controls (gated by can_manage_channels: create/edit/delete category, create/edit/archive/delete channel, manage channel/category role_scopes), categorized + uncategorized visible channels ordered by (position, id) (empty categories hidden for non-managers; 0-channel empty state rendered cleanly), and Direct Messages (1:1 DMs + group DMs) with a 'New DM / Group DM' modal supporting both co-member selection (account_id) and exact-username entry (username).",
+        "Main message pane renders active conversation header (channel #name + archived badge, or DM/group DM label + rename/add-member/leave controls), message timeline with author display_name, (edited) label, muted 'Message deleted' tombstone preserving any attached thread chip, inline Edit/Delete controls gated by can_edit/can_delete, 'Start thread' / '{reply_count} replies' chip, and composer disabled with clear banner when archived or !can_send.",
+        "Collapsible thread side panel renders alongside the main pane when active_thread is set: thread name, parent message preview or deleted tombstone, thread message timeline with edit/delete support, thread composer disabled when thread or parent is archived, and Archive/Unarchive toggle gated by can_archive.",
+        "npm --prefix web run build (build:core WASM + tsc --noEmit + vite build) succeeds with zero TypeScript or bundler errors."
+      ],
+      "verification_commands": [
+        "npm --prefix web run build"
+      ],
+      "body": "## Goal\nUpdate the SolidJS frontend (`web/src/index.tsx` and `web/src/style.css`) to expose the complete Spec 006 UI strictly as thin presentation glue over `BrowserClient::view()` and its WASM methods.\n\n## File Ownership Boundary (Parallel-Safe)\nModify **only** `web/src/index.tsx` and `web/src/style.css` (plus regenerating `web/src/generated/` via `npm --prefix web run build`). Do not modify `server/` or `chat-core/`.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §7.1, §7.2\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §1 (Decision 025), §3.5, §6 (AC-9, AC-23)\n\n## Required Implementation\nConsume the WASM methods (`select_conversation`, `open_thread`, `close_thread`, `load_older`, `send_to`, `command`, `view`) established in `spec006-t7`:\n1. **Sidebar:**\n   - Community header + management controls when `view().can_manage_channels`: create/edit/delete category (name, position, `access_mode`), create/edit/archive/delete channel (name, category selector including uncategorized `null`, position, `access_mode`, archived toggle), and role-scope editor (`set_role_scope` for non-Owner roles on categories and channels with `CHANNEL_BITS` checkboxes).\n   - Categorized channels ordered by `(position, id)` (empty categories already hidden for non-managers by `BrowserClient::view()`) plus uncategorized visible channels. Clean empty-state placeholder when 0 channels are visible (supports deleting `#general`, AC-9).\n   - **Direct Messages** section listing 1:1 DMs and group DMs using labels from `view()`, plus a **\"New DM / Group DM\"** modal supporting both selecting known community co-members (`account_id`) and entering exact `username`s (supports 1:1 `create_dm` and multi-member `create_group_dm` with optional group name). Must also be accessible for 0-community accounts.\n2. **Main message pane:**\n   - Header showing `#name` + archived badge for channels, or DM/group DM label + member list & Rename (`update_group_dm`, including clearing to `null`), Add Member (`add_group_dm_member` by `account_id` or `username`), and Leave (`leave_group_dm`) controls for group DMs.\n   - Message timeline showing author `display_name`, body, `(edited)` indicator when `edited == true`, muted deleted tombstone (`\"Message deleted\"`) when `deleted == true` (always keeping its attached thread chip clickable), inline Edit / Delete actions gated strictly by `can_edit` / `can_delete`, and **\"Start thread\"** action (prompting for thread name → `create_thread`) or reply-count chip (`\"{reply_count} replies\"` → `open_thread`).\n   - Composer calling `send_to(active_conversation.id, ...)` disabled with a clear banner when archived or `!can_send`.\n3. **Collapsible thread side panel:**\n   - Opens alongside the main pane when `view().active_thread` is present, with a close button (`close_thread()`).\n   - Renders thread name, archived badge, parent message preview (or deleted tombstone), thread message timeline with inline edit/delete controls, thread composer calling `send_to(active_thread.id, ...)` (disabled with banner when thread or parent is archived or `!can_send`), and **Archive / Unarchive** button gated by `can_archive` (`archive_thread`).\n4. **Styling (`web/src/style.css`):**\n   - Clean 3-column responsive layout (sidebar | main pane | optional thread panel), muted tombstone/edited styles, archived badges, and modal overlay styling.\n\n## Acceptance Criteria\n- Zero permission bitmask calculations, sync state merging, or version reconciliation duplicated in TypeScript.\n- `npm --prefix web run build` (`build:core` + `tsc --noEmit` + `vite build`) exits 0 cleanly."
+    },
+    {
+      "id": "spec006-t9",
+      "title": "Verify cross-feature Spec 006 integration over WSS/WebTransport and full gate",
+      "assignee": "default",
+      "parents": [
+        "spec006-t4",
+        "spec006-t5",
+        "spec006-t6",
+        "spec006-t8"
+      ],
+      "priority": 70,
+      "workspace_kind": "worktree",
+      "owned_paths": [
+        "server/src/chat/spec006_e2e_tests.rs",
+        "server/src/chat.rs (add #[cfg(test)] mod spec006_e2e_tests; only)"
+      ],
+      "covers_ac": [
+        "AC-8",
+        "AC-9",
+        "AC-13",
+        "AC-16",
+        "AC-17",
+        "AC-20",
+        "AC-24"
+      ],
+      "acceptance_criteria": [
+        "Cross-feature real-PostgreSQL integration tests verify live thread access cutoff over BOTH WebSocket (WSS) and WebTransport when revoking parent channel access via set_role_scope / update_channel(access_mode='scoped') / delete_channel and when leaving a group DM via leave_group_dm.",
+        "Cross-feature tests verify update_channel(archived=true) blocks send_message, edit_message, create_thread, and archive_thread(unarchive) in both the channel and its existing child threads while preserving history reads and author/moderator delete_message.",
+        "Cross-feature tests verify deleting #general leaves server startup, snapshots, and BrowserClient::view() working cleanly with 0 channels, and leaving as last member of a group DM soft-deletes active child threads created via create_thread.",
+        "All AC-24 repository verification gates pass with zero failures and zero warnings: cargo fmt --all --check, cargo clippy --workspace --all-targets --locked -- -D warnings, cargo test --workspace --locked, cargo test --workspace --locked -- --ignored, WASM build, and npm --prefix web run build."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test --workspace --locked",
+        "cargo test --workspace --locked -- --ignored",
+        "npm --prefix web run build"
+      ],
+      "body": "## Goal\nMerge and verify all Spec 006 slices together via dedicated cross-feature end-to-end integration tests (over both WSS and WebTransport against real PostgreSQL) and execute the complete AC-24 repository verification gate.\n\n## Authoritative References\n- `specs/006-channels-dms-and-threads/DESIGN.md` §5, §6, §9\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` §6 (AC-1–AC-24)\n\n## Required Implementation\nCreate `server/src/chat/spec006_e2e_tests.rs` (wired via `#[cfg(test)] mod spec006_e2e_tests;` in `server/src/chat.rs`) covering end-to-end cross-handler scenarios that individual slice tests could not exercise in isolation:\n1. **Live thread revocation over both WSS and WebTransport (AC-16):**\n   - Create scoped channel + grant User access via `set_role_scope` → create thread via `create_thread` → verify zero `AccessState` resnapshot on thread creation → revoke access via `set_role_scope(permissions: [])` and separately via `update_channel(access_mode: \"scoped\")` and `delete_channel` → verify immediate write-time cutoff of live `message_created`/`message_updated`/`message_deleted` events, `history`, and `request_dedup`/`request_status` replays over both WSS and WebTransport.\n   - Repeat for group DM threads: `create_group_dm` → `create_thread` → `leave_group_dm` → verify immediate write-time cutoff of child thread live events, history, and dedup replays over both WSS and WebTransport.\n2. **Channel archive interaction with threads & edits/deletes (AC-17, OQ-3):**\n   - `update_channel { archived: true }` on a channel containing an active thread → verify `send_message`, `edit_message`, `create_thread`, and `archive_thread { archived: false }` all return `forbidden` on both channel and thread, while `history` succeeds and both author self-delete and `moderate_messages` `delete_message` succeed.\n3. **Cascading lifecycle invariants (AC-8, AC-9, AC-13):**\n   - `delete_channel` on `#general` → verify reconnect snapshot returns 0 channels cleanly and `BrowserClient` renders cleanly (with DM chat still usable).\n   - `delete_category` on a `scoped` category containing channels → verify channels move to `category_id = NULL`, category `role_scopes` soft-delete, and affected members resnapshot.\n   - Last member calling `leave_group_dm` on a group DM with active threads created via `create_thread` → verify group DM and all child threads soft-delete atomically and `HistoryCache` is cleared.\n4. **Full AC-24 gate:** Run all verification commands (with local PostgreSQL running and `DATABASE_URL` exported) and fix any integration mismatches discovered.\n\n## Acceptance Criteria\n- All cross-feature E2E tests pass over real PostgreSQL (WSS + WebTransport).\n- Every command in `verification_commands` exits 0 with zero warnings or skipped Spec 006 assertions."
+    },
+    {
+      "id": "spec006-t10",
+      "title": "Review Spec 006 implementation against requirements, design, and decisions",
+      "assignee": "review",
+      "parents": [
+        "spec006-t9"
+      ],
+      "priority": 60,
+      "workspace_kind": "worktree",
+      "owned_paths": [],
+      "covers_ac": [
+        "AC-1",
+        "AC-2",
+        "AC-3",
+        "AC-4",
+        "AC-5",
+        "AC-6",
+        "AC-7",
+        "AC-8",
+        "AC-9",
+        "AC-10",
+        "AC-11",
+        "AC-12",
+        "AC-13",
+        "AC-14",
+        "AC-15",
+        "AC-16",
+        "AC-17",
+        "AC-18",
+        "AC-19",
+        "AC-20",
+        "AC-21",
+        "AC-22",
+        "AC-23",
+        "AC-24"
+      ],
+      "acceptance_criteria": [
+        "Independent review audits the complete Spec 006 diff against Decisions 001-031, REQUIREMENTS.md (AC-1 through AC-24), and DESIGN.md.",
+        "Security & concurrency invariants are explicitly verified: zero FKs on messages/message_sequences (Decision 013), strict acyclic lock DAG (no deadlock paths), write-time thread authorization without visible_conversation_ids fan-out, symmetric set_role_scope anti-escalation, shared 10/min exact-username lookup rate limit, no existence leaks to outsiders, and highest-version-wins reconciliation in HistoryCache and chat-core.",
+        "Explicit approval or actionable required-changes findings are documented."
+      ],
+      "verification_commands": [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "cargo test --workspace --locked",
+        "cargo test --workspace --locked -- --ignored",
+        "npm --prefix web run build"
+      ],
+      "body": "## Goal\nPerform an independent code, architecture, and security review of the completed Spec 006 implementation before merge.\n\n## Authoritative References\n- `AGENTS.md`, `docs/decisions.md` (Decisions 001–031)\n- `specs/006-channels-dms-and-threads/REQUIREMENTS.md` (AC-1–AC-24)\n- `specs/006-channels-dms-and-threads/DESIGN.md`\n- `specs/003-sync-protocol-and-resync/SYNC.md`\n\n## Review Focus Areas\n1. **Schema & Decision 013 boundary:** Verify `0007_conversations_threads_edits.sql` adds zero FKs to `messages`/`message_sequences`, preserves `#general` on upgrade, enforces all CHECK/trigger invariants, and `purge_deleted` never deletes `messages`.\n2. **Concurrency & lock ordering:** Audit every SQL transaction across `request/{channels,dms,threads_messages}.rs`, `request.rs`, and `access.rs` against the Level 0–5 acyclic lock DAG (`ScopeKey::{Community, Conversation, Accounts}`) and verify `AccessBarrier` runs on every access-changing mutation.\n3. **Authorization & privacy:** Audit `chat-core::rbac`, `policy_access`, `allows_lists`, `allows_event`, `Target::stored`, `first_leave`, `set_role_scope` anti-escalation, outsider `forbidden` non-leakage, shared `DirectLookupLimiter`, and dynamic thread parent authorization (zero thread IDs in `visible_conversation_ids`).\n4. **Protocol & cache correctness:** Verify v2 forward compatibility, non-nested `participants[]`, `Patch<T>` canonical dedup hashing, and highest-`version`-wins reconciliation in `HistoryCache` and `chat-core`.\n5. **Client boundary:** Verify SolidJS (`web/`) holds zero duplicated RBAC/sync/version logic and builds cleanly.\n\n## Acceptance Criteria\n- Document either explicit approval (with verified AC-1–AC-24 coverage) or prioritized, actionable findings with file/line references."
+    }
+  ]
+}

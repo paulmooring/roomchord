@@ -41,6 +41,14 @@ pub struct CommunitySettingsPatch {
     pub approval_required: Option<bool>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Patch<T> {
+    Absent,
+    Null,
+    Value(T),
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
@@ -99,6 +107,127 @@ pub enum ClientMessage {
     Ping {
         request_id: Uuid,
     },
+    CreateCategory {
+        request_id: Uuid,
+        community_id: Uuid,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_mode: Option<String>,
+    },
+    UpdateCategory {
+        request_id: Uuid,
+        category_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_mode: Option<String>,
+    },
+    DeleteCategory {
+        request_id: Uuid,
+        category_id: Uuid,
+    },
+    CreateChannel {
+        request_id: Uuid,
+        community_id: Uuid,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        category_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_mode: Option<String>,
+    },
+    UpdateChannel {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        category_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        archived: Option<bool>,
+    },
+    DeleteChannel {
+        request_id: Uuid,
+        conversation_id: Uuid,
+    },
+    SetRoleScope {
+        request_id: Uuid,
+        community_id: Uuid,
+        role_id: Uuid,
+        scope_type: String,
+        scope_id: Uuid,
+        permissions: Vec<String>,
+    },
+    CreateDm {
+        request_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_account_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+    },
+    CreateGroupDm {
+        request_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        members: Vec<GroupDmMember>,
+    },
+    UpdateGroupDm {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    AddGroupDmMember {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+    },
+    LeaveGroupDm {
+        request_id: Uuid,
+        conversation_id: Uuid,
+    },
+    CreateThread {
+        request_id: Uuid,
+        parent_conversation_id: Uuid,
+        parent_message_id: Uuid,
+        name: String,
+    },
+    ArchiveThread {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        archived: bool,
+    },
+    EditMessage {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        body: String,
+    },
+    DeleteMessage {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupDmMember {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +243,7 @@ pub enum ErrorCode {
     NotFound,
     Forbidden,
     IdempotencyConflict,
+    Conflict,
     RateLimited,
     Internal,
     SlowConsumer,
@@ -164,6 +294,24 @@ pub struct Message {
     pub author_account_id: Uuid,
     pub body: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
+    #[serde(default)]
+    pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Category {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub name: String,
+    pub position: i64,
+    pub access_mode: String,
+    pub version: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -245,6 +393,8 @@ pub struct User {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SnapshotLists {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<Category>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub communities: Vec<Community>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conversations: Vec<Conversation>,
@@ -268,6 +418,10 @@ pub struct SnapshotLists {
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     MessageCreated,
+    MessageUpdated,
+    MessageDeleted,
+    CategoryUpserted,
+    CategoryRemoved,
     CommunityUpserted,
     ConversationUpserted,
     ConversationRemoved,
@@ -370,6 +524,79 @@ pub enum ServerMessage {
     },
     Pong {
         request_id: Uuid,
+    },
+    CategoryCreated {
+        request_id: Uuid,
+        category: Category,
+    },
+    CategoryUpdated {
+        request_id: Uuid,
+        category: Category,
+    },
+    CategoryDeleted {
+        request_id: Uuid,
+        category_id: Uuid,
+    },
+    ChannelCreated {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    ChannelUpdated {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    ChannelDeleted {
+        request_id: Uuid,
+        conversation_id: Uuid,
+    },
+    RoleScopeUpdated {
+        request_id: Uuid,
+        role_scope: RoleScope,
+    },
+    DmReady {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    GroupDmCreated {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    GroupDmUpdated {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    GroupDmMemberAdded {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    GroupDmLeft {
+        request_id: Uuid,
+        conversation_id: Uuid,
+    },
+    ThreadCreated {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    ThreadUpdated {
+        request_id: Uuid,
+        conversation: Conversation,
+    },
+    MessageUpdated {
+        request_id: Uuid,
+        id: Uuid,
+        conversation_id: Uuid,
+        seq: i64,
+        body: String,
+        edited_at: String,
+        version: i64,
+    },
+    MessageDeleted {
+        request_id: Uuid,
+        id: Uuid,
+        conversation_id: Uuid,
+        seq: i64,
+        deleted_at: String,
+        version: i64,
     },
     SnapshotBegin {
         snapshot_id: Uuid,

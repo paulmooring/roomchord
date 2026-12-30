@@ -94,7 +94,23 @@ impl BrowserClient {
             | ClientMessage::SetMemberRoles { request_id, .. }
             | ClientMessage::RemoveMember { request_id, .. }
             | ClientMessage::LeaveCommunity { request_id, .. }
-            | ClientMessage::TransferOwnership { request_id, .. } => request_id,
+            | ClientMessage::TransferOwnership { request_id, .. }
+            | ClientMessage::CreateCategory { request_id, .. }
+            | ClientMessage::UpdateCategory { request_id, .. }
+            | ClientMessage::DeleteCategory { request_id, .. }
+            | ClientMessage::CreateChannel { request_id, .. }
+            | ClientMessage::UpdateChannel { request_id, .. }
+            | ClientMessage::DeleteChannel { request_id, .. }
+            | ClientMessage::SetRoleScope { request_id, .. }
+            | ClientMessage::CreateDm { request_id, .. }
+            | ClientMessage::CreateGroupDm { request_id, .. }
+            | ClientMessage::UpdateGroupDm { request_id, .. }
+            | ClientMessage::AddGroupDmMember { request_id, .. }
+            | ClientMessage::LeaveGroupDm { request_id, .. }
+            | ClientMessage::CreateThread { request_id, .. }
+            | ClientMessage::ArchiveThread { request_id, .. }
+            | ClientMessage::EditMessage { request_id, .. }
+            | ClientMessage::DeleteMessage { request_id, .. } => request_id,
         };
         self.management.get(&id).is_some_and(|action| {
             !action.unknown

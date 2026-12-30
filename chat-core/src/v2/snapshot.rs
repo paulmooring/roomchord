@@ -65,6 +65,7 @@ impl SnapshotState {
                 }
             };
         }
+        add!(categories, "category");
         add!(communities, "community");
         add!(conversations, "conversation");
         add!(participants, "participant");
@@ -88,6 +89,8 @@ impl SnapshotState {
             return Ok(());
         };
         let (expected, removed) = match kind {
+            EventKind::CategoryUpserted => ("category", false),
+            EventKind::CategoryRemoved => ("category", true),
             EventKind::CommunityUpserted => ("community", false),
             EventKind::ConversationUpserted => ("conversation", false),
             EventKind::ConversationRemoved => ("conversation", true),
@@ -104,7 +107,7 @@ impl SnapshotState {
             EventKind::ReadStateUpserted => ("read_state", false),
             EventKind::UserUpserted => ("user", false),
             EventKind::UserRemoved => ("user", true),
-            EventKind::MessageCreated => {
+            EventKind::MessageCreated | EventKind::MessageUpdated | EventKind::MessageDeleted => {
                 let data = data.ok_or(SnapshotError)?;
                 self.observe_seq(
                     uuid(&data["conversation_id"])?,

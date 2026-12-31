@@ -1,12 +1,12 @@
 use super::{history_cache::HistoryCache, snapshot::BusEvent};
-use crate::{messages, store};
+use crate::{messages, store, throttle::DirectLookupLimiter};
 use anyhow::Result;
 use chat_core::v2::{ClientMessage, RequestStatus, ServerMessage, StatusResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Acquire, PgPool, Postgres, Transaction};
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -15,15 +15,25 @@ pub(super) struct RequestLayer {
     pool: PgPool,
     events: broadcast::Sender<BusEvent>,
     cache: HistoryCache,
+    #[allow(dead_code)]
+    direct_lookup: Arc<DirectLookupLimiter>,
     #[cfg(test)]
     pub(super) after_commit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
 
 #[derive(Debug)]
 pub(super) enum RequestOutcome {
-    Inserted { request_id: Uuid, response: Value },
-    Duplicate { request_id: Uuid, response: Value },
-    Conflict { request_id: Uuid },
+    Inserted {
+        request_id: Uuid,
+        response: Value,
+    },
+    Duplicate {
+        request_id: Uuid,
+        response: Value,
+    },
+    Conflict {
+        request_id: Uuid,
+    },
     Rejected {
         request_id: Uuid,
         code: chat_core::v2::ErrorCode,
@@ -209,13 +219,7 @@ impl From<store::MutationError> for AdminFailure {
     }
 }
 
-fn entity_event(
-    kind: &str,
-    entity_type: &str,
-    key: Value,
-    version: i64,
-    data: Value,
-) -> Value {
+fn entity_event(kind: &str, entity_type: &str, key: Value, version: i64, data: Value) -> Value {
     json!({
         "type": "event",
         "kind": kind,
@@ -225,13 +229,7 @@ fn entity_event(
     })
 }
 
-fn upsert_event(
-    kind: &str,
-    entity_type: &str,
-    id: Uuid,
-    version: i64,
-    data: Value,
-) -> Value {
+fn upsert_event(kind: &str, entity_type: &str, id: Uuid, version: i64, data: Value) -> Value {
     entity_event(kind, entity_type, json!(id), version, data)
 }
 
@@ -250,8 +248,8 @@ async fn apply_admin(
     request_id: Uuid,
     request: &ClientMessage,
 ) -> std::result::Result<AdminMutation, AdminFailure> {
-    use chat_core::v2::ErrorCode;
     use crate::rbac;
+    use chat_core::v2::ErrorCode;
     let owner_actor = owner == account;
     match request {
         ClientMessage::CreateCategory {
@@ -465,7 +463,7 @@ async fn apply_admin(
             }
             let patch = store::ConversationPatch {
                 name: name.as_deref().map(str::trim),
-                category_id: category_id.map(Some),
+                category_id: *category_id,
                 position: *position,
                 access_mode: access_mode.as_deref(),
                 archived: *archived,
@@ -499,7 +497,9 @@ async fn apply_admin(
                 clear_cache: Vec::new(),
             })
         }
-        ClientMessage::DeleteChannel { conversation_id, .. } => {
+        ClientMessage::DeleteChannel {
+            conversation_id, ..
+        } => {
             if community_mask & rbac::MANAGE_CHANNELS == 0 {
                 return Err(AdminFailure::Code(ErrorCode::Forbidden));
             }
@@ -656,10 +656,7 @@ async fn apply_admin(
                         role_id: row.2,
                         scope_type: row.3.clone(),
                         scope_id: row.4,
-                        permissions: rbac::names(row.5)
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect(),
+                        permissions: rbac::names(row.5).into_iter().map(str::to_owned).collect(),
                         version,
                     };
                     let event = removed_event(
@@ -731,10 +728,7 @@ async fn apply_admin(
                     role_id: row.2,
                     scope_type: row.3.clone(),
                     scope_id: row.4,
-                    permissions: rbac::names(row.5)
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
+                    permissions: rbac::names(row.5).into_iter().map(str::to_owned).collect(),
                     version: row.6,
                 };
                 return Ok(AdminMutation {
@@ -768,10 +762,7 @@ async fn apply_admin(
                 role_id: row.2,
                 scope_type: row.3,
                 scope_id: row.4,
-                permissions: rbac::names(row.5)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
+                permissions: rbac::names(row.5).into_iter().map(str::to_owned).collect(),
                 version: row.6,
             };
             let data = serde_json::to_value(&role_scope)?;
@@ -812,11 +803,17 @@ type AppendOperation = for<'a> fn(
 >;
 
 impl RequestLayer {
-    pub fn new(pool: PgPool, events: broadcast::Sender<BusEvent>, cache: HistoryCache) -> Self {
+    pub fn new(
+        pool: PgPool,
+        events: broadcast::Sender<BusEvent>,
+        cache: HistoryCache,
+        direct_lookup: Arc<DirectLookupLimiter>,
+    ) -> Self {
         Self {
             pool,
             events,
             cache,
+            direct_lookup,
             #[cfg(test)]
             after_commit: None,
         }
@@ -1169,8 +1166,12 @@ impl RequestLayer {
                     };
                     community_id
                 }
-                ClientMessage::UpdateChannel { conversation_id, .. }
-                | ClientMessage::DeleteChannel { conversation_id, .. } => {
+                ClientMessage::UpdateChannel {
+                    conversation_id, ..
+                }
+                | ClientMessage::DeleteChannel {
+                    conversation_id, ..
+                } => {
                     let Some(community_id): Option<Uuid> = sqlx::query_scalar(
                         "SELECT community_id FROM conversations WHERE id=$1 AND kind='channel' AND deleted_at IS NULL",
                     )
@@ -1240,8 +1241,12 @@ impl RequestLayer {
                 }
             };
             let target_conversation = match &request {
-                ClientMessage::UpdateChannel { conversation_id, .. }
-                | ClientMessage::DeleteChannel { conversation_id, .. } => Some(*conversation_id),
+                ClientMessage::UpdateChannel {
+                    conversation_id, ..
+                }
+                | ClientMessage::DeleteChannel {
+                    conversation_id, ..
+                } => Some(*conversation_id),
                 _ => None,
             };
             let response = serde_json::to_value(mutation.response)?;
@@ -1558,6 +1563,8 @@ impl super::Chat {
 mod tests {
     use super::*;
     use crate::MIGRATOR;
+    use crate::chat::Chat;
+    use futures_util::{SinkExt, StreamExt};
 
     #[test]
     fn routing_envelopes_fail_closed_on_inconsistent_targets() {
@@ -1630,7 +1637,12 @@ mod tests {
             .unwrap();
         let account = member(&pool, channel).await;
         (
-            RequestLayer::new(pool, broadcast::channel(16).0, HistoryCache::new()),
+            RequestLayer::new(
+                pool,
+                broadcast::channel(16).0,
+                HistoryCache::new(),
+                Arc::new(DirectLookupLimiter::new()),
+            ),
             account,
             channel,
         )
@@ -2512,6 +2524,7 @@ mod tests {
             axum::http::HeaderValue::from_static("https://localhost"),
             Auth::new(work_pool.clone(), 1, 1, 100),
             crate::revocation::Revocation::new(work_pool),
+            Arc::new(DirectLookupLimiter::new()),
         );
         let mut bus = chat.events.subscribe();
         let make_link = |digest: Vec<u8>| InviteOperation::Create {
@@ -2781,6 +2794,7 @@ mod tests {
             axum::http::HeaderValue::from_static("https://localhost"),
             Auth::new(pool.clone(), 1, 1, 100),
             crate::revocation::Revocation::new(pool.clone()),
+            Arc::new(DirectLookupLimiter::new()),
         );
         let mut bus = chat.events.subscribe();
         let create = |digest| InviteOperation::Create {
@@ -3222,6 +3236,7 @@ mod tests {
             axum::http::HeaderValue::from_static("https://localhost"),
             Auth::new(work_pool.clone(), 1, 1, 100),
             crate::revocation::Revocation::new(work_pool),
+            Arc::new(DirectLookupLimiter::new()),
         );
         let mut bus = chat.events.subscribe();
         let owner_entry = chat.access.initialize(&chat.pool, owner).await.unwrap();
@@ -3888,5 +3903,253 @@ mod tests {
         );
         assert!(matches!(results[50].status, RequestStatus::Completed));
         assert!(matches!(results[99].status, RequestStatus::NotFound));
+    }
+
+    // ---- Spec 006 t4: category/channel/set_role_scope WebSocket integration ----
+
+    type WsStream = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn ws_connect(chat: Chat) -> WsStream {
+        use axum::{
+            routing::get,
+            Router,
+        };
+        use tokio_tungstenite::connect_async;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/chat", get(super::super::upgrade))
+            .with_state(chat);
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .await
+                .unwrap();
+        });
+        connect_async(format!("ws://{addr}/chat")).await.unwrap().0
+    }
+
+    async fn ws_send(client: &mut WsStream, value: Value) {
+        client
+            .send(tokio_tungstenite::tungstenite::Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn ws_read(client: &mut WsStream) -> Value {
+        let frame = client.next().await.unwrap().unwrap();
+        serde_json::from_str(frame.to_text().unwrap()).unwrap()
+    }
+
+    async fn ws_hello_and_snapshot(client: &mut WsStream, ticket: &str) {
+        ws_send(
+            client,
+            json!({
+                "type": "hello",
+                "versions": [1],
+                "ticket": ticket,
+                "client": {"name": "test", "version": "1"},
+                "future": true
+            }),
+        ).await;
+        loop {
+            let v = ws_read(client).await;
+            match v["type"].as_str() {
+                Some("snapshot_end") => break,
+                Some("snapshot_chunk") => {}
+                other => panic!("unexpected message during snapshot: {:?}", other),
+            }
+        }
+    }
+
+    async fn ws_request(client: &mut WsStream, request: Value) -> Value {
+        ws_send(client, request).await;
+        ws_read(client).await
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn t4_channel_category_flow(pool: PgPool) {
+        use super::super::Chat;
+        use crate::{auth::Auth, revocation::Revocation, throttle::DirectLookupLimiter};
+        use axum::http::HeaderValue;
+
+        let community = Uuid::now_v7();
+        let owner = Uuid::now_v7();
+        let mod_account = Uuid::now_v7();
+        let user_account = Uuid::now_v7();
+        let outsider = Uuid::now_v7();
+        let general = Uuid::now_v7();
+
+        crate::store::fixture_community(&pool, community, "local").await.unwrap();
+        sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1,'Owner'),($2,'Mod'),($3,'User'),($4,'Outsider')")
+            .bind(owner).bind(mod_account).bind(user_account).bind(outsider)
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ($1,$2),($1,$3),($1,$4),($1,$5)")
+            .bind(community).bind(owner).bind(mod_account).bind(user_account).bind(outsider)
+            .execute(&pool).await.unwrap();
+        // Grant roles.
+        let owner_role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='owner'")
+            .bind(community).fetch_one(&pool).await.unwrap();
+        let mod_role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='mod'")
+            .bind(community).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO member_roles (community_id, account_id, role_id) VALUES ($1,$2,$3),($1,$4,$5),($1,$6,$7)")
+            .bind(community).bind(owner).bind(owner_role).bind(community).bind(mod_account).bind(mod_role).bind(community).bind(user_account).bind(Uuid::now_v7()) // user role fetched below
+            .execute(&pool).await.unwrap();
+        // user role
+        let user_role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user'")
+            .bind(community).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO member_roles (community_id, account_id, role_id) VALUES ($1,$2,$3)")
+            .bind(community).bind(user_account).bind(user_role).execute(&pool).await.unwrap();
+
+        sqlx::query("INSERT INTO conversations (id,kind,community_id,name,position,access_mode,created_by_account_id) VALUES ($1,'channel',$2,'general',0,'open',$3)")
+            .bind(general).bind(community).bind(owner).execute(&pool).await.unwrap();
+
+        // Sessions + tickets.
+        async fn new_secret(pool: &PgPool, account: Uuid) -> String {
+            let secret = crate::auth::new_token();
+            sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1,$2,$3,'test',now()+interval '1 day')")
+                .bind(Uuid::now_v7()).bind(account).bind(crate::auth::token_hash(&secret)).execute(pool).await.unwrap();
+            secret
+        }
+        let owner_secret = new_secret(&pool, owner).await;
+        let _mod_secret = new_secret(&pool, mod_account).await;
+        let _user_secret = new_secret(&pool, user_account).await;
+        let outsider_secret = new_secret(&pool, outsider).await;
+
+        let chat = Chat::new(
+            pool.clone(),
+            HeaderValue::from_static("http://localhost"),
+            Auth::new(pool.clone(), 1, 1, 100),
+            Revocation::new(pool),
+            Arc::new(DirectLookupLimiter::new()),
+        );
+
+        let mut owner_ws = ws_connect(chat.clone()).await;
+        ws_hello_and_snapshot(&mut owner_ws, &wt_ticket_owner(&chat, owner, &owner_secret).await).await;
+
+        // create_category
+        let cat_id = Uuid::now_v7();
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "create_category",
+                "request_id": cat_id,
+                "community_id": community,
+                "name": "Announcements",
+            }),
+        ).await;
+        assert_eq!(res["type"], "category_created");
+        let category_id = res["category"]["id"].as_str().unwrap();
+
+        // create_channel in category
+        let ch_id = Uuid::now_v7();
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "create_channel",
+                "request_id": ch_id,
+                "community_id": community,
+                "name": "news",
+                "category_id": category_id,
+            }),
+        ).await;
+        assert_eq!(res["type"], "channel_created");
+
+        // update_channel: move to uncategorized (category_id = null)
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "update_channel",
+                "request_id": Uuid::now_v7(),
+                "conversation_id": ch_id,
+                "category_id": null,
+            }),
+        ).await;
+        assert_eq!(res["type"], "channel_updated");
+        assert_eq!(res["conversation"]["category_id"], Value::Null);
+
+        // update_channel: move back into category
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "update_channel",
+                "request_id": Uuid::now_v7(),
+                "conversation_id": ch_id,
+                "category_id": category_id,
+            }),
+        ).await;
+        assert_eq!(res["type"], "channel_updated");
+
+        // duplicate channel name -> conflict
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "create_channel",
+                "request_id": Uuid::now_v7(),
+                "community_id": community,
+                "name": "news",
+            }),
+        ).await;
+        assert_eq!(res["code"], "conflict");
+
+        // set_role_scope (owner, grant manage_channels to user on channel)
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "set_role_scope",
+                "request_id": Uuid::now_v7(),
+                "community_id": community,
+                "role_id": user_role,
+                "scope_type": "channel",
+                "scope_id": ch_id,
+                "permissions": ["manage_channels"],
+            }),
+        ).await;
+        assert_eq!(res["type"], "role_scope_updated");
+
+        // outsider create_category -> forbidden
+        let mut outsider_ws = ws_connect(chat.clone()).await;
+        ws_hello_and_snapshot(&mut outsider_ws, &wt_ticket_owner(&chat, outsider, &outsider_secret).await).await;
+        let res = ws_request(
+            &mut outsider_ws,
+            json!({
+                "type": "create_category",
+                "request_id": Uuid::now_v7(),
+                "community_id": community,
+                "name": "Evil",
+            }),
+        ).await;
+        assert_eq!(res["code"], "forbidden");
+
+        // delete_channel
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "delete_channel",
+                "request_id": Uuid::now_v7(),
+                "conversation_id": ch_id,
+            }),
+        ).await;
+        assert_eq!(res["type"], "channel_deleted");
+
+        // delete_category
+        let res = ws_request(
+            &mut owner_ws,
+            json!({
+                "type": "delete_category",
+                "request_id": Uuid::now_v7(),
+                "category_id": category_id,
+            }),
+        ).await;
+        assert_eq!(res["type"], "category_deleted");
+    }
+
+    async fn wt_ticket_owner(chat: &Chat, account: Uuid, secret: &str) -> String {
+        let session = Uuid::now_v7();
+        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1,$2,$3,'test',now()+interval '1 day')")
+            .bind(session).bind(account).bind(crate::auth::token_hash(secret)).execute(&chat.pool).await.unwrap();
+        chat.auth.issue_ticket(session, account).0
     }
 }

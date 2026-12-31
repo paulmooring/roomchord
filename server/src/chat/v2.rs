@@ -687,7 +687,10 @@ fn allows_event(
     let data = &event["data"];
     let kind = match event["kind"].as_str() {
         Some(
-            "message_created" | "message_updated" | "message_deleted" | "conversation_upserted"
+            "message_created"
+            | "message_updated"
+            | "message_deleted"
+            | "conversation_upserted"
             | "conversation_removed",
         ) => "conversation",
         Some("category_upserted" | "category_removed") => "category",
@@ -929,8 +932,12 @@ async fn execute_request(
             | ClientMessage::SetRoleScope { community_id, .. },
         ) => Some(request::Target::Community(*community_id)),
         Ok(
-            ClientMessage::UpdateChannel { conversation_id, .. }
-            | ClientMessage::DeleteChannel { conversation_id, .. },
+            ClientMessage::UpdateChannel {
+                conversation_id, ..
+            }
+            | ClientMessage::DeleteChannel {
+                conversation_id, ..
+            },
         ) => Some(request::Target::Conversation(*conversation_id)),
         _ => None,
     };
@@ -1098,9 +1105,8 @@ async fn execute_request(
                     ..
                 } => {
                     !matches!(scope_type.as_str(), "channel" | "conversation" | "category")
-                        || store::parse_permission_names(permissions).is_none_or(|mask| {
-                            mask & !crate::rbac::CHANNEL_BITS != 0
-                        })
+                        || store::parse_permission_names(permissions)
+                            .is_none_or(|mask| mask & !crate::rbac::CHANNEL_BITS != 0)
                 }
                 _ => false,
             };
@@ -1387,6 +1393,7 @@ mod tests {
             HeaderValue::from_static("http://localhost"),
             Auth::new(pool.clone(), 1, 1, 100),
             Revocation::new(pool),
+            Arc::new(crate::throttle::DirectLookupLimiter::new()),
         )
     }
 
@@ -2565,6 +2572,10 @@ mod tests {
             author_account_id: Uuid::now_v7(),
             body,
             created_at: "2026-12-24T00:00:00.000000Z".into(),
+            author_display_name: Some("test".into()),
+            deleted_at: None,
+            edited_at: None,
+            version: 0,
         }
     }
 
@@ -3000,7 +3011,12 @@ mod tests {
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = tcp.local_addr()?;
         let listener = crate::listener::TlsListener::new(tcp, store)?;
-        let app = crate::auth_http::router(chat.auth.clone(), false, chat.clone());
+        let app = crate::auth_http::router(
+            chat.auth.clone(),
+            false,
+            chat.clone(),
+            chat.direct_lookup.clone(),
+        );
         let server = tokio::spawn(async move {
             axum::serve(
                 listener.tap_io(|_| {}),

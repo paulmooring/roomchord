@@ -11,6 +11,7 @@ mod snapshot;
 pub(crate) mod v2;
 
 use crate::revocation::LiveGuard;
+use crate::throttle::DirectLookupLimiter;
 use anyhow::{Result, ensure};
 use axum::{
     extract::{
@@ -36,6 +37,8 @@ pub struct Chat {
     events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
     requests: request::RequestLayer,
     auth: Auth,
+    #[allow(dead_code)]
+    direct_lookup: Arc<DirectLookupLimiter>,
     revocation: Revocation,
     history_cache: history_cache::HistoryCache,
     backpressure: Arc<Mutex<backpressure::RequestLimiter>>,
@@ -53,11 +56,21 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(pool: PgPool, origin: HeaderValue, auth: Auth, revocation: Revocation) -> Self {
+    pub fn new(
+        pool: PgPool,
+        origin: HeaderValue,
+        auth: Auth,
+        revocation: Revocation,
+        direct_lookup: Arc<DirectLookupLimiter>,
+    ) -> Self {
         let events = tokio::sync::broadcast::channel(backpressure::QUEUE_MAX_EVENTS).0;
         let history_cache = history_cache::HistoryCache::new();
-        let requests =
-            request::RequestLayer::new(pool.clone(), events.clone(), history_cache.clone());
+        let requests = request::RequestLayer::new(
+            pool.clone(),
+            events.clone(),
+            history_cache.clone(),
+            direct_lookup.clone(),
+        );
         Self {
             pool,
             admission: crate::admission::Admission::new(32, 4096),
@@ -66,6 +79,7 @@ impl Chat {
             origin,
             events,
             auth,
+            direct_lookup,
             revocation,
             history_cache,
             backpressure: Default::default(),

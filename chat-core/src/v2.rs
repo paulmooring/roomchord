@@ -147,7 +147,7 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        category_id: Option<Uuid>,
+        category_id: Option<Option<Uuid>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         position: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]

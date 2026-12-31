@@ -112,6 +112,7 @@ pub(super) async fn build(
             version,
         });
     }
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, i64, i64)> =
         sqlx::query_as(
             "SELECT c.id, c.kind, c.community_id, c.parent_id, c.name, c.version, coalesce(s.last_sequence, 0)

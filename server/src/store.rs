@@ -121,8 +121,7 @@ pub async fn policy_access<'e>(
                 active: true,
             })
             .collect();
-        let role_ids: std::collections::HashSet<Uuid> =
-            roles.iter().map(|role| role.id).collect();
+        let role_ids: std::collections::HashSet<Uuid> = roles.iter().map(|role| role.id).collect();
         let grants: Vec<_> = row
             .grants
             .0
@@ -161,8 +160,7 @@ pub async fn policy_access<'e>(
                 grants
                     .iter()
                     .filter(|grant| {
-                        grant.scope == rbac::Scope::Category(id)
-                            && role_ids.contains(&grant.role)
+                        grant.scope == rbac::Scope::Category(id) && role_ids.contains(&grant.role)
                     })
                     .fold(base, |mask, grant| {
                         mask | (grant.permissions & rbac::CHANNEL_BITS)
@@ -209,6 +207,7 @@ pub async fn audience(
 pub enum MutationError {
     Conflict,
     NotFound,
+    #[allow(dead_code)]
     Forbidden,
     Invalid,
     Database(sqlx::Error),
@@ -238,10 +237,7 @@ pub type MutationResult<T> = std::result::Result<T, MutationError>;
 
 pub fn valid_name(name: &str) -> bool {
     let count = name.chars().count();
-    (1..=64).contains(&count)
-        && !name
-            .chars()
-            .any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+    (1..=64).contains(&count) && !name.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
 }
 
 pub fn valid_access_mode(mode: &str) -> bool {
@@ -457,15 +453,22 @@ pub async fn delete_category(
     .bind(category_id)
     .fetch_one(&mut **tx)
     .await?;
-    let channels: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, i64)> =
-        sqlx::query_as(
-            "UPDATE conversations SET category_id=NULL,version=nextval('entity_version_seq')
+    #[allow(clippy::type_complexity)]
+    let channels: Vec<(
+        Uuid,
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+        i64,
+    )> = sqlx::query_as(
+        "UPDATE conversations SET category_id=NULL,version=nextval('entity_version_seq')
              WHERE category_id=$1 AND kind='channel' AND deleted_at IS NULL
              RETURNING id,kind,community_id,parent_id,name,version",
-        )
-        .bind(category_id)
-        .fetch_all(&mut **tx)
-        .await?;
+    )
+    .bind(category_id)
+    .fetch_all(&mut **tx)
+    .await?;
     let mut moved_channels = Vec::with_capacity(channels.len());
     for (id, kind, community_id, parent_id, name, version) in channels {
         let last_seq = conversation_last_seq(tx, id).await?;
@@ -604,6 +607,7 @@ pub async fn update_conversation(
     conversation_id: Uuid,
     patch: &ConversationPatch<'_>,
 ) -> MutationResult<Option<ConversationChange>> {
+    #[allow(clippy::type_complexity)]
     let Some((
         kind,
         community_id,
@@ -659,10 +663,7 @@ pub async fn update_conversation(
             return Err(MutationError::NotFound);
         }
     }
-    let new_name = patch
-        .name
-        .map(str::to_owned)
-        .or_else(|| old_name.clone());
+    let new_name = patch.name.map(str::to_owned).or_else(|| old_name.clone());
     if kind == "channel"
         && new_name != old_name
         && let (Some(community_id), Some(name)) = (community_id, new_name.as_deref())
@@ -784,6 +785,7 @@ pub async fn delete_conversation(
     }))
 }
 
+#[allow(dead_code)]
 pub async fn add_conversation_participant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     conversation_id: Uuid,
@@ -840,6 +842,7 @@ pub async fn add_conversation_participant(
     })
 }
 
+#[allow(dead_code)]
 pub async fn remove_conversation_participant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     conversation_id: Uuid,

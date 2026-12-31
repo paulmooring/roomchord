@@ -31,6 +31,8 @@ pub struct Config {
     pub max_concurrent_hashes: usize,
     pub max_hash_waiters: usize,
     pub throttle_capacity: usize,
+    #[allow(dead_code)]
+    pub group_dm_max_participants: usize,
     pub trusted_proxy: bool,
     pub transport_mode: TransportMode,
     pub listen_addr: SocketAddr,
@@ -57,6 +59,7 @@ impl Config {
             max_concurrent_hashes,
             max_hash_waiters,
             throttle_capacity,
+            group_dm_max_participants: group_dm_max_participants(&get)?,
             trusted_proxy: matches!(transport.0, TransportMode::TrustedProxy),
             transport_mode: transport.0,
             listen_addr: transport.1,
@@ -170,6 +173,16 @@ fn env_usize(name: &str, default: usize) -> Result<usize> {
     }
 }
 
+fn group_dm_max_participants(get: &impl Fn(&str) -> Option<String>) -> Result<usize> {
+    let value = get("GROUP_DM_MAX_PARTICIPANTS")
+        .map(|value| value.parse())
+        .transpose()
+        .context("invalid GROUP_DM_MAX_PARTICIPANTS")?
+        .unwrap_or(16);
+    ensure!(value >= 2, "GROUP_DM_MAX_PARTICIPANTS must be at least 2");
+    Ok(value)
+}
+
 fn flag(get: &impl Fn(&str) -> Option<String>, name: &str) -> Result<bool> {
     match get(name).as_deref().map(str::to_ascii_lowercase).as_deref() {
         None | Some("false" | "0" | "no" | "off") => Ok(false),
@@ -191,6 +204,19 @@ fn limit(get: &impl Fn(&str) -> Option<String>, name: &str, default: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_dm_participant_limit() {
+        assert_eq!(group_dm_max_participants(&|_| None).unwrap(), 16);
+        assert_eq!(
+            group_dm_max_participants(&|_| Some("32".into())).unwrap(),
+            32
+        );
+        assert_eq!(group_dm_max_participants(&|_| Some("2".into())).unwrap(), 2);
+        for value in ["0", "1", "-1", "invalid"] {
+            assert!(group_dm_max_participants(&|_| Some(value.into())).is_err());
+        }
+    }
 
     #[test]
     fn deployment_modes() {

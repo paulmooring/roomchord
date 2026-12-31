@@ -111,6 +111,11 @@ pub enum ClientMessage {
         conversation_id: Uuid,
         body: String,
     },
+    MarkRead {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        read_seq: i64,
+    },
     UpdateCommunity {
         request_id: Uuid,
         community_id: Uuid,
@@ -588,6 +593,12 @@ pub enum ServerMessage {
         request_id: Uuid,
         message_id: Uuid,
         seq: i64,
+    },
+    ReadStateUpdated {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        read_seq: i64,
+        version: i64,
     },
     CommunityUpdated {
         request_id: Uuid,

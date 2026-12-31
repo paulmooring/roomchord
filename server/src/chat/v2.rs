@@ -474,6 +474,7 @@ async fn run_session(
     }
     stage(chat, "subscribe");
     let mut coordinator = Backpressure::new();
+    let mut mark_read_limiter = crate::throttle::MarkReadLimiter::new();
     let mut subscription = chat.events.subscribe();
     let mut touch = tokio::time::interval(Duration::from_secs(3600));
     touch.tick().await;
@@ -548,6 +549,13 @@ async fn run_session(
                                 }
                             }
                         } else {
+                            if value["type"] == "mark_read"
+                                && let Some(id) = request_id(&value).filter(|id| id.get_version_num() == 7)
+                                && let Err(delay) = mark_read_limiter.check_and_consume()
+                            {
+                                respond(socket, stream, &rate_limited(id, delay)).await?;
+                                continue;
+                            }
                             if let Some(stream) = stream {
                                 let chat = chat.clone();
                                 let entry = entry.clone();
@@ -843,6 +851,8 @@ fn allows_event(
                 && id(&key["conversation_id"]) == Some(*conversation)
                 && id(&key["account_id"]) == Some(*owner)
                 && id(&data["conversation_id"]) == Some(*conversation)
+                && event["version"].as_i64().is_some()
+                && event["version"] == data["version"]
         }
         _ => false,
     }
@@ -1002,6 +1012,9 @@ async fn execute_request(
     value: Value,
 ) -> Result<()> {
     let id = request_id(&value);
+    if !id.is_some_and(|id| id.get_version_num() == 7) {
+        return writer.respond(&error(ErrorCode::BadRequest, id)).await;
+    }
     let request = serde_json::from_value::<ClientMessage>(value);
     if matches!(
         &request,
@@ -1027,8 +1040,7 @@ async fn execute_request(
             | ClientMessage::ArchiveThread { .. }
             | ClientMessage::EditMessage { .. }
             | ClientMessage::DeleteMessage { .. })
-    ) && id.is_some_and(|id| id.get_version_num() == 7)
-        && !chat.backpressure.lock().unwrap().allow(account)
+    ) && !chat.backpressure.lock().unwrap().allow(account)
     {
         let mut err = ProtocolError::new(ErrorCode::RateLimited, "Request rate exceeded");
         err.retry_after_ms = Some(100);
@@ -1045,6 +1057,9 @@ async fn execute_request(
                 conversation_id, ..
             }
             | ClientMessage::SendMessage {
+                conversation_id, ..
+            }
+            | ClientMessage::MarkRead {
                 conversation_id, ..
             }
             | ClientMessage::UpdateGroupDm {
@@ -1104,17 +1119,14 @@ async fn execute_request(
     let mut status_targets = Vec::new();
     let mut first_leave = false;
     let mut response = match request {
-        Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => {
-            ServerMessage::Pong { request_id }
-        }
+        Ok(ClientMessage::Ping { request_id }) => ServerMessage::Pong { request_id },
         Ok(ClientMessage::History {
             request_id,
             conversation_id,
             before_seq,
             after_seq,
             limit,
-        }) if request_id.get_version_num() == 7
-            && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
+        }) if (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
             && (before_seq.is_none() || after_seq.is_none()) =>
         {
             history_page(
@@ -1128,11 +1140,28 @@ async fn execute_request(
             )
             .await?
         }
+        Ok(ClientMessage::MarkRead {
+            request_id,
+            conversation_id,
+            read_seq,
+        }) => {
+            match chat
+                .requests
+                .mark_read(account, request_id, conversation_id, read_seq)
+                .await
+            {
+                Ok(response) => response,
+                Err(err) => {
+                    tracing::warn!(%err, "mark_read failed");
+                    error(ErrorCode::Internal, Some(request_id))
+                }
+            }
+        }
         Ok(ClientMessage::SendMessage {
             request_id,
             conversation_id,
             body,
-        }) if request_id.get_version_num() == 7 && valid_body(&body) => {
+        }) if valid_body(&body) => {
             match chat
                 .requests
                 .send_message(account, request_id, conversation_id, body)
@@ -1183,7 +1212,7 @@ async fn execute_request(
             | ClientMessage::RemoveMember { .. }
             | ClientMessage::LeaveCommunity { .. }
             | ClientMessage::TransferOwnership { .. }),
-        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+        ) => {
             let invalid = match &request {
                 ClientMessage::UpdateCommunity { name, .. } => name
                     .as_ref()
@@ -1243,7 +1272,7 @@ async fn execute_request(
             | ClientMessage::UpdateChannel { .. }
             | ClientMessage::DeleteChannel { .. }
             | ClientMessage::SetRoleScope { .. }),
-        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+        ) => {
             let invalid = match &request {
                 ClientMessage::CreateCategory {
                     name, access_mode, ..
@@ -1334,7 +1363,7 @@ async fn execute_request(
             | ClientMessage::ArchiveThread { .. }
             | ClientMessage::EditMessage { .. }
             | ClientMessage::DeleteMessage { .. }),
-        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+        ) => {
             let outcome = if matches!(
                 &request,
                 ClientMessage::CreateDm { .. }
@@ -1381,7 +1410,7 @@ async fn execute_request(
         Ok(ClientMessage::RequestStatus {
             request_id,
             request_ids,
-        }) if request_id.get_version_num() == 7 && request_ids.len() <= 100 => {
+        }) if request_ids.len() <= 100 => {
             match chat
                 .requests
                 .status_with_targets(account, &request_ids)
@@ -1455,6 +1484,7 @@ async fn execute_request(
         | ServerMessage::GroupDmMemberAdded { .. }
         | ServerMessage::ThreadCreated { .. }
         | ServerMessage::ThreadUpdated { .. }
+        | ServerMessage::ReadStateUpdated { .. }
         | ServerMessage::MessageUpdated { .. }
         | ServerMessage::MessageDeleted { .. }
         | ServerMessage::CategoryCreated { .. }
@@ -1502,6 +1532,7 @@ async fn execute_request(
             | ServerMessage::MemberRemoved { .. }
             | ServerMessage::CommunityLeft { .. }
             | ServerMessage::OwnershipTransferred { .. }
+            | ServerMessage::ReadStateUpdated { .. }
     ) {
         stage(chat, "private_response_write");
     }
@@ -2257,6 +2288,27 @@ mod tests {
         assert_eq!(response(&mut client).await["type"], "pong");
     }
 
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn non_v7_request_ids_are_rejected_without_target_lookup(pool: PgPool) {
+        let (chat, _, mut client, gate, _) = backpressure_fixture(pool).await;
+        finish_snapshot(&mut client, &gate).await;
+        // Any attempt to resolve a conversation or category now fails immediately.
+        chat.pool.close().await;
+        let id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        let target = Uuid::now_v7();
+        for request in [
+            json!({"type":"mark_read","request_id":id,"conversation_id":target,"read_seq":1}),
+            json!({"type":"history","request_id":id,"conversation_id":target,"limit":10}),
+            json!({"type":"delete_category","request_id":id,"category_id":target}),
+        ] {
+            send(&mut client, request).await;
+            let frame = response(&mut client).await;
+            assert_eq!(frame["type"], "error");
+            assert_eq!(frame["code"], "bad_request");
+            assert_eq!(frame["request_id"], id.to_string());
+        }
+    }
+
     async fn fill_queue(
         chat: &Chat,
         account: Uuid,
@@ -2895,7 +2947,7 @@ mod tests {
             assert!(!allows_event(&state, account, &routing, event));
             assert!(allows_event(&state, applicant, &routing, event));
         }
-        let read = json!({"kind":"read_state_upserted","entity":{"type":"read_state","key":{"conversation_id":id,"account_id":account}},"data":{"conversation_id":id}});
+        let read = json!({"kind":"read_state_upserted","entity":{"type":"read_state","key":{"conversation_id":id,"account_id":account}},"version":1,"data":{"conversation_id":id,"version":1}});
         let routing = snapshot::Audience::ReadState {
             conversation: id,
             access: id,
@@ -3029,6 +3081,98 @@ mod tests {
         rows.last_mut().unwrap().body.push('x');
         let over = history_response(id, rows, None, Some(0), 100).unwrap();
         assert_page(over, &(1..=47).collect::<Vec<_>>(), true, Some(47));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_mark_read_rate_limit_bypasses_request_dedup(pool: PgPool) {
+        let (chat, account, conversation) = history_fixture(pool.clone()).await;
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut device = Slice2Client::connect(chat, &ticket, false).await;
+        device.finish_snapshot().await;
+        let Slice2Client::Wss(client) = &mut device else {
+            unreachable!()
+        };
+        let ids: Vec<_> = (0..41).map(|_| Uuid::now_v7()).collect();
+        // Queue the whole burst before reading responses. Only the first request
+        // changes state, so at most one live event can interleave with replies.
+        for id in &ids {
+            send(client.as_mut(), json!({"type":"mark_read","request_id":id,"conversation_id":conversation,"read_seq":0})).await;
+        }
+        for (index, id) in ids.iter().enumerate() {
+            let reply = loop {
+                let frame = device.next().await;
+                if frame["type"] == "event" {
+                    continue;
+                }
+                break frame;
+            };
+            assert_eq!(reply["request_id"], json!(id));
+            if index < 40 {
+                assert_eq!(reply["type"], "read_state_updated", "{reply}");
+            } else {
+                assert_eq!(reply["type"], "error", "{reply}");
+                assert_eq!(reply["code"], "rate_limited");
+                assert!(reply["retry_after_ms"].as_u64().is_some_and(|ms| ms > 0));
+            }
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM request_dedup")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_mark_read_syncs_only_the_owners_devices(pool: PgPool) {
+        let (chat, account, conversation) = history_fixture(pool.clone()).await;
+        let peer = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Peer')")
+            .bind(peer)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) SELECT community_id,$2 FROM conversations WHERE id=$1")
+            .bind(conversation).bind(peer).execute(&pool).await.unwrap();
+        let mut devices = Vec::new();
+        for owner in [account, account, peer] {
+            let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
+            let mut device = Slice2Client::connect(chat.clone(), &ticket, false).await;
+            device.finish_snapshot().await;
+            devices.push(device);
+        }
+        let mut bus = chat.events.subscribe();
+        let request_id = Uuid::now_v7();
+        devices[0].request(json!({"type":"mark_read","request_id":request_id,"conversation_id":conversation,"read_seq":0})).await;
+        let reply = devices[0].next().await;
+        assert_eq!(reply["type"], "read_state_updated");
+        assert_eq!(reply["request_id"], json!(request_id));
+        let event = timeout(Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.audience, vec![account]);
+        assert!(
+            matches!(event.routing, snapshot::Audience::ReadState { conversation: entity, access, owner } if entity == conversation && access == conversation && owner == account)
+        );
+        assert_eq!(event.message["kind"], "read_state_upserted");
+        let live = devices[1].next().await;
+        assert_eq!(live, event.message);
+        assert_eq!(live["data"]["conversation_id"], json!(conversation));
+        // Confirm C remains responsive, then watch for any delayed private event.
+        let ping = Uuid::now_v7();
+        devices[2]
+            .request(json!({"type":"ping","request_id":ping}))
+            .await;
+        let reply = devices[2].next().await;
+        assert_eq!(reply["type"], "pong");
+        assert_eq!(reply["request_id"], json!(ping));
+        assert!(
+            timeout(Duration::from_millis(200), devices[2].next())
+                .await
+                .is_err()
+        );
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

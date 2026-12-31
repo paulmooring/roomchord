@@ -320,18 +320,6 @@ fn role_scope_from_row(
     }
 }
 
-async fn conversation_last_seq(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    conversation_id: Uuid,
-) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
-        "SELECT coalesce((SELECT last_sequence FROM message_sequences WHERE conversation_id=$1), 0)",
-    )
-    .bind(conversation_id)
-    .fetch_one(&mut **tx)
-    .await
-}
-
 pub async fn create_category(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     community_id: Uuid,
@@ -523,7 +511,7 @@ pub async fn delete_category(
         version,
     ) in channels
     {
-        let last_seq = conversation_last_seq(tx, id).await?;
+        let last_seq = crate::messages::last_seq(tx, id).await?;
         moved_channels.push(chat_core::v2::Conversation {
             id,
             kind,
@@ -784,7 +772,7 @@ pub async fn update_conversation(
     } else {
         (old_version, old_archived_at)
     };
-    let last_seq = conversation_last_seq(tx, conversation_id).await?;
+    let last_seq = crate::messages::last_seq(tx, conversation_id).await?;
     Ok(Some(ConversationChange {
         conversation: chat_core::v2::Conversation {
             id: conversation_id,

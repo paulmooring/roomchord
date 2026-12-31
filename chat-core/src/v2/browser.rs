@@ -178,6 +178,11 @@ impl BrowserClient {
                         cache.history.is_some_and(|(id, _)| id == request_id)
                     });
             }
+            ClientMessage::MarkRead {
+                conversation_id, ..
+            } => {
+                return self.synchronized && self.reducer.state.last_seq(conversation_id).is_some();
+            }
             ClientMessage::RequestStatus { .. } => return self.synchronized,
             ClientMessage::Ping { .. } | ClientMessage::Resnapshot { .. } => return true,
             ClientMessage::UpdateCommunity { request_id, .. }

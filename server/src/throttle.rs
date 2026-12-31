@@ -75,6 +75,36 @@ impl DirectLookupLimiter {
     }
 }
 
+/// A token bucket owned by one established connection.
+pub struct MarkReadLimiter {
+    tokens: f64,
+    updated: Instant,
+}
+
+impl MarkReadLimiter {
+    const RATE: f64 = 20.0;
+    const BURST: f64 = 40.0;
+
+    pub fn new() -> Self {
+        Self {
+            tokens: Self::BURST,
+            updated: Instant::now(),
+        }
+    }
+
+    pub fn check_and_consume(&mut self) -> Result<(), u64> {
+        let now = Instant::now();
+        self.tokens = (self.tokens + now.duration_since(self.updated).as_secs_f64() * Self::RATE)
+            .min(Self::BURST);
+        self.updated = now;
+        if self.tokens < 1.0 {
+            return Err(((1.0 - self.tokens) / Self::RATE * 1000.0).ceil() as u64);
+        }
+        self.tokens -= 1.0;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashGateError {
     Busy,

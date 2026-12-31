@@ -88,6 +88,7 @@ async fn main() -> Result<()> {
         revocation,
         direct_lookup.clone(),
     )
+    .with_group_dm_max_participants(config.group_dm_max_participants)
     .with_admission(
         config.transport_max_pre_auth_per_ip,
         config.transport_max_connections,

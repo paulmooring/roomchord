@@ -45,3 +45,33 @@ pub use client::Client;
 
 pub mod v2;
 pub use v2::BrowserClient;
+
+pub mod rbac;
+pub use v2::{AccountTarget, Patch};
+
+pub fn valid_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 64
+        || trimmed.chars().any(|c| c.is_ascii_control())
+    {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn name_validation() {
+    assert_eq!(
+        valid_name("\u{2003} Café \u{2003}").as_deref(),
+        Some("Café")
+    );
+    assert_eq!(valid_name(&"界".repeat(64)), Some("界".repeat(64)));
+    assert_eq!(valid_name(&"界".repeat(65)), None);
+    assert_eq!(valid_name(" \u{2003}"), None);
+    for control in (0..=31).chain([127]) {
+        assert_eq!(valid_name(&format!("a{}b", char::from(control))), None);
+    }
+}

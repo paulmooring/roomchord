@@ -12,6 +12,26 @@ use uuid::Uuid;
 
 use crate::store;
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ScopeKey {
+    Community(Uuid),
+    Conversation(Uuid),
+    Accounts(Vec<Uuid>),
+}
+
+impl From<Uuid> for ScopeKey {
+    fn from(id: Uuid) -> Self {
+        Self::Community(id)
+    }
+}
+
+impl From<&ScopeKey> for ScopeKey {
+    fn from(scope: &ScopeKey) -> Self {
+        scope.clone()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct AccessState {
     pub community_permissions: HashMap<Uuid, crate::rbac::Permissions>,
@@ -21,7 +41,7 @@ pub(super) struct AccessState {
     pub epoch: u64,
     initialized: bool,
     generation: u64,
-    stale_scope: Option<Uuid>,
+    stale_scope: Option<ScopeKey>,
 }
 
 pub(super) struct AccessEntry {
@@ -75,19 +95,21 @@ impl AccessEntry {
     }
 
     fn refresh(&self, state: &mut AccessState, policy: store::PolicyAccess) {
-        let visible: HashSet<_> = policy
-            .conversation_permissions
-            .iter()
-            .filter_map(|(&id, &mask)| (mask & crate::rbac::VIEW_CHANNEL != 0).then_some(id))
-            .collect();
+        let mut visible = policy.dm_conversation_ids;
+        visible.extend(
+            policy
+                .channel_permissions
+                .iter()
+                .filter_map(|(&id, &mask)| (mask & crate::rbac::VIEW_CHANNEL != 0).then_some(id)),
+        );
         if state.community_permissions != policy.community_permissions
-            || state.conversation_permissions != policy.conversation_permissions
+            || state.conversation_permissions != policy.channel_permissions
             || state.visible_conversation_ids != visible
             || state.peers != policy.peers
         {
             state.community_permissions = policy.community_permissions;
             state.visible_conversation_ids = visible;
-            state.conversation_permissions = policy.conversation_permissions;
+            state.conversation_permissions = policy.channel_permissions;
             state.peers = policy.peers;
             state.epoch += 1;
         }
@@ -134,7 +156,7 @@ impl AccessRegistry {
         loop {
             let mut connection = pool.acquire().await?;
             let mut state = entry.write().await?;
-            if let Some(scope) = state.stale_scope {
+            if let Some(scope) = state.stale_scope.clone() {
                 let generation = state.generation;
                 drop(state);
                 drop(connection);
@@ -204,10 +226,10 @@ impl AccessRegistry {
             let mut tx = scope_transaction(pool, scope).await?;
             for account in &accounts {
                 if gain {
-                    sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1),$2) ON CONFLICT (community_id, account_id) DO UPDATE SET deleted_at = NULL")
+                    sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM conversations WHERE id = $1),$2) ON CONFLICT (community_id, account_id) DO UPDATE SET deleted_at = NULL")
                         .bind(channel).bind(account).execute(&mut *tx).await?;
                 } else {
-                    sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+                    sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
                         .bind(channel).bind(account).execute(&mut *tx).await?;
                 }
             }
@@ -257,7 +279,7 @@ pub(super) enum AccessBarrier {
 
 pub(super) struct Completion {
     pool: PgPool,
-    scope: Uuid,
+    scope: ScopeKey,
     pending: Vec<(Uuid, Arc<AccessEntry>, u64)>,
     recovery: Option<(
         tokio::sync::broadcast::Sender<super::snapshot::BusEvent>,
@@ -269,16 +291,17 @@ pub(super) struct Completion {
 impl Completion {
     pub fn mark(
         pool: &PgPool,
-        scope: Uuid,
+        scope: impl Into<ScopeKey>,
         entries: &mut [LockedEntry],
         events: tokio::sync::broadcast::Sender<super::snapshot::BusEvent>,
         audience: Vec<Uuid>,
         xid: u64,
     ) -> Self {
+        let scope = scope.into();
         let mut pending = Vec::new();
         for (account, entry, state) in entries {
             state.generation += 1;
-            state.stale_scope = Some(scope);
+            state.stale_scope = Some(scope.clone());
             pending.push((*account, entry.clone(), state.generation));
         }
         Self {
@@ -314,7 +337,7 @@ impl Drop for Completion {
         let Some((events, audience, xid)) = self.recovery.take() else {
             return;
         };
-        let scope = self.scope;
+        let scope = self.scope.clone();
         let pool = self.pool.clone();
         let pending = std::mem::take(&mut self.pending);
         tokio::spawn(async move {
@@ -322,7 +345,7 @@ impl Drop for Completion {
             // fresh statement can safely reconcile the entries.
             let recover = async {
                 loop {
-                    if let Ok(tx) = scope_transaction(&pool, scope).await
+                    if let Ok(tx) = scope_transaction(&pool, scope.clone()).await
                         && tx.commit().await.is_ok()
                     {
                         break;
@@ -330,7 +353,7 @@ impl Drop for Completion {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 for (account, entry, generation) in &pending {
-                    reconcile(&pool, scope, *account, entry, *generation).await?;
+                    reconcile(&pool, scope.clone(), *account, entry, *generation).await?;
                 }
                 Ok::<(), anyhow::Error>(())
             };
@@ -348,12 +371,12 @@ impl Drop for Completion {
                 loop {
                     let mut recovered = true;
                     for (account, entry, generation) in &pending {
-                        recovered &= reconcile(&pool, scope, *account, entry, *generation)
+                        recovered &= reconcile(&pool, scope.clone(), *account, entry, *generation)
                             .await
                             .is_ok();
                     }
                     if recovered
-                        && let Ok(tx) = scope_transaction(&pool, scope).await
+                        && let Ok(tx) = scope_transaction(&pool, scope.clone()).await
                         && tx.commit().await.is_ok()
                     {
                         break;
@@ -376,17 +399,18 @@ impl Drop for Completion {
 #[cfg(test)]
 fn mark_stale(
     pool: &PgPool,
-    scope: Uuid,
+    scope: impl Into<ScopeKey>,
     account: Uuid,
     entry: &Arc<AccessEntry>,
     state: &mut AccessState,
 ) {
+    let scope = scope.into();
     state.generation += 1;
-    state.stale_scope = Some(scope);
+    state.stale_scope = Some(scope.clone());
     entry.changes.send_replace(());
     let (pool, entry, generation) = (pool.clone(), entry.clone(), state.generation);
     tokio::spawn(async move {
-        if let Err(error) = reconcile(&pool, scope, account, &entry, generation).await {
+        if let Err(error) = reconcile(&pool, scope.clone(), account, &entry, generation).await {
             tracing::warn!(%error, "access reconciliation failed");
         }
     });
@@ -397,13 +421,13 @@ async fn members<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     channel: Option<Uuid>,
 ) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar("SELECT m.account_id FROM community_members m JOIN channels c ON c.community_id = m.community_id JOIN accounts a ON a.id = m.account_id WHERE c.id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
+    sqlx::query_scalar("SELECT m.account_id FROM community_members m JOIN conversations c ON c.community_id = m.community_id JOIN accounts a ON a.id = m.account_id WHERE c.id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY m.account_id")
         .bind(channel).fetch_all(executor).await
 }
 
 pub(super) async fn scope_transaction(
     pool: &PgPool,
-    scope: Uuid,
+    scope: impl Into<ScopeKey>,
 ) -> Result<Transaction<'static, Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '10s'")
@@ -412,28 +436,51 @@ pub(super) async fn scope_transaction(
     sqlx::query("SET LOCAL lock_timeout = '4s'")
         .execute(&mut *tx)
         .await?;
-    let found: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM communities WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(scope)
-            .fetch_optional(&mut *tx)
-            .await?;
-    ensure!(found.is_some(), "access scope missing");
+    lock_scope(&mut tx, scope.into()).await?;
     Ok(tx)
+}
+
+pub(super) async fn lock_scope(tx: &mut Transaction<'_, Postgres>, scope: ScopeKey) -> Result<()> {
+    let (query, ids) = match scope {
+        ScopeKey::Community(id) => (
+            "SELECT id FROM communities WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+            vec![id],
+        ),
+        ScopeKey::Conversation(id) => (
+            "SELECT id FROM conversations WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+            vec![id],
+        ),
+        ScopeKey::Accounts(mut ids) => {
+            ids.sort_unstable();
+            ids.dedup();
+            (
+                "SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+                ids,
+            )
+        }
+    };
+    let found: Vec<Uuid> = sqlx::query_scalar(query)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
+        .await?;
+    ensure!(found.len() == ids.len(), "access scope missing");
+    Ok(())
 }
 
 async fn reconcile(
     pool: &PgPool,
-    scope: Uuid,
+    scope: impl Into<ScopeKey>,
     account: Uuid,
     entry: &AccessEntry,
     generation: u64,
 ) -> Result<()> {
+    let scope = scope.into();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let result: Result<()> = async {
-                let mut tx = scope_transaction(pool, scope).await?;
+                let mut tx = scope_transaction(pool, scope.clone()).await?;
                 let mut state = entry.write().await?;
-                if state.generation == generation && state.stale_scope == Some(scope) {
+                if state.generation == generation && state.stale_scope == Some(scope.clone()) {
                     if state.initialized {
                         let policy = store::policy_access(&mut *tx, account).await?;
                         tx.commit().await?;
@@ -461,6 +508,48 @@ async fn reconcile(
 mod tests {
     use super::*;
 
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn account_and_conversation_scopes_reconcile_dm_access(pool: PgPool) -> Result<()> {
+        let (_, _, accounts) = fixture(&pool).await;
+        let actor = accounts[0];
+        let peer = accounts[1];
+        let registry = AccessRegistry::default();
+        let entry = registry.initialize(&pool, actor).await?;
+        let scope = ScopeKey::Accounts(vec![peer, actor]);
+        let mut tx = scope_transaction(&pool, &scope).await?;
+        let dm = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind) VALUES ($1,'group_dm')")
+            .bind(dm)
+            .execute(&mut *tx)
+            .await?;
+        for account in &accounts {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES ($1,$2)",
+            )
+            .bind(dm)
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let mut state = entry.write().await?;
+        mark_stale(&pool, &scope, actor, &entry, &mut state);
+        tx.commit().await?;
+        drop(state);
+        assert!(entry.read().await?.visible_conversation_ids.contains(&dm));
+        assert!(entry.read().await?.peers.contains(&peer));
+        let scope = ScopeKey::Conversation(dm);
+        let mut tx = scope_transaction(&pool, &scope).await?;
+        sqlx::query("UPDATE conversation_participants SET deleted_at=now() WHERE conversation_id=$1 AND account_id=$2").bind(dm).bind(actor).execute(&mut *tx).await?;
+        let mut state = entry.write().await?;
+        mark_stale(&pool, &scope, actor, &entry, &mut state);
+        tx.commit().await?;
+        drop(state);
+        assert!(!entry.read().await?.visible_conversation_ids.contains(&dm));
+        assert!(!entry.read().await?.peers.contains(&peer));
+        Ok(())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stable_entry_and_stale_read_fail_closed() {
         let registry = AccessRegistry::default();
@@ -469,7 +558,7 @@ mod tests {
         assert!(Arc::ptr_eq(&entry, &registry.get_or_create(account)));
         let mut state = entry.write().await.unwrap();
         entry.refresh(&mut state, store::PolicyAccess::default());
-        state.stale_scope = Some(Uuid::now_v7());
+        state.stale_scope = Some(ScopeKey::Community(Uuid::now_v7()));
         state.generation += 1;
         drop(state);
         assert!(entry.read().await.is_err());
@@ -500,7 +589,7 @@ mod tests {
         crate::store::fixture_community(pool, scope, "local")
             .await
             .unwrap();
-        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1,$2,'general')")
+        sqlx::query("INSERT INTO conversations (kind,id,community_id,name) VALUES ('channel',$1,$2,'general')")
             .bind(channel)
             .bind(scope)
             .execute(pool)
@@ -531,7 +620,7 @@ mod tests {
         assert!(!entry.state.read().await.initialized);
         for gain in [false, true] {
             let mut tx = scope_transaction(&pool, scope).await.unwrap();
-            sqlx::query("UPDATE community_members SET deleted_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+            sqlx::query("UPDATE community_members SET deleted_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
                 .bind(channel).bind(account).bind(gain).execute(&mut *tx).await.unwrap();
             let mut state = entry.write().await.unwrap();
             mark_stale(&pool, scope, account, &entry, &mut state);
@@ -589,7 +678,7 @@ mod tests {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut guard = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut guard);
@@ -633,7 +722,7 @@ mod tests {
             .unwrap();
         let entry = registry.initialize(&pool, account).await.unwrap();
         let mut tx = scope_transaction(&pool, scope).await.unwrap();
-        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut guard = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut guard);
@@ -705,7 +794,7 @@ mod tests {
             .unwrap();
         let entry = registry.initialize(&pool, account).await.unwrap();
         let mut tx = scope_transaction(&pool, scope).await.unwrap();
-        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut state = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut state);
@@ -736,7 +825,7 @@ mod tests {
         crate::store::fixture_community(&pool, other_scope, "other")
             .await
             .unwrap();
-        sqlx::query("INSERT INTO channels (id,community_id,name) VALUES ($1,$2,'general')")
+        sqlx::query("INSERT INTO conversations (kind,id,community_id,name) VALUES ('channel',$1,$2,'general')")
             .bind(other_channel)
             .bind(other_scope)
             .execute(&pool)
@@ -763,7 +852,7 @@ mod tests {
         crate::store::fixture_community(&pool, other_scope, "other")
             .await
             .unwrap();
-        sqlx::query("INSERT INTO channels (id,community_id,name) VALUES ($1,$2,'general')")
+        sqlx::query("INSERT INTO conversations (kind,id,community_id,name) VALUES ('channel',$1,$2,'general')")
             .bind(other_channel)
             .bind(other_scope)
             .execute(&pool)
@@ -776,7 +865,7 @@ mod tests {
             .unwrap();
         let entry = registry.initialize(&pool, account).await.unwrap();
         let mut tx = scope_transaction(&pool, scope).await.unwrap();
-        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let mut state = entry.write().await.unwrap();
         mark_stale(&pool, scope, account, &entry, &mut state);
@@ -807,7 +896,7 @@ mod tests {
         );
         let mut state = entry.write().await.unwrap();
         state.generation += 1;
-        state.stale_scope = Some(other_scope);
+        state.stale_scope = Some(ScopeKey::Community(other_scope));
         let newer = state.generation;
         drop(state);
         reconcile(&pool, scope, account, &entry, older)
@@ -815,6 +904,6 @@ mod tests {
             .unwrap();
         let state = entry.state.read().await;
         assert_eq!(state.generation, newer);
-        assert_eq!(state.stale_scope, Some(other_scope));
+        assert_eq!(state.stale_scope, Some(ScopeKey::Community(other_scope)));
     }
 }

@@ -31,7 +31,6 @@ pub struct Config {
     pub max_concurrent_hashes: usize,
     pub max_hash_waiters: usize,
     pub throttle_capacity: usize,
-    #[allow(dead_code)]
     pub group_dm_max_participants: usize,
     pub trusted_proxy: bool,
     pub transport_mode: TransportMode,

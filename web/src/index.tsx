@@ -29,13 +29,51 @@ type View = {
   queue?: Request[];
   feedback: string;
   action_busy: boolean;
-  channel: string;
-  conversation_id: string | null;
-  messages: { id: string; author: string; body: string }[];
-  ready: boolean;
-  deliveries: { id: string; body: string; status: string }[];
+  categories: Category[];
+  uncategorized_channels: Conversation[];
+  dms: Conversation[];
+  group_dms: Conversation[];
+  active_conversation: Pane | null;
+  active_thread: ThreadPane | null;
+  users: Participant[];
+  can_manage_channels: boolean;
+  roles: { id: string; name: string; system_kind?: string; community_id: string }[];
+  role_scopes: { role_id: string; scope_type: string; scope_id: string; permissions: string[] }[];
   error: string;
 };
+
+type Participant = { account_id: string; display_name: string };
+type Category = {
+  id: string; name: string; position: number; access_mode: string; can_manage: boolean; channels: Conversation[];
+};
+type Conversation = {
+  id: string; kind: "channel" | "dm" | "group_dm" | "thread"; name: string | null;
+  label: string; category_id?: string | null; position: number; access_mode?: string;
+  participants: Participant[]; archived: boolean; can_send: boolean; can_manage: boolean;
+};
+type Message = {
+  message_id: string; author_display_name: string; body: string;
+  edited: boolean; deleted_at: string | null; deleted: boolean; can_edit: boolean; can_delete: boolean;
+  can_start_thread: boolean; thread: { id: string; name: string; reply_count: number; archived: boolean } | null;
+};
+type Pane = Conversation & {
+  messages: Message[]; pending: { id: string; body: string; status: string }[];
+};
+type ThreadPane = Pane & {
+  parent_archived: boolean; can_archive: boolean;
+  parent_message_preview: { body: string; deleted_at: string | null; deleted: boolean } | null;
+};
+type Command = (payload: { type: string; [key: string]: unknown }) => boolean;
+type ChatActions = {
+  command: Command;
+  select: (id: string) => void;
+  openThread: (id: string) => void;
+  closeThread: () => void;
+  loadOlder: (id: string) => void;
+  send: (id: string, body: string) => boolean;
+  sendAgain: (id: string) => void;
+};
+type Editor = { kind: "category" | "channel" | "scope" | "dm" | "rename" | "add"; id?: string; scopeType?: "category" | "channel" };
 
 const FRAME_CAP = 512 * 1024;
 
@@ -64,7 +102,7 @@ function encodeFrame(frame: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function readFrames(stream: ReadableStream<Uint8Array>, receive: (frame: string) => void, single: boolean) {
+async function readFrames(stream: ReadableStream<Uint8Array>, receive: (frame: string) => void, single: boolean, status = false) {
   const reader = stream.getReader();
   let chunk: Uint8Array = new Uint8Array(0);
   let offset = 0;
@@ -89,16 +127,26 @@ async function readFrames(stream: ReadableStream<Uint8Array>, receive: (frame: s
     return bytes;
   }
   try {
+    let received = false;
     do {
       const prefix = await exact(4);
-      if (!prefix) throw new Error("Stream closed");
+      if (!prefix) {
+        if (status && received) return;
+        throw new Error("Stream closed");
+      }
       const length = new DataView(prefix.buffer).getUint32(0);
       if (!length || length > FRAME_CAP) throw new Error("Invalid frame length");
       const bytes = await exact(length);
       if (!bytes) throw new Error("Incomplete frame");
       const frame = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (single && await exact(1)) throw new Error("Trailing response data");
+      if (status && JSON.parse(frame).type !== "request_status") {
+        if (received || await exact(1)) throw new Error("Trailing response data");
+        receive(frame);
+        return;
+      }
       receive(frame);
+      received = true;
     } while (!single);
   } finally {
     reader.releaseLock();
@@ -143,7 +191,8 @@ function openWt(url: URL, receive: (frame: string) => void, ended: () => void) {
           // Leave the hello stream's send side open for the session lifetime.
           void readFrames(stream.readable, receive, false).catch(close);
         } else {
-          await readFrames(stream.readable, receive, true);
+          const status = JSON.parse(frame).type === "request_status";
+          await readFrames(stream.readable, receive, !status, status);
         }
       }).catch(close);
     },
@@ -221,9 +270,9 @@ function openWs(url: URL, receive: (frame: string) => void, ended: () => void) {
 
 function Chat(props: { signOut: () => void; sessionLost: () => void; initialTicket: string; invite: () => string | null; dismiss: () => void }) {
   const core = new BrowserClient();
-  const [view, setView] = createSignal<View>(JSON.parse(core.view()));
-  const [draft, setDraft] = createSignal("");
+  const [view, setView] = createSignal<View>(core.view() as View);
   const [linkFeedback, setLinkFeedback] = createSignal("");
+  const [localFeedback, setLocalFeedback] = createSignal("");
   let socket: Connection | undefined;
   let connecting: Connection | undefined;
   let wtCooldownUntil = 0;
@@ -232,14 +281,9 @@ function Chat(props: { signOut: () => void; sessionLost: () => void; initialTick
   const controller = new AbortController();
   let retryDelay = 500;
   let initialTicket = props.initialTicket;
-  let draftScope: string | null = null;
 
   function refresh(): View {
-    const next: View = JSON.parse(core.view());
-    if (next.synchronized && draftScope !== next.conversation_id) {
-      draftScope = next.conversation_id;
-      setDraft("");
-    }
+    const next: View = core.view() as View;
     setView(next);
     return next;
   }
@@ -331,16 +375,29 @@ function Chat(props: { signOut: () => void; sessionLost: () => void; initialTick
     refresh();
   }
 
-  function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (!socket) return;
-    const request = core.send(draft(), performance.now(), Date.now());
-    if (request) {
-      setDraft("");
-      handOff(socket, request);
-      refresh();
-    }
+  function dispatch(frame: string | undefined): boolean {
+    if (frame && socket) handOff(socket, frame);
+    refresh();
+    return !!frame;
   }
+
+  const actions: ChatActions = {
+    command: payload => {
+      const submitted = !!socket && dispatch(core.command(JSON.stringify(payload), performance.now(), Date.now()));
+      setLocalFeedback(submitted ? "" : "Action could not be submitted. Check your input and permissions.");
+      return submitted;
+    },
+    select: id => { dispatch(core.select_conversation(id)); },
+    openThread: id => { dispatch(core.open_thread(id)); },
+    closeThread: () => { core.close_thread(); refresh(); },
+    loadOlder: id => { dispatch(core.load_older(id)); },
+    send: (id, body) => {
+      const submitted = !!socket && dispatch(core.send_to(id, body, performance.now(), Date.now()));
+      setLocalFeedback(submitted ? "" : "Message could not be submitted. Check your input and permissions.");
+      return submitted;
+    },
+    sendAgain,
+  };
 
   function action(kind: ActionKind, target = "", enabled = false) {
     if (!socket) return;
@@ -367,50 +424,305 @@ function Chat(props: { signOut: () => void; sessionLost: () => void; initialTick
     core.free();
   });
 
-  return (
-    <>
-      <header>
-        <h1>{view().channel ? `# ${view().channel}` : "Chat"}</h1>
-        <button type="button" onClick={props.signOut}>Sign out</button>
-      </header>
+  return <div class="chat-app">
+    <header class="app-header">
+      <h1>Roomchord</h1>
       <p role="status">{view().error || (view().synchronized ? "Connected" : "Connecting…")}</p>
-      <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
-      <p role="status">{linkFeedback()}</p>
-      <Show when={view().synchronized}><Incoming sessionLost={props.sessionLost} /></Show>
-      <Show when={view().state === "pending"}><h2>Waiting for approval</h2></Show>
-      <Show when={view().state === "rejected"}><h2>Join request rejected</h2></Show>
-      <Show when={view().state === "lobby"}><h2>Community lobby</h2><p>Accept an invitation to join a community.</p></Show>
-      <p role="status">{view().feedback}</p>
-      <Show when={view().synchronized && view().community && view().generation + 1} keyed>
-        {generation => <Management generation={generation - 1} view={view} action={action} sessionLost={props.sessionLost} />}
+      <button type="button" onClick={props.signOut}>Sign out</button>
+    </header>
+    <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
+    <Show when={linkFeedback()}><p role="status">{linkFeedback()}</p></Show>
+    <Show when={localFeedback() || view().feedback}><p class="action-feedback" role="status">{localFeedback() || view().feedback}</p></Show>
+    <Show when={view().synchronized}>
+      <Workspace view={view} actions={actions} />
+      <details class="community-details" open>
+        <summary>Community membership and invitations</summary>
+        <Incoming sessionLost={props.sessionLost} />
+        <Show when={view().state === "pending"}><h2>Waiting for approval</h2></Show>
+        <Show when={view().state === "rejected"}><h2>Join request rejected</h2></Show>
+        <Show when={view().state === "lobby"}><h2>Community lobby</h2><p>Accept an invitation to join a community.</p></Show>
+        <Show when={view().community && view().generation + 1} keyed>
+          {generation => <Management generation={generation - 1} view={view} action={action} sessionLost={props.sessionLost} />}
+        </Show>
+      </details>
+    </Show>
+  </div>;
+}
+
+function Workspace(props: { view: () => View; actions: ChatActions }) {
+  const [editor, setEditor] = createSignal<Editor>();
+  const view = props.view;
+  const actions = props.actions;
+  const channels = () => [...view().uncategorized_channels, ...view().categories.flatMap(category => category.channels)];
+  const busy = () => view().action_busy;
+  const edit = (kind: Editor["kind"], id?: string, scopeType?: Editor["scopeType"]) => setEditor({ kind, id, scopeType });
+  function select(id: string) { setEditor(undefined); actions.select(id); }
+  function channelRow(channel: () => Conversation) {
+    return <div class="nav-row">
+      <button class="nav-item" aria-current={view().active_conversation?.id === channel().id ? "page" : undefined} onClick={() => select(channel().id)}>
+        # {channel().name} <Show when={channel().archived}><span class="badge">Archived</span></Show>
+      </button>
+      <Show when={channel().can_manage}>
+        <button class="compact" disabled={busy()} onClick={() => edit("channel", channel().id)}>Edit</button>
+        <button class="compact" disabled={busy()} onClick={() => edit("scope", channel().id, "channel")}>Roles</button>
       </Show>
-      <Show when={view().ready}>
-      <ol aria-label="Message history" role="log">
-        <For each={view().messages}>
-          {(message) => (
-            <li><strong>{message.author}</strong><p>{message.body}</p></li>
-          )}
-        </For>
-      </ol>
-      <ul aria-label="Delivery status">
-        <For each={view().deliveries}>{(delivery) =>
-          <li>{delivery.body} — {delivery.status}
-            <Show when={delivery.status === "Delivery unknown"}>
-              <button type="button" disabled={!view().ready} onClick={() => sendAgain(delivery.id)}>Send again</button>
-            </Show>
-          </li>
+    </div>;
+  }
+  return <div class={view().active_thread ? "chat-workspace has-thread" : "chat-workspace"}>
+    <aside class="sidebar" aria-label="Conversations">
+      <Show when={view().community} fallback={<h2>Communities</h2>}>
+        <h2>{view().community?.name}</h2>
+        <Show when={view().can_manage_channels}>
+          <div class="toolbar">
+            <button disabled={busy()} onClick={() => edit("category")}>New category</button>
+            <button disabled={busy()} onClick={() => edit("channel")}>New channel</button>
+          </div>
+        </Show>
+        <nav aria-label="Channels">
+          <For each={view().categories} keyed={category => category.id}>{category => <div class="category">
+            <div class="category-heading"><h3>{category().name}</h3>
+              <Show when={category().can_manage}>
+                <button class="compact" disabled={busy()} onClick={() => edit("category", category().id)}>Edit</button>
+                <button class="compact" disabled={busy()} onClick={() => edit("scope", category().id, "category")}>Roles</button>
+              </Show>
+            </div>
+            <For each={category().channels} keyed={channel => channel.id}>{channelRow}</For>
+          </div>}</For>
+          <Show when={view().uncategorized_channels.length}>
+            <h3>Uncategorized</h3>
+            <For each={view().uncategorized_channels} keyed={channel => channel.id}>{channelRow}</For>
+          </Show>
+          <Show when={!channels().length}><p class="muted">No visible channels.</p></Show>
+        </nav>
+      </Show>
+      <nav class="direct-messages" aria-label="Direct Messages">
+        <h2>Direct Messages</h2>
+        <button disabled={busy()} onClick={() => edit("dm")}>New DM / Group DM</button>
+        <For each={[...view().dms, ...view().group_dms]} keyed={dm => dm.id}>{dm =>
+          <button class="nav-item" aria-current={view().active_conversation?.id === dm().id ? "page" : undefined} onClick={() => select(dm().id)}>{dm().label}</button>
         }</For>
-      </ul>
-      <form onSubmit={submit}>
-        <label for="message">Message</label>
-        <textarea id="message" value={draft()} onInput={(event) => setDraft(event.currentTarget.value)} />
-        <button type="submit" disabled={!view().ready || !draft().trim()}>
-          Send
-        </button>
-      </form>
+      </nav>
+    </aside>
+    <Show when={view().active_conversation?.id} keyed fallback={<div class="empty-pane"><h2>No conversation selected</h2><p>Choose a channel or direct message, or start a new DM.</p></div>}>
+      {id => <MessagePane pane={() => view().active_conversation!} id={id} actions={actions} busy={busy} edit={edit} />}
+    </Show>
+    <Show when={view().active_thread?.id} keyed>
+      {id => <MessagePane pane={() => view().active_thread!} id={id} actions={actions} busy={busy} edit={edit} thread={() => view().active_thread!} />}
+    </Show>
+    <Show when={editor()} keyed>{item => {
+      const category = () => view().categories.find(category => category.id === item.id);
+      const channel = () => channels().find(channel => channel.id === item.id);
+      const group = () => view().group_dms.find(group => group.id === item.id);
+      const allowed = () => item.kind === "dm" || ((item.kind === "rename" || item.kind === "add") ? !!group() :
+        (!item.id ? view().can_manage_channels : !!(item.scopeType === "category" || item.kind === "category" ? category()?.can_manage : channel()?.can_manage)));
+      return <Show when={allowed()}>
+        <ConversationEditor editor={item} view={view} category={category()} channel={channel()} group={group()} command={actions.command} close={() => setEditor(undefined)} />
+      </Show>;
+    }}</Show>
+  </div>;
+}
+
+function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions; busy: () => boolean; edit: (kind: Editor["kind"], id?: string) => void; thread?: () => ThreadPane }) {
+  const pane = props.pane;
+  const [draft, setDraft] = createSignal("");
+  const blocked = () => pane().archived || props.thread?.().parent_archived || !pane().can_send;
+  const reason = () => props.thread?.().parent_archived ? "Parent conversation is archived." : pane().archived ? "This conversation is archived." : "You do not have permission to send messages.";
+  const command = props.actions.command;
+  return <div class={props.thread ? "message-pane thread-pane" : "message-pane"}>
+    <header class="pane-header">
+      <div><h2>{pane().kind === "channel" ? `# ${pane().name}` : pane().label}</h2>
+        <Show when={pane().archived}><span class="badge">Archived</span></Show>
+        <Show when={pane().kind === "dm" || pane().kind === "group_dm"}>
+          <p class="muted members">Members: {pane().participants.map(member => member.display_name).join(", ")}</p>
+        </Show>
+      </div>
+      <Show when={pane().kind === "group_dm"}>
+        <div class="toolbar">
+          <button disabled={props.busy()} onClick={() => props.edit("rename", props.id)}>Rename</button>
+          <button disabled={props.busy()} onClick={() => props.edit("add", props.id)}>Add member</button>
+          <button disabled={props.busy()} onClick={() => { if (confirm("Leave this group DM?")) command({ type: "leave_group_dm", conversation_id: props.id }); }}>Leave</button>
+        </div>
       </Show>
-    </>
-  );
+      <Show when={props.thread}>
+        <div class="toolbar">
+          <Show when={props.thread?.().can_archive}>
+            <button disabled={props.busy()} onClick={() => command({ type: "archive_thread", conversation_id: props.id, archived: !pane().archived })}>{pane().archived ? "Unarchive" : "Archive"}</button>
+          </Show>
+          <button onClick={props.actions.closeThread}>Close thread</button>
+        </div>
+      </Show>
+    </header>
+    <Show when={props.thread}>
+      <div class="parent-preview"><strong>Parent message</strong>
+        <p class={!props.thread?.().parent_message_preview || props.thread?.().parent_message_preview?.deleted_at ? "muted" : ""}>
+          {props.thread?.().parent_message_preview?.deleted_at ? "Message deleted" : props.thread?.().parent_message_preview?.body ?? "Parent message unavailable"}
+        </p>
+      </div>
+    </Show>
+    <div class="timeline">
+      <button class="compact" onClick={() => props.actions.loadOlder(props.id)}>Load older messages</button>
+      <ol aria-label={props.thread ? "Thread message history" : "Message history"} role="log">
+        <For each={pane().messages} keyed={message => message.message_id}>{message => <MessageRow message={message} conversationId={props.id} actions={props.actions} busy={props.busy} />}</For>
+      </ol>
+      <Show when={!pane().messages.length}><p class="muted">No messages yet.</p></Show>
+      <ul class="deliveries" aria-label="Delivery status">
+        <For each={pane().pending}>{delivery => <li>{delivery.body} — {delivery.status}
+          <Show when={delivery.status === "Delivery unknown"}><button disabled={blocked()} onClick={() => props.actions.sendAgain(delivery.id)}>Send again</button></Show>
+        </li>}</For>
+      </ul>
+    </div>
+    <form class="composer" onSubmit={event => {
+      event.preventDefault();
+      if (props.actions.send(props.id, draft())) setDraft("");
+    }}>
+      <Show when={blocked()}><p class="notice" role="status">{reason()}</p></Show>
+      <label for={props.thread ? "thread-message" : "message"}>{props.thread ? "Thread message" : "Message"}</label>
+      <textarea id={props.thread ? "thread-message" : "message"} value={draft()} disabled={blocked()} onInput={event => setDraft(event.currentTarget.value)} />
+      <button type="submit" disabled={blocked() || !draft().trim()}>Send</button>
+    </form>
+  </div>;
+}
+
+function MessageRow(props: { message: () => Message; conversationId: string; actions: ChatActions; busy: () => boolean }) {
+  const message = props.message;
+  const [editing, setEditing] = createSignal(false);
+  const [body, setBody] = createSignal("");
+  const command = props.actions.command;
+  const target = () => ({ conversation_id: props.conversationId, message_id: message().message_id });
+  return <li class="message-row">
+    <strong>{message().author_display_name}</strong> <Show when={message().edited}><small class="muted">(edited)</small></Show>
+    <Show when={editing() && message().can_edit} fallback={<p class={message().deleted_at ? "tombstone" : ""}>{message().deleted_at ? "Message deleted" : message().body}</p>}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (command({ type: "edit_message", ...target(), body: body() })) setEditing(false);
+      }}>
+        <textarea aria-label="Edit message" value={body()} onInput={event => setBody(event.currentTarget.value)} />
+        <div class="toolbar"><button disabled={props.busy() || !body().trim()}>Save edit</button><button type="button" onClick={() => setEditing(false)}>Cancel</button></div>
+      </form>
+    </Show>
+    <div class="toolbar message-actions">
+      <Show when={message().can_edit && !editing()}><button disabled={props.busy()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}>Edit</button></Show>
+      <Show when={message().can_delete}><button disabled={props.busy()} onClick={() => { if (confirm("Delete this message?")) command({ type: "delete_message", ...target() }); }}>Delete</button></Show>
+      <Show when={message().thread}>
+        <button class="thread-chip" title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}>{message().thread?.reply_count} replies <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
+      </Show>
+      <Show when={message().can_start_thread}><button disabled={props.busy()} onClick={() => {
+        const name = prompt("Thread name");
+        if (name?.trim()) command({ type: "create_thread", parent_conversation_id: props.conversationId, parent_message_id: message().message_id, name: name.trim() });
+      }}>Start thread</button></Show>
+    </div>
+  </li>;
+}
+
+
+const CHANNEL_PERMISSIONS = ["view_channel", "send_messages", "moderate_messages", "manage_channels"] as const;
+
+function ConversationEditor(props: {
+  editor: Editor; view: () => View; category?: Category; channel?: Conversation; group?: Conversation;
+  command: Command; close: () => void;
+}) {
+  const item = props.editor;
+  const view = props.view;
+  const initialChannel = props.channel;
+  const initialGroup = props.group;
+  const initial = item.kind === "category" ? props.category : initialChannel;
+  const [error, setError] = createSignal("");
+  const [groupMode, setGroupMode] = createSignal(false);
+  const [roleId, setRoleId] = createSignal("");
+  const roles = () => view().roles.filter(role => role.system_kind !== "owner" && role.community_id === view().community?.id);
+  const busy = () => view().action_busy;
+  const isChannel = item.kind === "channel";
+  const title = item.kind === "dm" ? "New DM / Group DM" : item.kind === "scope" ? "Role permissions" : item.kind === "rename" ? "Rename group DM" : item.kind === "add" ? "Add member" : `${item.id ? "Edit" : "New"} ${item.kind}`;
+  function submit(payload: Parameters<Command>[0]) {
+    if (props.command(payload)) props.close();
+    else setError("Action could not be submitted. Check your input and permissions.");
+  }
+  function save(event: SubmitEvent) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    const fields = { name: String(data.get("name")).trim(), position: Number(data.get("position")), access_mode: data.get("access_mode") };
+    if (isChannel) {
+      const channel = { ...fields, category_id: data.get("category_id") || null };
+      submit(item.id ? { type: "update_channel", conversation_id: item.id, ...channel, archived: data.has("archived") } : { type: "create_channel", community_id: view().community?.id, ...channel });
+    } else {
+      submit(item.id ? { type: "update_category", category_id: item.id, ...fields } : { type: "create_category", community_id: view().community?.id, ...fields });
+    }
+  }
+  function saveMembers(event: SubmitEvent) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    const accounts = data.getAll("account_id").map(String).filter(Boolean);
+    const usernames = String(data.get("usernames") ?? "").split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+    const members = [...accounts.map(account_id => ({ account_id })), ...usernames.map(username => ({ username }))];
+    if (!members.length || (item.kind === "add" && members.length !== 1)) {
+      setError(item.kind === "add" ? "Choose one account or enter one exact username." : "Choose at least one recipient.");
+      return;
+    }
+    if (item.kind === "add") submit({ type: "add_group_dm_member", conversation_id: item.id, ...members[0] });
+    else if (members.length > 1 || groupMode() || String(data.get("name") ?? "").trim()) submit({ type: "create_group_dm", name: String(data.get("name") ?? "").trim() || null, members });
+    else submit({ type: "create_dm", ...(accounts.length ? { target_account_id: accounts[0] } : { username: usernames[0] }) });
+  }
+  return <dialog class="modal" aria-label={title} ref={element => queueMicrotask(() => { if (element.isConnected) element.showModal(); })} onCancel={event => { event.preventDefault(); props.close(); }}>
+      <header><h2>{title}</h2><button type="button" onClick={props.close}>Close</button></header>
+      <Show when={item.kind === "category" || item.kind === "channel"}>
+        <form onSubmit={save}>
+          <label>Name<input name="name" required value={initial?.name ?? ""} /></label>
+          <label>Position<input name="position" type="number" step="1" required value={initial?.position ?? 0} /></label>
+          <label>Access mode<select name="access_mode" value={initial?.access_mode ?? "community"}><option value="community">Community</option><option value="scoped">Scoped</option></select></label>
+          <Show when={isChannel}>
+            <label>Category<select name="category_id" value={initialChannel?.category_id ?? ""}>
+              <option value="">Uncategorized</option>
+              <For each={view().categories} keyed={category => category.id}>{category => <option value={category().id}>{category().name}</option>}</For>
+            </select></label>
+            <Show when={item.id}><label><input name="archived" type="checkbox" checked={initialChannel?.archived} /> Archived</label></Show>
+          </Show>
+          <div class="toolbar"><button disabled={busy()}>Save {item.kind}</button>
+            <Show when={item.id && view().can_manage_channels}><button type="button" class="danger" disabled={busy()} onClick={() => {
+              if (confirm(isChannel ? "Delete this channel and its threads?" : "Delete this category? Its channels will become uncategorized.")) {
+                submit(isChannel ? { type: "delete_channel", conversation_id: item.id } : { type: "delete_category", category_id: item.id });
+              }
+            }}>Delete {item.kind}</button></Show>
+          </div>
+        </form>
+      </Show>
+      <Show when={item.kind === "scope"}>
+        <label>Role<select value={roleId()} onChange={event => setRoleId(event.currentTarget.value)}>
+          <option value="">Select a role</option><For each={roles()} keyed={role => role.id}>{role => <option value={role().id}>{role().name}</option>}</For>
+        </select></label>
+        <Show when={roles().find(role => role.id === roleId())?.id} keyed>{id => {
+          const permissions = view().role_scopes.find(scope => scope.role_id === id && scope.scope_type === item.scopeType && scope.scope_id === item.id)?.permissions ?? [];
+          return <form onSubmit={event => {
+            event.preventDefault();
+            submit({ type: "set_role_scope", community_id: view().community?.id, role_id: id, scope_type: item.scopeType, scope_id: item.id, permissions: new FormData(event.currentTarget).getAll("permissions") });
+          }}>
+            <p class="muted">Additional permissions for this scope.</p>
+            <For each={CHANNEL_PERMISSIONS}>{permission => <label><input type="checkbox" name="permissions" value={permission} checked={permissions.includes(permission)} /> {permission.replaceAll("_", " ")}</label>}</For>
+            <button disabled={busy()}>Save role permissions</button>
+          </form>;
+        }}</Show>
+      </Show>
+      <Show when={item.kind === "dm" || item.kind === "add"}>
+        <form onSubmit={saveMembers}>
+          <label>Known accounts<select name="account_id" multiple={item.kind === "dm"}>
+            <Show when={item.kind === "add"}><option value="">Choose an account</option></Show>
+            <For each={view().users.filter(user => user.account_id !== view().account_id)} keyed={user => user.account_id}>{user => <option value={user().account_id}>{user().display_name}</option>}</For>
+          </select></label>
+          <label>{item.kind === "add" ? "Exact username" : "Exact usernames (one per line)"}<textarea name="usernames" rows={item.kind === "add" ? 1 : 3} /></label>
+          <Show when={item.kind === "dm"}>
+            <label><input type="checkbox" checked={groupMode()} onChange={event => setGroupMode(event.currentTarget.checked)} /> Create group DM</label>
+            <label>Group name (optional)<input name="name" /></label>
+          </Show>
+          <button disabled={busy()}>{item.kind === "add" ? "Add member" : "Create conversation"}</button>
+        </form>
+      </Show>
+      <Show when={item.kind === "rename"}>
+        <form onSubmit={event => {
+          event.preventDefault();
+          submit({ type: "update_group_dm", conversation_id: item.id, name: String(new FormData(event.currentTarget).get("name")).trim() || null });
+        }}><label>Group name (leave empty to use member names)<input name="name" value={initialGroup?.name ?? ""} /></label><button disabled={busy()}>Save name</button></form>
+      </Show>
+      <Show when={error()}><p role="alert">{error()}</p></Show>
+  </dialog>;
 }
 
 class HttpError extends Error {

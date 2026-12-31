@@ -135,11 +135,13 @@ pub(crate) async fn bootstrap_owner(
         .bind(owner_role)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1,$2,'general')")
-        .bind(Uuid::now_v7())
-        .bind(community_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO conversations (kind,id,community_id,name) VALUES ('channel',$1,$2,'general')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(community_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -325,7 +327,7 @@ mod tests {
     async fn atomic_bootstrap(pool: PgPool) -> Result<()> {
         let hash = auth::hash_password("a strong password")?;
         sqlx::query(
-            "ALTER TABLE channels ADD CONSTRAINT injected_failure CHECK (name <> 'general')",
+            "ALTER TABLE conversations ADD CONSTRAINT injected_failure CHECK (name <> 'general')",
         )
         .execute(&pool)
         .await?;
@@ -346,7 +348,7 @@ mod tests {
                 .await?,
             0
         );
-        sqlx::query("ALTER TABLE channels DROP CONSTRAINT injected_failure")
+        sqlx::query("ALTER TABLE conversations DROP CONSTRAINT injected_failure")
             .execute(&pool)
             .await?;
         let (a, b) = tokio::join!(
@@ -382,7 +384,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        sqlx::query("UPDATE channels SET access_mode = 'scoped' WHERE id = $1")
+        sqlx::query("UPDATE conversations SET access_mode = 'scoped' WHERE id = $1")
             .bind(access.channel_id)
             .execute(&pool)
             .await?;

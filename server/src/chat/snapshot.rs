@@ -64,17 +64,8 @@ pub(super) async fn build(
     use chat_core::v2;
     let policy = store::policy_access(&mut **tx, account_id).await?;
     let communities: Vec<_> = policy.community_permissions.keys().copied().collect();
-    let categories: Vec<_> = policy
-        .category_permissions
-        .iter()
-        .filter_map(|(&id, &mask)| (mask & rbac::VIEW_CHANNEL != 0).then_some(id))
-        .collect();
-    let channels: Vec<_> = policy
-        .conversation_permissions
-        .keys()
-        .copied()
-        .filter(|id| policy.visible(*id))
-        .collect();
+    let categories: Vec<_> = policy.category_permissions.keys().copied().collect();
+    let channels: Vec<_> = policy.visible_conversation_ids.iter().copied().collect();
     let reviewers: Vec<_> = policy
         .community_permissions
         .iter()
@@ -96,8 +87,8 @@ pub(super) async fn build(
         });
     }
     let rows: Vec<(Uuid, Uuid, String, i64, String, i64)> = sqlx::query_as(
-        "SELECT id, community_id, name, position, access_mode, version FROM categories
-         WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id",
+        "SELECT id, community_id, name, position::bigint, access_mode, version FROM categories
+         WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY position, id",
     )
     .bind(&categories)
     .fetch_all(&mut **tx)
@@ -113,18 +104,33 @@ pub(super) async fn build(
         });
     }
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, i64, i64)> =
+    let rows: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, Option<Uuid>, Option<Uuid>, i64, String, Option<String>, i64, i64, Option<Uuid>)> =
         sqlx::query_as(
-            "SELECT c.id, c.kind, c.community_id, c.parent_id, c.name, c.version, coalesce(s.last_sequence, 0)
+            "SELECT c.id, c.kind, c.community_id, c.parent_id, c.name, c.category_id, c.parent_message_id, c.position::bigint, CASE WHEN c.kind = 'channel' THEN c.access_mode ELSE '' END, to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), c.version, coalesce(s.last_sequence, 0), CASE WHEN c.kind = 'thread' THEN c.created_by_account_id END
              FROM conversations c LEFT JOIN message_sequences s ON s.conversation_id = c.id
-             WHERE c.deleted_at IS NULL AND c.id = ANY($1)
+             WHERE c.deleted_at IS NULL AND (c.id = ANY($1) OR (c.kind = 'thread' AND c.parent_id = ANY($1)))
              ORDER BY c.id",
         )
         .bind(&channels)
         .fetch_all(&mut **tx)
         .await?;
     let mut conversation_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
-    for (id, kind, community_id, parent_id, name, version, last_seq) in rows {
+    for (
+        id,
+        kind,
+        community_id,
+        parent_id,
+        name,
+        category_id,
+        parent_message_id,
+        position,
+        access_mode,
+        archived_at,
+        version,
+        last_seq,
+        created_by_account_id,
+    ) in rows
+    {
         conversation_ids.push(id);
         lists.conversations.push(v2::Conversation {
             id,
@@ -132,14 +138,20 @@ pub(super) async fn build(
             community_id,
             parent_id,
             name,
+            category_id,
+            parent_message_id,
+            created_by_account_id,
+            position,
+            access_mode,
+            archived_at,
             version,
             last_seq,
         });
     }
     let rows: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(
         "SELECT cp.conversation_id, cp.account_id, cp.version
-         FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
-         WHERE cp.conversation_id = ANY($1) AND cp.deleted_at IS NULL AND c.deleted_at IS NULL
+         FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id JOIN accounts a ON a.id = cp.account_id
+         WHERE cp.conversation_id = ANY($1) AND cp.deleted_at IS NULL AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND c.kind IN ('dm', 'group_dm')
          ORDER BY cp.conversation_id, cp.account_id",
     )
     .bind(&conversation_ids)
@@ -354,7 +366,14 @@ fn chunk(account: Account, lists: SnapshotLists) -> Result<Vec<ServerMessage>> {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(super) enum Audience {
-    Conversation(Uuid),
+    Conversation {
+        entity: Uuid,
+        access: Uuid,
+    },
+    Category {
+        community: Uuid,
+        entity: Uuid,
+    },
     Account(Uuid),
     Community(Uuid),
     Role {
@@ -373,6 +392,7 @@ pub(super) enum Audience {
     },
     ReadState {
         conversation: Uuid,
+        access: Uuid,
         owner: Uuid,
     },
     Missing,
@@ -390,6 +410,66 @@ pub(super) struct BusEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn dm_threads_and_peers_are_projected(pool: PgPool) -> Result<()> {
+        let actor = Uuid::now_v7();
+        let peer = Uuid::now_v7();
+        let outsider = Uuid::now_v7();
+        for id in [actor, peer, outsider] {
+            sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Test')")
+                .bind(id)
+                .execute(&pool)
+                .await?;
+        }
+        let dm = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind) VALUES ($1,'group_dm')")
+            .bind(dm)
+            .execute(&pool)
+            .await?;
+        for id in [actor, peer] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES ($1,$2)",
+            )
+            .bind(dm)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query("INSERT INTO conversations(id,kind,parent_id,parent_message_id,name,created_by_account_id) VALUES ($1,'thread',$2,$3,'Thread',$4)").bind(thread).bind(dm).bind(Uuid::now_v7()).bind(actor).execute(&pool).await?;
+        let (mut tx, _) = begin(&pool).await?;
+        let frames = build(&mut tx, actor).await?;
+        let mut conversations = Vec::new();
+        let mut users = Vec::new();
+        let mut participants = Vec::new();
+        for frame in frames {
+            if let ServerMessage::SnapshotChunk { lists, .. } = frame {
+                conversations.extend(lists.conversations);
+                users.extend(lists.users);
+                participants.extend(lists.participants);
+            }
+        }
+        assert_eq!(conversations.len(), 2);
+        assert!(conversations.iter().any(|c| c.id == thread
+            && c.parent_id == Some(dm)
+            && c.created_by_account_id == Some(actor)));
+        assert!(conversations.iter().all(|c| c.access_mode.is_empty()));
+        assert_eq!(participants.len(), 2);
+        assert_eq!(users.len(), 2);
+        assert!(users.iter().any(|u| u.account_id == peer));
+        assert!(!users.iter().any(|u| u.account_id == outsider));
+        tx.commit().await?;
+        let (mut tx, _) = begin(&pool).await?;
+        for frame in build(&mut tx, outsider).await? {
+            if let ServerMessage::SnapshotChunk { lists, .. } = frame {
+                assert!(lists.conversations.is_empty());
+                assert!(lists.participants.is_empty());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn visibility_boundaries() {

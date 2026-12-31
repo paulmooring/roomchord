@@ -8,6 +8,10 @@ mod backpressure;
 mod history_cache;
 pub(crate) mod request;
 mod snapshot;
+#[cfg(test)]
+mod spec006_e2e_tests;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod v2;
 
 use crate::revocation::LiveGuard;
@@ -95,6 +99,11 @@ impl Chat {
             #[cfg(test)]
             response_gate: None,
         }
+    }
+
+    pub fn with_group_dm_max_participants(mut self, limit: usize) -> Self {
+        self.requests.group_dm_max_participants = limit;
+        self
     }
 
     pub fn with_admission(mut self, per_ip: u32, total: u32, trusted_proxy: bool) -> Self {

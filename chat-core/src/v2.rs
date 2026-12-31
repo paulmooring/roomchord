@@ -41,12 +41,54 @@ pub struct CommunitySettingsPatch {
     pub approval_required: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Patch<T> {
+    #[default]
     Absent,
     Null,
     Value(T),
+}
+
+impl<T> Patch<T> {
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+}
+
+impl<T: Serialize> Serialize for Patch<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(value) => value.serialize(serializer),
+            Self::Null | Self::Absent => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Option::<T>::deserialize(deserializer)? {
+            Some(value) => Self::Value(value),
+            None => Self::Null,
+        })
+    }
+}
+
+impl<T> From<Patch<T>> for Option<Option<T>> {
+    fn from(patch: Patch<T>) -> Self {
+        match patch {
+            Patch::Absent => None,
+            Patch::Null => Some(None),
+            Patch::Value(value) => Some(Some(value)),
+        }
+    }
+}
+
+fn deserialize_nullable_patch<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Patch::deserialize(deserializer).map(Into::into)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -119,8 +161,12 @@ pub enum ClientMessage {
     UpdateCategory {
         request_id: Uuid,
         category_id: Uuid,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_nullable_patch"
+        )]
+        name: Option<Option<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         position: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,7 +192,11 @@ pub enum ClientMessage {
         conversation_id: Uuid,
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_nullable_patch"
+        )]
         category_id: Option<Option<Uuid>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         position: Option<i64>,
@@ -167,6 +217,7 @@ pub enum ClientMessage {
         scope_id: Uuid,
         permissions: Vec<String>,
     },
+    #[serde(deserialize_with = "deserialize_create_dm")]
     CreateDm {
         request_id: Uuid,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,8 +234,12 @@ pub enum ClientMessage {
     UpdateGroupDm {
         request_id: Uuid,
         conversation_id: Uuid,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_nullable_patch"
+        )]
+        name: Option<Option<String>>,
     },
     AddGroupDmMember {
         request_id: Uuid,
@@ -222,13 +277,41 @@ pub enum ClientMessage {
     },
 }
 
+fn deserialize_create_dm<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(Uuid, Option<Uuid>, Option<String>), D::Error> {
+    #[derive(Deserialize)]
+    struct Fields {
+        request_id: Uuid,
+        target_account_id: Option<Uuid>,
+        username: Option<String>,
+    }
+    let fields = Fields::deserialize(deserializer)?;
+    let target = AccountTarget {
+        account_id: fields.target_account_id,
+        username: fields.username,
+    };
+    if !target.is_valid() {
+        return Err(serde::de::Error::custom("expected exactly one DM target"));
+    }
+    Ok((fields.request_id, target.account_id, target.username))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GroupDmMember {
+pub struct AccountTarget {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 }
+
+impl AccountTarget {
+    pub fn is_valid(&self) -> bool {
+        self.account_id.is_some() ^ self.username.is_some()
+    }
+}
+
+pub type GroupDmMember = AccountTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,6 +375,7 @@ pub struct Message {
     pub conversation_id: Uuid,
     pub seq: i64,
     pub author_account_id: Uuid,
+    #[serde(default)]
     pub body: String,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +411,18 @@ pub struct Conversation {
     pub kind: String,
     pub community_id: Option<Uuid>,
     pub parent_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_account_id: Option<Uuid>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub access_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
     pub name: Option<String>,
     pub version: i64,
     pub last_seq: i64,
@@ -583,7 +679,7 @@ pub enum ServerMessage {
     },
     MessageUpdated {
         request_id: Uuid,
-        id: Uuid,
+        message_id: Uuid,
         conversation_id: Uuid,
         seq: i64,
         body: String,
@@ -592,7 +688,7 @@ pub enum ServerMessage {
     },
     MessageDeleted {
         request_id: Uuid,
-        id: Uuid,
+        message_id: Uuid,
         conversation_id: Uuid,
         seq: i64,
         deleted_at: String,
@@ -709,4 +805,148 @@ fn community_patch_preserves_false_and_omits_absent_fields() {
         "community_id":id,"settings":{"approval_required":false}});
     let request: ClientMessage = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(request).unwrap(), value);
+}
+
+#[cfg(test)]
+mod spec006_tests {
+    use super::*;
+    use serde_json::json;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    #[test]
+    fn nullable_patch_round_trips_and_canonical_hashes() {
+        #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+        struct Example {
+            #[serde(default, skip_serializing_if = "Patch::is_absent")]
+            name: Patch<String>,
+        }
+        for (wire, expected) in [
+            (json!({}), Patch::Absent),
+            (json!({"name":null}), Patch::Null),
+            (json!({"name":"Room"}), Patch::Value("Room".into())),
+        ] {
+            let patch: Example = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(patch.name, expected);
+            assert_eq!(serde_json::to_value(patch).unwrap(), wire);
+        }
+
+        let id = Uuid::from_u128(1);
+        for (kind, key, field, value) in [
+            ("update_category", "category_id", "name", json!("Room")),
+            ("update_group_dm", "conversation_id", "name", json!("Room")),
+            (
+                "update_channel",
+                "conversation_id",
+                "category_id",
+                json!(id),
+            ),
+        ] {
+            let base = json!({"type":kind,"request_id":id,key:id});
+            let mut null = base.clone();
+            null[field] = Value::Null;
+            let mut set = base.clone();
+            set[field] = value;
+            let mut hashes = std::collections::HashSet::new();
+            for wire in [base, null, set] {
+                let request: ClientMessage = serde_json::from_value(wire.clone()).unwrap();
+                let mut canonical = serde_json::to_value(request).unwrap();
+                assert_eq!(canonical, wire);
+                canonical.as_object_mut().unwrap().remove("request_id");
+                let mut hasher = DefaultHasher::new();
+                serde_json::to_vec(&canonical).unwrap().hash(&mut hasher);
+                assert!(hashes.insert(hasher.finish()));
+            }
+        }
+    }
+
+    #[test]
+    fn dm_requires_exactly_one_target() {
+        let id = Uuid::from_u128(1);
+        for (account, username, valid) in [
+            (None, None, false),
+            (Some(id), None, true),
+            (None, Some("ada"), true),
+            (Some(id), Some("ada"), false),
+        ] {
+            let wire = json!({"type":"create_dm","request_id":id,"target_account_id":account,"username":username});
+            assert_eq!(serde_json::from_value::<ClientMessage>(wire).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn legacy_wire_decoders_ignore_spec006_extensions() {
+        #[derive(Deserialize)]
+        struct LegacyConversation {
+            id: Uuid,
+            kind: String,
+            last_seq: i64,
+        }
+        #[derive(Deserialize)]
+        struct LegacyLists {
+            conversations: Vec<LegacyConversation>,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyEvent {
+            MessageCreated,
+            #[serde(other)]
+            Unknown,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyError {
+            BadRequest,
+            #[serde(other)]
+            Unknown,
+        }
+        #[derive(Deserialize)]
+        struct LegacyMessage {
+            body: String,
+        }
+
+        let id = Uuid::from_u128(1);
+        let conversation = json!({"id":id,"kind":"channel","last_seq":7,"community_id":id,"parent_id":null,"name":"Room","version":1,"category_id":id,"parent_message_id":null,"position":2,"access_mode":"scoped","archived_at":null});
+        let lists: LegacyLists = serde_json::from_value(
+            json!({"conversations":[conversation],"categories":[{"id":id}]}),
+        )
+        .unwrap();
+        let c = &lists.conversations[0];
+        assert_eq!((c.id, c.kind.as_str(), c.last_seq), (id, "channel", 7));
+        for event in [
+            "category_upserted",
+            "category_removed",
+            "message_updated",
+            "message_deleted",
+        ] {
+            assert_eq!(
+                serde_json::from_value::<LegacyEvent>(json!(event)).unwrap(),
+                LegacyEvent::Unknown
+            );
+        }
+        assert_eq!(
+            serde_json::from_value::<LegacyError>(json!("conflict")).unwrap(),
+            LegacyError::Unknown
+        );
+        assert!(!ProtocolError::new(ErrorCode::Conflict, "conflict").retryable);
+        let message = json!({"message_id":id,"conversation_id":id,"seq":1,"author_account_id":id,"body":"hello","created_at":"now","edited_at":"later","version":2});
+        assert_eq!(
+            serde_json::from_value::<LegacyMessage>(message.clone())
+                .unwrap()
+                .body,
+            "hello"
+        );
+        let mut deleted: Message = serde_json::from_value(message.clone()).unwrap();
+        deleted.body.clear();
+        deleted.deleted_at = Some("later".into());
+        #[derive(Deserialize)]
+        struct LegacyPage {
+            messages: Vec<LegacyMessage>,
+        }
+        let page: LegacyPage = serde_json::from_value(json!({
+            "messages": [message, serde_json::to_value(deleted).unwrap()]
+        }))
+        .unwrap();
+        assert_eq!(page.messages[0].body, "hello");
+        assert_eq!(page.messages[1].body, "");
+    }
 }

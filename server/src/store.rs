@@ -10,7 +10,6 @@ const CHANNEL: &str = "general";
 pub struct Access {
     pub account_id: Uuid,
     pub channel_id: Uuid,
-    pub author: String,
 }
 
 #[cfg(test)]
@@ -20,12 +19,11 @@ pub async fn access_for_account<'e>(
 ) -> sqlx::Result<Option<Access>> {
     sqlx::query_as(
         "SELECT a.id AS account_id,
-                a.display_name AS author,
                 c.id AS channel_id,
                 c.name AS channel
          FROM accounts a
-         JOIN public_channel_members m ON m.account_id = a.id
-         JOIN channels c ON c.id = m.channel_id
+         JOIN community_members m ON m.account_id = a.id
+         JOIN conversations c ON c.community_id = m.community_id AND c.kind = 'channel' AND c.access_mode = 'community'
          JOIN communities g ON g.id = c.community_id
          WHERE a.id = $1 AND g.slug = $2 AND c.name = $3
            AND a.deleted_at IS NULL AND m.deleted_at IS NULL
@@ -41,16 +39,26 @@ pub async fn access_for_account<'e>(
 #[derive(Default, PartialEq, Eq)]
 pub struct PolicyAccess {
     pub community_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
-    pub conversation_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
+    pub channel_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
     pub category_permissions: std::collections::HashMap<Uuid, crate::rbac::Permissions>,
     pub peers: std::collections::HashSet<Uuid>,
+    pub dm_conversation_ids: std::collections::HashSet<Uuid>,
+    pub dm_peers: std::collections::HashSet<Uuid>,
+    pub visible_conversation_ids: std::collections::HashSet<Uuid>,
 }
 
 impl PolicyAccess {
     pub fn visible(&self, target: Uuid) -> bool {
-        self.conversation_permissions
-            .get(&target)
-            .is_some_and(|mask| mask & crate::rbac::VIEW_CHANNEL != 0)
+        self.visible_conversation_ids.contains(&target)
+    }
+
+    pub fn can_send(&self, target: Uuid) -> bool {
+        self.dm_conversation_ids.contains(&target)
+            || self
+                .channel_permissions
+                .get(&target)
+                .copied()
+                .is_some_and(crate::rbac::can_send)
     }
 }
 
@@ -63,21 +71,26 @@ pub async fn policy_access<'e>(
     use sqlx::types::Json;
     #[derive(sqlx::FromRow)]
     struct Input {
-        community: Uuid,
-        owner: Uuid,
+        community: Option<Uuid>,
+        owner: Option<Uuid>,
         roles: Json<Vec<(Uuid, Option<String>, i64)>>,
         conversations: Json<Vec<(Uuid, Option<Uuid>, String)>>,
         categories: Json<Vec<(Uuid, String)>>,
         grants: Json<Vec<(Uuid, String, Uuid, i64)>>,
         peers: Vec<Uuid>,
+        dm_conversation_ids: Vec<Uuid>,
+        dm_peers: Vec<Uuid>,
     }
     let rows: Vec<Input> = sqlx::query_as(
-        "SELECT g.id AS community, g.owner_account_id AS owner,
+         "WITH dm AS (SELECT c.id FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id
+            WHERE p.account_id = $1 AND p.deleted_at IS NULL AND c.deleted_at IS NULL
+            AND c.kind IN ('dm', 'group_dm'))
+         SELECT g.id AS community, g.owner_account_id AS owner,
          (SELECT coalesce(jsonb_agg(jsonb_build_array(r.id,r.system_kind,r.permissions)), '[]')
           FROM member_roles mr JOIN roles r ON r.id = mr.role_id AND r.community_id = mr.community_id
           WHERE mr.community_id = g.id AND mr.account_id = $1 AND r.deleted_at IS NULL) AS roles,
          (SELECT coalesce(jsonb_agg(jsonb_build_array(c.id,c.category_id,c.access_mode)), '[]')
-          FROM conversations c WHERE c.community_id = g.id AND c.kind <> 'thread' AND c.deleted_at IS NULL) AS conversations,
+          FROM conversations c WHERE c.community_id = g.id AND c.kind = 'channel' AND c.deleted_at IS NULL) AS conversations,
          (SELECT coalesce(jsonb_agg(jsonb_build_array(cat.id,cat.access_mode)), '[]')
           FROM categories cat WHERE cat.community_id = g.id AND cat.deleted_at IS NULL) AS categories,
          (SELECT coalesce(jsonb_agg(jsonb_build_array(s.role_id,s.scope_type,s.scope_id,s.permissions)), '[]')
@@ -88,21 +101,29 @@ pub async fn policy_access<'e>(
             OR (s.scope_type = 'category' AND EXISTS (SELECT 1 FROM categories cat
                 WHERE cat.id = s.scope_id AND cat.community_id = g.id AND cat.deleted_at IS NULL)))) AS grants,
          ARRAY(SELECT p.account_id FROM community_members p JOIN accounts a ON a.id = p.account_id
-          WHERE p.community_id = g.id AND p.deleted_at IS NULL AND a.deleted_at IS NULL) AS peers
-         FROM community_members m JOIN communities g ON g.id = m.community_id
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.account_id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL AND g.deleted_at IS NULL"
+          WHERE p.community_id = g.id AND p.deleted_at IS NULL AND a.deleted_at IS NULL) AS peers,
+         ARRAY(SELECT id FROM dm) AS dm_conversation_ids,
+         ARRAY(SELECT DISTINCT p.account_id FROM dm JOIN conversation_participants p ON p.conversation_id = dm.id
+               JOIN accounts peer ON peer.id = p.account_id WHERE p.deleted_at IS NULL AND peer.deleted_at IS NULL) AS dm_peers
+         FROM accounts a LEFT JOIN community_members m ON m.account_id = a.id AND m.deleted_at IS NULL
+         LEFT JOIN communities g ON g.id = m.community_id AND g.deleted_at IS NULL
+         WHERE a.id = $1 AND a.deleted_at IS NULL"
     ).bind(account).fetch_all(executor).await?;
     let mut access = PolicyAccess::default();
     for row in rows {
+        access.dm_conversation_ids.extend(row.dm_conversation_ids);
+        access.dm_peers.extend(row.dm_peers);
+        let (Some(community_id), Some(owner)) = (row.community, row.owner) else {
+            continue;
+        };
         let community = rbac::Community {
-            id: row.community,
-            owner: row.owner,
+            id: community_id,
+            owner,
             active: true,
         };
         let member = rbac::Member {
             account,
-            community: row.community,
+            community: community_id,
             active: true,
         };
         let roles: Vec<_> = row
@@ -111,7 +132,7 @@ pub async fn policy_access<'e>(
             .into_iter()
             .map(|(id, kind, permissions)| rbac::Role {
                 id,
-                community: row.community,
+                community: community_id,
                 kind: match kind.as_deref() {
                     Some("owner") => rbac::SystemKind::Owner,
                     Some("mod") => rbac::SystemKind::Mod,
@@ -121,7 +142,6 @@ pub async fn policy_access<'e>(
                 active: true,
             })
             .collect();
-        let role_ids: std::collections::HashSet<Uuid> = roles.iter().map(|role| role.id).collect();
         let grants: Vec<_> = row
             .grants
             .0
@@ -133,7 +153,7 @@ pub async fn policy_access<'e>(
                     _ => return None,
                 };
                 Some(rbac::Grant {
-                    community: row.community,
+                    community: community_id,
                     role,
                     scope,
                     permissions,
@@ -144,28 +164,18 @@ pub async fn policy_access<'e>(
         let community_permissions = community.permissions(member, &roles);
         access
             .community_permissions
-            .insert(row.community, community_permissions);
+            .insert(community_id, community_permissions);
         access.peers.extend(row.peers);
         let categories: std::collections::HashMap<Uuid, String> =
             row.categories.0.into_iter().collect();
         for (&id, mode) in &categories {
-            let permissions = if row.owner == account {
-                rbac::OWNER
-            } else {
-                let base = if mode == "scoped" {
-                    0
-                } else {
-                    community_permissions & rbac::CHANNEL_BITS
-                };
-                grants
-                    .iter()
-                    .filter(|grant| {
-                        grant.scope == rbac::Scope::Category(id) && role_ids.contains(&grant.role)
-                    })
-                    .fold(base, |mask, grant| {
-                        mask | (grant.permissions & rbac::CHANNEL_BITS)
-                    })
+            let category = rbac::Category {
+                id,
+                community: community_id,
+                scoped: mode == "scoped",
+                active: true,
             };
+            let permissions = community.category_permissions(member, &roles, &category, &grants);
             access.category_permissions.insert(id, permissions);
         }
         for (id, category_id, mode) in row.conversations.0 {
@@ -174,18 +184,38 @@ pub async fn policy_access<'e>(
                 .is_some_and(|mode| mode == "scoped");
             let channel = rbac::Channel {
                 id,
-                community: row.community,
+                community: community_id,
                 category: category_id,
+                category_scoped,
                 scoped: mode == "scoped" || category_scoped,
                 active: true,
             };
-            access.conversation_permissions.insert(
+            access.channel_permissions.insert(
                 id,
                 community.channel_permissions(member, &roles, &channel, &grants),
             );
         }
     }
+    access.peers.extend(&access.dm_peers);
+    access
+        .visible_conversation_ids
+        .extend(&access.dm_conversation_ids);
+    access.visible_conversation_ids.extend(
+        access
+            .channel_permissions
+            .iter()
+            .filter_map(|(&id, &mask)| (mask & rbac::VIEW_CHANNEL != 0).then_some(id)),
+    );
     Ok(access)
+}
+
+/// Resolve a live conversation to its immutable top-level access target.
+pub async fn access_conversation<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    conversation: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT p.id FROM conversations c JOIN conversations p ON p.id = coalesce(c.parent_id,c.id) WHERE c.id=$1 AND c.deleted_at IS NULL AND p.deleted_at IS NULL")
+        .bind(conversation).fetch_optional(executor).await
 }
 
 pub async fn audience(
@@ -196,7 +226,10 @@ pub async fn audience(
         "SELECT m.account_id FROM community_members m
          JOIN conversations c ON c.community_id = m.community_id
          JOIN accounts a ON a.id = m.account_id
-         WHERE c.id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL",
+         WHERE c.id = $1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL
+         UNION SELECT p.account_id FROM conversation_participants p
+         JOIN accounts a ON a.id = p.account_id
+         WHERE p.conversation_id = $1 AND p.deleted_at IS NULL AND a.deleted_at IS NULL",
     )
     .bind(conversation)
     .fetch_all(&mut **tx)
@@ -241,7 +274,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 pub fn valid_access_mode(mode: &str) -> bool {
-    matches!(mode, "open" | "community" | "scoped")
+    matches!(mode, "community" | "scoped")
 }
 
 pub fn parse_permission_names(permission_names: &[String]) -> Option<crate::rbac::Permissions> {
@@ -306,7 +339,7 @@ pub async fn create_category(
     position: i64,
     access_mode: &str,
 ) -> MutationResult<chat_core::v2::Category> {
-    if !valid_name(name) || !valid_access_mode(access_mode) {
+    if !valid_name(name) || !valid_access_mode(access_mode) || i32::try_from(position).is_err() {
         return Err(MutationError::Invalid);
     }
     let duplicate: bool = sqlx::query_scalar(
@@ -328,8 +361,8 @@ pub async fn create_category(
         i64,
     ) = sqlx::query_as(
         "INSERT INTO categories (id,community_id,name,position,access_mode,version)
-         VALUES ($1,$2,$3,$4,$5,nextval('entity_version_seq'))
-         RETURNING id,community_id,name,position,access_mode,version",
+         VALUES ($1,$2,$3,$4::bigint,$5,nextval('entity_version_seq'))
+         RETURNING id,community_id,name,position::bigint,access_mode,version",
     )
     .bind(Uuid::now_v7())
     .bind(community_id)
@@ -367,7 +400,7 @@ pub async fn update_category(
         String,
         i64,
     )> = sqlx::query_as(
-        "SELECT community_id,name,position,access_mode,version FROM categories
+        "SELECT community_id,name,position::bigint,access_mode,version FROM categories
          WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(category_id)
@@ -378,6 +411,7 @@ pub async fn update_category(
     };
     if name.is_some_and(|name| !valid_name(name))
         || access_mode.is_some_and(|mode| !valid_access_mode(mode))
+        || position.is_some_and(|position| i32::try_from(position).is_err())
     {
         return Err(MutationError::Invalid);
     }
@@ -400,7 +434,7 @@ pub async fn update_category(
     }
     let version = if changed {
         sqlx::query_scalar(
-            "UPDATE categories SET name=$2,position=$3,access_mode=$4,version=nextval('entity_version_seq')
+            "UPDATE categories SET name=$2,position=$3::bigint,access_mode=$4,version=nextval('entity_version_seq')
              WHERE id=$1 RETURNING version",
         )
         .bind(category_id)
@@ -460,17 +494,35 @@ pub async fn delete_category(
         Option<Uuid>,
         Option<Uuid>,
         Option<String>,
+        Option<Uuid>,
+        Option<Uuid>,
+        i64,
+        String,
+        Option<String>,
         i64,
     )> = sqlx::query_as(
         "UPDATE conversations SET category_id=NULL,version=nextval('entity_version_seq')
              WHERE category_id=$1 AND kind='channel' AND deleted_at IS NULL
-             RETURNING id,kind,community_id,parent_id,name,version",
+             RETURNING id,kind,community_id,parent_id,name,category_id,parent_message_id,position::bigint,access_mode,to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),version",
     )
     .bind(category_id)
     .fetch_all(&mut **tx)
     .await?;
     let mut moved_channels = Vec::with_capacity(channels.len());
-    for (id, kind, community_id, parent_id, name, version) in channels {
+    for (
+        id,
+        kind,
+        community_id,
+        parent_id,
+        name,
+        category_id,
+        parent_message_id,
+        position,
+        access_mode,
+        archived_at,
+        version,
+    ) in channels
+    {
         let last_seq = conversation_last_seq(tx, id).await?;
         moved_channels.push(chat_core::v2::Conversation {
             id,
@@ -478,6 +530,12 @@ pub async fn delete_category(
             community_id,
             parent_id,
             name,
+            category_id,
+            parent_message_id,
+            created_by_account_id: None,
+            position,
+            access_mode,
+            archived_at,
             version,
             last_seq,
         });
@@ -516,7 +574,7 @@ pub async fn create_conversation(
     access_mode: &str,
     created_by: Option<Uuid>,
 ) -> MutationResult<chat_core::v2::Conversation> {
-    if !valid_access_mode(access_mode) {
+    if !valid_access_mode(access_mode) || i32::try_from(position).is_err() {
         return Err(MutationError::Invalid);
     }
     if let Some(name) = name.filter(|_| kind == "channel")
@@ -564,7 +622,7 @@ pub async fn create_conversation(
         i64,
     ) = sqlx::query_as(
         "INSERT INTO conversations (id,kind,community_id,category_id,name,position,access_mode,created_by_account_id,version)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,nextval('entity_version_seq'))
+         VALUES ($1,$2,$3,$4,$5,$6::bigint,$7,$8,nextval('entity_version_seq'))
          RETURNING id,community_id,parent_id,name,version",
     )
     .bind(Uuid::now_v7())
@@ -583,6 +641,12 @@ pub async fn create_conversation(
         community_id,
         parent_id,
         name,
+        category_id,
+        parent_message_id: None,
+        created_by_account_id: None,
+        position,
+        access_mode: access_mode.to_owned(),
+        archived_at: None,
         version,
         last_seq: 0,
     })
@@ -615,9 +679,11 @@ pub async fn update_conversation(
         old_name,
         old_position,
         old_mode,
-        old_archived,
+        old_archived_at,
         old_version,
         parent_id,
+        parent_message_id,
+        created_by_account_id,
     )): Option<(
         String,
         Option<Uuid>,
@@ -625,11 +691,13 @@ pub async fn update_conversation(
         Option<String>,
         i64,
         String,
-        bool,
+        Option<String>,
         i64,
         Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
     )> = sqlx::query_as(
-        "SELECT kind,community_id,category_id,name,position,access_mode,archived_at IS NOT NULL,version,parent_id
+        "SELECT kind,community_id,category_id,name,position::bigint,access_mode,to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),version,parent_id,parent_message_id,CASE WHEN kind='thread' THEN created_by_account_id END
          FROM conversations WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(conversation_id)
@@ -639,6 +707,9 @@ pub async fn update_conversation(
         return Ok(None);
     };
     if patch.name.is_some_and(|name| !valid_name(name))
+        || patch
+            .position
+            .is_some_and(|position| i32::try_from(position).is_err())
         || patch
             .access_mode
             .is_some_and(|mode| !valid_access_mode(mode))
@@ -689,17 +760,18 @@ pub async fn update_conversation(
         .access_mode
         .map(str::to_owned)
         .unwrap_or_else(|| old_mode.clone());
+    let old_archived = old_archived_at.is_some();
     let archived = patch.archived.unwrap_or(old_archived);
     let changed = new_name != old_name
         || new_category != old_category
         || new_position != old_position
         || new_mode != old_mode
         || archived != old_archived;
-    let version = if changed {
-        sqlx::query_scalar(
-            "UPDATE conversations SET name=$2,category_id=$3,position=$4,access_mode=$5,
+    let (version, archived_at) = if changed {
+        sqlx::query_as(
+            "UPDATE conversations SET name=$2,category_id=$3,position=$4::bigint,access_mode=$5,
              archived_at=CASE WHEN $6 IS NULL THEN archived_at WHEN $6 THEN coalesce(archived_at,now()) ELSE NULL END,
-             version=nextval('entity_version_seq') WHERE id=$1 RETURNING version",
+             version=nextval('entity_version_seq') WHERE id=$1 RETURNING version, to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
         )
         .bind(conversation_id)
         .bind(&new_name)
@@ -710,7 +782,7 @@ pub async fn update_conversation(
         .fetch_one(&mut **tx)
         .await?
     } else {
-        old_version
+        (old_version, old_archived_at)
     };
     let last_seq = conversation_last_seq(tx, conversation_id).await?;
     Ok(Some(ConversationChange {
@@ -720,6 +792,12 @@ pub async fn update_conversation(
             community_id,
             parent_id,
             name: new_name,
+            category_id: new_category,
+            parent_message_id,
+            created_by_account_id,
+            position: new_position,
+            access_mode: new_mode,
+            archived_at,
             version,
             last_seq,
         },
@@ -868,22 +946,32 @@ pub async fn remove_conversation_participant(
 pub async fn purge_deleted(pool: &PgPool) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     for statement in [
+        "DELETE FROM conversation_participants WHERE deleted_at < now() - interval '30 days'",
         "DELETE FROM community_members WHERE deleted_at < now() - interval '30 days'",
         "DELETE FROM role_scopes WHERE deleted_at < now() - interval '30 days'",
         "DELETE FROM join_requests WHERE deleted_at < now() - interval '30 days'",
         "DELETE FROM roles r WHERE deleted_at < now() - interval '30 days'
          AND NOT EXISTS (SELECT 1 FROM member_roles m WHERE m.role_id = r.id)
          AND NOT EXISTS (SELECT 1 FROM role_scopes s WHERE s.role_id = r.id)",
-        "DELETE FROM channels c WHERE deleted_at < now() - interval '30 days'
-         AND NOT EXISTS (SELECT 1 FROM role_scopes s WHERE s.scope_type = 'channel' AND s.scope_id = c.id)",
+        "DELETE FROM conversations WHERE kind = 'thread' AND deleted_at < now() - interval '30 days'",
+        "DELETE FROM conversations c WHERE kind <> 'thread' AND deleted_at < now() - interval '30 days'
+         AND NOT EXISTS (SELECT 1 FROM role_scopes s WHERE s.scope_type = 'channel' AND s.scope_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM conversations t WHERE t.parent_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM conversation_participants p WHERE p.conversation_id = c.id)",
+        "DELETE FROM categories c WHERE deleted_at < now() - interval '30 days'
+         AND NOT EXISTS (SELECT 1 FROM conversations v WHERE v.category_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM role_scopes s WHERE s.scope_type = 'category' AND s.scope_id = c.id)",
         "DELETE FROM communities g WHERE deleted_at < now() - interval '30 days'
-         AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.community_id = g.id)
+         AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.community_id = g.id)
+         AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.community_id = g.id)
          AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.community_id = g.id)
          AND NOT EXISTS (SELECT 1 FROM community_members m WHERE m.community_id = g.id)
          AND NOT EXISTS (SELECT 1 FROM invitations i WHERE i.community_id = g.id)
          AND NOT EXISTS (SELECT 1 FROM join_requests j WHERE j.community_id = g.id)",
         "DELETE FROM accounts a WHERE deleted_at < now() - interval '30 days'
          AND NOT EXISTS (SELECT 1 FROM community_members m WHERE m.account_id = a.id)
+         AND NOT EXISTS (SELECT 1 FROM conversation_participants p WHERE p.account_id = a.id)
+         AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.created_by_account_id = a.id)
          AND NOT EXISTS (SELECT 1 FROM communities g WHERE g.owner_account_id = a.id)
          AND NOT EXISTS (SELECT 1 FROM invitations i WHERE i.created_by_account_id = a.id OR i.target_account_id = a.id)
          AND NOT EXISTS (SELECT 1 FROM join_requests j WHERE j.account_id = a.id OR j.reviewed_by_account_id = a.id)",
@@ -1693,34 +1781,286 @@ mod tests {
             .execute(&pool)
             .await?;
         crate::store::fixture_community(&pool, community, "local").await?;
-        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
+        sqlx::query("INSERT INTO conversations (kind,id,community_id,name) VALUES ('channel',$1, $2, 'general')")
             .bind(channel)
             .bind(community)
             .execute(&pool)
             .await?;
         let first: i64 = sqlx::query_scalar(
-            "INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1),$2) RETURNING version",
+            "INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM conversations WHERE id = $1),$2) RETURNING version",
         )
         .bind(channel)
         .bind(account)
         .fetch_one(&pool)
         .await?;
-        let removed: i64 = sqlx::query_scalar("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2 RETURNING version")
+        let removed: i64 = sqlx::query_scalar("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2 RETURNING version")
             .bind(channel).bind(account).fetch_one(&pool).await?;
         assert!(removed > first);
         assert!(access_for_account(&pool, account).await?.is_none());
         purge_deleted(&pool).await?;
-        let readded: i64 = sqlx::query_scalar("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1),$2) ON CONFLICT (community_id, account_id) DO UPDATE SET deleted_at = NULL RETURNING version")
+        let readded: i64 = sqlx::query_scalar("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM conversations WHERE id = $1),$2) ON CONFLICT (community_id, account_id) DO UPDATE SET deleted_at = NULL RETURNING version")
             .bind(channel).bind(account).fetch_one(&pool).await?;
         assert!(readded > removed);
         assert!(access_for_account(&pool, account).await?.is_some());
-        sqlx::query("UPDATE community_members SET deleted_at = now() - interval '31 days' WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() - interval '31 days' WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&pool).await?;
         purge_deleted(&pool).await?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM community_members")
             .fetch_one(&pool)
             .await?;
         assert_eq!(count, 0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod conversation_schema_tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn conversation_constraints(pool: PgPool) -> anyhow::Result<()> {
+        let community = Uuid::now_v7();
+        fixture_community(&pool, community, "local").await?;
+        let category = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        let message = Uuid::now_v7();
+        let account: Uuid =
+            sqlx::query_scalar("SELECT owner_account_id FROM communities WHERE id=$1")
+                .bind(community)
+                .fetch_one(&pool)
+                .await?;
+        let other = Uuid::now_v7();
+        let dm = Uuid::now_v7();
+        sqlx::query("INSERT INTO categories (id,community_id,name) VALUES ($1,$2,'Category')")
+            .bind(category)
+            .bind(community)
+            .execute(&pool)
+            .await?;
+        assert!(
+            sqlx::query("INSERT INTO categories (id,community_id,name) VALUES ($1,$2,'CATEGORY')")
+                .bind(Uuid::now_v7())
+                .bind(community)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        let version: i64 = sqlx::query_scalar("INSERT INTO conversations (id,kind,community_id,category_id,name) VALUES ($1,'channel',$2,$3,'General') RETURNING version").bind(channel).bind(community).bind(category).fetch_one(&pool).await?;
+        assert!(sqlx::query("INSERT INTO conversations (id,kind,community_id,name) VALUES ($1,'channel',$2,'GENERAL')").bind(Uuid::now_v7()).bind(community).execute(&pool).await.is_err());
+        let changed: i64 = sqlx::query_scalar(
+            "UPDATE conversations SET name='Renamed' WHERE id=$1 RETURNING version",
+        )
+        .bind(channel)
+        .fetch_one(&pool)
+        .await?;
+        assert!(changed > version);
+        assert!(
+            sqlx::query("UPDATE conversations SET id=$2 WHERE id=$1")
+                .bind(channel)
+                .bind(Uuid::now_v7())
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        let insert_thread = "INSERT INTO conversations (id,kind,community_id,parent_id,parent_message_id,name) VALUES ($1,'thread',$2,$3,$4,'Thread')";
+        sqlx::query(insert_thread)
+            .bind(thread)
+            .bind(community)
+            .bind(channel)
+            .bind(message)
+            .execute(&pool)
+            .await?;
+        assert!(
+            sqlx::query(insert_thread)
+                .bind(Uuid::now_v7())
+                .bind(community)
+                .bind(channel)
+                .bind(message)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query(insert_thread)
+                .bind(Uuid::now_v7())
+                .bind(community)
+                .bind(thread)
+                .bind(Uuid::now_v7())
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query(insert_thread)
+                .bind(Uuid::now_v7())
+                .bind(None::<Uuid>)
+                .bind(channel)
+                .bind(Uuid::now_v7())
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE categories SET deleted_at=now() WHERE id=$1")
+            .bind(category)
+            .execute(&pool)
+            .await?;
+        assert!(sqlx::query("INSERT INTO conversations (id,kind,community_id,category_id,name) VALUES ($1,'channel',$2,$3,'Other')").bind(Uuid::now_v7()).bind(community).bind(category).execute(&pool).await.is_err());
+        let insert_dm =
+            "INSERT INTO conversations (id,kind,dm_pair_a,dm_pair_b) VALUES ($1,'dm',$2,$3)";
+        sqlx::query(insert_dm)
+            .bind(dm)
+            .bind(account.min(other))
+            .bind(account.max(other))
+            .execute(&pool)
+            .await?;
+        assert!(
+            sqlx::query(insert_dm)
+                .bind(Uuid::now_v7())
+                .bind(account.max(other))
+                .bind(account.min(other))
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query(insert_dm)
+                .bind(Uuid::now_v7())
+                .bind(account.min(other))
+                .bind(account.max(other))
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query(
+                "INSERT INTO conversation_participants (conversation_id,account_id) VALUES ($1,$2)"
+            )
+            .bind(channel)
+            .bind(account)
+            .execute(&pool)
+            .await
+            .is_err()
+        );
+        let scope = "INSERT INTO role_scopes (id,community_id,role_id,scope_type,scope_id,permissions) SELECT $1,community_id,id,$2,$3,1 FROM roles WHERE community_id=$4 AND system_kind='user'";
+        sqlx::query(scope)
+            .bind(Uuid::now_v7())
+            .bind("channel")
+            .bind(channel)
+            .bind(community)
+            .execute(&pool)
+            .await?;
+        sqlx::query(scope)
+            .bind(Uuid::now_v7())
+            .bind("category")
+            .bind(category)
+            .bind(community)
+            .execute(&pool)
+            .await?;
+        assert!(
+            sqlx::query(scope)
+                .bind(Uuid::now_v7())
+                .bind("channel")
+                .bind(thread)
+                .bind(community)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query(scope)
+                .bind(Uuid::now_v7())
+                .bind("category")
+                .bind(channel)
+                .bind(community)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn policy_and_purge(pool: PgPool) -> anyhow::Result<()> {
+        let community = Uuid::now_v7();
+        fixture_community(&pool, community, "local").await?;
+        let member = Uuid::now_v7();
+        let peer = Uuid::now_v7();
+        let category = Uuid::now_v7();
+        let channel = Uuid::now_v7();
+        let dm = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Member'),($2,'Peer')")
+            .bind(member)
+            .bind(peer)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO community_members (community_id,account_id) VALUES ($1,$2)")
+            .bind(community)
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO categories (id,community_id,name,access_mode) VALUES ($1,$2,'Private','scoped')")
+            .bind(category).bind(community).execute(&pool).await?;
+        sqlx::query("INSERT INTO conversations (id,kind,community_id,category_id,name) VALUES ($1,'channel',$2,$3,'General')")
+            .bind(channel).bind(community).bind(category).execute(&pool).await?;
+        assert!(!policy_access(&pool, member).await?.visible(channel));
+        sqlx::query("INSERT INTO role_scopes (id,community_id,role_id,scope_type,scope_id,permissions)
+            SELECT $1,community_id,id,'category',$2,$3 FROM roles WHERE community_id=$4 AND system_kind='user'")
+            .bind(Uuid::now_v7()).bind(category).bind(crate::rbac::VIEW_CHANNEL | crate::rbac::SEND_MESSAGES).bind(community).execute(&pool).await?;
+        assert!(policy_access(&pool, member).await?.can_send(channel));
+        sqlx::query(
+            "INSERT INTO conversations (id,kind,dm_pair_a,dm_pair_b) VALUES ($1,'dm',$2,$3)",
+        )
+        .bind(dm)
+        .bind(member.min(peer))
+        .bind(member.max(peer))
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO conversation_participants (conversation_id,account_id) VALUES ($1,$2),($1,$3)")
+            .bind(dm).bind(member).bind(peer).execute(&pool).await?;
+        sqlx::query("INSERT INTO conversations (id,kind,parent_id,parent_message_id,name) VALUES ($1,'thread',$2,$3,'Thread')")
+            .bind(thread).bind(dm).bind(Uuid::now_v7()).execute(&pool).await?;
+        let policy = policy_access(&pool, peer).await?;
+        assert!(policy.community_permissions.is_empty());
+        assert!(policy.visible(dm) && policy.can_send(dm));
+        assert!(!policy.visible(thread) && !policy.visible(channel));
+        assert!(policy.peers.contains(&member));
+        sqlx::query(
+            "UPDATE conversations SET deleted_at=now()-interval '31 days' WHERE id IN ($1,$2)",
+        )
+        .bind(dm)
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+        purge_deleted(&pool).await?;
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1)")
+                .bind(dm)
+                .fetch_one(&pool)
+                .await?
+        );
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1)"
+            )
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?
+        );
+        sqlx::query("UPDATE conversation_participants SET deleted_at=now()-interval '31 days' WHERE conversation_id=$1")
+            .bind(dm).execute(&pool).await?;
+        purge_deleted(&pool).await?;
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1)"
+            )
+            .bind(dm)
+            .fetch_one(&pool)
+            .await?
+        );
+        assert!(!policy_access(&pool, peer).await?.peers.contains(&member));
         Ok(())
     }
 }

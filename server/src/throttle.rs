@@ -43,14 +43,18 @@ impl DirectLookupLimiter {
                 .back()
                 .is_some_and(|last| now.duration_since(*last) < DIRECT_LOOKUP_WINDOW)
         });
-        if !buckets.contains_key(&actor)
-            && buckets.len() >= DIRECT_LOOKUP_ACCOUNTS
-            && let Some(oldest) = buckets
-                .iter()
-                .min_by_key(|(_, attempts)| attempts.back())
-                .map(|(id, _)| *id)
-        {
-            buckets.remove(&oldest);
+        if !buckets.contains_key(&actor) && buckets.len() >= DIRECT_LOOKUP_ACCOUNTS {
+            let expires = buckets
+                .values()
+                .filter_map(|attempts| attempts.back())
+                .min()
+                .expect("full map")
+                .to_owned()
+                + DIRECT_LOOKUP_WINDOW;
+            return Err(expires
+                .saturating_duration_since(now)
+                .as_nanos()
+                .div_ceil(1_000_000) as u64);
         }
         let attempts = buckets.entry(actor).or_default();
         while attempts
@@ -358,7 +362,7 @@ mod direct_lookup_tests {
     }
 
     #[test]
-    fn evicts_oldest_account_at_capacity() {
+    fn preserves_active_buckets_at_capacity() {
         let limiter = DirectLookupLimiter::new();
         let oldest = Uuid::now_v7();
         let now = Instant::now();
@@ -369,9 +373,11 @@ mod direct_lookup_tests {
                 buckets.insert(Uuid::now_v7(), VecDeque::from([now]));
             }
         }
-        assert_eq!(limiter.check_and_consume(Uuid::now_v7(), 1), Ok(()));
+        assert!(limiter.check_and_consume(Uuid::now_v7(), 1).is_err());
+        assert_eq!(limiter.check_and_consume(oldest, 9), Ok(()));
+        assert!(limiter.check_and_consume(oldest, 1).is_err());
         let buckets = limiter.buckets.lock().unwrap();
         assert_eq!(buckets.len(), DIRECT_LOOKUP_ACCOUNTS);
-        assert!(!buckets.contains_key(&oldest));
+        assert_eq!(buckets[&oldest].len(), 10);
     }
 }

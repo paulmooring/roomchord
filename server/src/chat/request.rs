@@ -1,3 +1,6 @@
+mod channels;
+mod dms;
+mod threads_messages;
 use super::{history_cache::HistoryCache, snapshot::BusEvent};
 use crate::{messages, store, throttle::DirectLookupLimiter};
 use anyhow::Result;
@@ -15,8 +18,8 @@ pub(super) struct RequestLayer {
     pool: PgPool,
     events: broadcast::Sender<BusEvent>,
     cache: HistoryCache,
-    #[allow(dead_code)]
     direct_lookup: Arc<DirectLookupLimiter>,
+    pub(super) group_dm_max_participants: usize,
     #[cfg(test)]
     pub(super) after_commit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
@@ -39,26 +42,53 @@ pub(super) enum RequestOutcome {
         code: chat_core::v2::ErrorCode,
     },
     Forbidden,
+    RateLimited {
+        request_id: Uuid,
+        retry_after_ms: u64,
+    },
+    NotImplemented {
+        request_id: Uuid,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Conversation(Uuid),
+    Thread { conversation: Uuid, parent: Uuid },
     Community(Uuid),
 }
 
 impl Target {
     pub fn visible(self, access: &store::PolicyAccess) -> bool {
         match self {
-            Self::Conversation(id) => access.visible(id),
+            Self::Conversation(id) | Self::Thread { parent: id, .. } => access.visible(id),
             Self::Community(id) => access.community_permissions.contains_key(&id),
         }
     }
 
     pub fn allowed(self, state: &super::access::AccessState) -> bool {
         match self {
-            Self::Conversation(id) => state.visible_conversation_ids.contains(&id),
+            Self::Conversation(id) | Self::Thread { parent: id, .. } => {
+                state.visible_conversation_ids.contains(&id)
+            }
             Self::Community(id) => state.community_permissions.contains_key(&id),
+        }
+    }
+
+    pub async fn resolve(pool: &PgPool, id: Uuid) -> Result<Option<Self>> {
+        Ok(store::access_conversation(pool, id)
+            .await?
+            .map(|parent| Self::conversation(id, parent)))
+    }
+
+    fn conversation(id: Uuid, parent: Uuid) -> Self {
+        if id == parent {
+            Self::Conversation(id)
+        } else {
+            Self::Thread {
+                conversation: id,
+                parent,
+            }
         }
     }
 
@@ -70,6 +100,13 @@ impl Target {
         let response: ServerMessage = serde_json::from_value(value["response"].clone()).ok()?;
         let conversation = serde_json::from_value::<Uuid>(value["conversation_id"].clone()).ok();
         let community = serde_json::from_value::<Uuid>(value["community_id"].clone()).ok();
+        let access_id = if let Some(raw) = envelope.get("access_conversation_id") {
+            conversation?;
+            Some(serde_json::from_value::<Uuid>(raw.clone()).ok()?)
+        } else {
+            conversation
+        };
+        let conversation_target = |id| access_id.map(|parent| Self::conversation(id, parent));
         match (conversation, community, response) {
             (
                 Some(id),
@@ -77,7 +114,7 @@ impl Target {
                 ServerMessage::Ack {
                     request_id: rid, ..
                 },
-            ) if rid == request_id => Some(Self::Conversation(id)),
+            ) if rid == request_id => conversation_target(id),
             (
                 None,
                 Some(id),
@@ -137,8 +174,15 @@ impl Target {
                 ServerMessage::ChannelUpdated {
                     request_id: rid,
                     conversation: updated,
+                }
+                | ServerMessage::ChannelCreated {
+                    request_id: rid,
+                    conversation: updated,
                 },
-            ) if rid == request_id && updated.id == conversation => {
+            ) if rid == request_id
+                && updated.id == conversation
+                && access_id == Some(conversation) =>
+            {
                 Some(Self::Conversation(conversation))
             }
             (
@@ -148,16 +192,8 @@ impl Target {
                     request_id: rid,
                     conversation_id,
                 },
-            ) if rid == request_id && conversation_id == id => Some(Self::Conversation(id)),
-            (
-                None,
-                Some(id),
-                ServerMessage::ChannelCreated {
-                    request_id: rid,
-                    conversation,
-                },
-            ) if rid == request_id && conversation.community_id == Some(id) => {
-                Some(Self::Community(id))
+            ) if rid == request_id && conversation_id == id && access_id == Some(id) => {
+                Some(Self::Conversation(id))
             }
             (
                 None,
@@ -167,631 +203,71 @@ impl Target {
                     role_scope,
                 },
             ) if rid == request_id && role_scope.community_id == id => Some(Self::Community(id)),
+            (
+                Some(id),
+                None,
+                ServerMessage::DmReady {
+                    request_id: rid,
+                    conversation,
+                }
+                | ServerMessage::GroupDmCreated {
+                    request_id: rid,
+                    conversation,
+                }
+                | ServerMessage::GroupDmUpdated {
+                    request_id: rid,
+                    conversation,
+                }
+                | ServerMessage::GroupDmMemberAdded {
+                    request_id: rid,
+                    conversation,
+                }
+                | ServerMessage::ThreadCreated {
+                    request_id: rid,
+                    conversation,
+                }
+                | ServerMessage::ThreadUpdated {
+                    request_id: rid,
+                    conversation,
+                },
+            ) if rid == request_id
+                && conversation.id == id
+                && conversation.parent_id.unwrap_or(id) == access_id.unwrap_or(id) =>
+            {
+                conversation_target(id)
+            }
+            (
+                Some(id),
+                None,
+                ServerMessage::GroupDmLeft {
+                    request_id: rid,
+                    conversation_id,
+                },
+            ) if rid == request_id && conversation_id == id && access_id == Some(id) => {
+                conversation_target(id)
+            }
+            (
+                Some(id),
+                None,
+                ServerMessage::MessageUpdated {
+                    request_id: rid,
+                    conversation_id,
+                    ..
+                }
+                | ServerMessage::MessageDeleted {
+                    request_id: rid,
+                    conversation_id,
+                    ..
+                },
+            ) if rid == request_id && conversation_id == id => conversation_target(id),
             _ => None,
         }
     }
 }
 
-struct PendingEvent {
-    message: Value,
-    routing: super::snapshot::Audience,
-}
-
-struct AdminMutation {
-    response: ServerMessage,
-    events: Vec<PendingEvent>,
-    audience: Vec<Uuid>,
-    clear_cache: Vec<Uuid>,
-}
-
-enum AdminFailure {
-    Code(chat_core::v2::ErrorCode),
-}
-
-impl From<sqlx::Error> for AdminFailure {
-    fn from(error: sqlx::Error) -> Self {
-        tracing::warn!(%error, "admin mutation database error");
-        Self::Code(chat_core::v2::ErrorCode::Internal)
-    }
-}
-
-impl From<serde_json::Error> for AdminFailure {
-    fn from(error: serde_json::Error) -> Self {
-        tracing::warn!(%error, "admin event serialization failed");
-        Self::Code(chat_core::v2::ErrorCode::Internal)
-    }
-}
-
-impl From<store::MutationError> for AdminFailure {
-    fn from(error: store::MutationError) -> Self {
-        match error {
-            store::MutationError::Conflict => {
-                Self::Code(chat_core::v2::ErrorCode::IdempotencyConflict)
-            }
-            store::MutationError::NotFound => Self::Code(chat_core::v2::ErrorCode::NotFound),
-            store::MutationError::Forbidden => Self::Code(chat_core::v2::ErrorCode::Forbidden),
-            store::MutationError::Invalid => Self::Code(chat_core::v2::ErrorCode::BadRequest),
-            store::MutationError::Database(error) => {
-                tracing::warn!(%error, "admin mutation database error");
-                Self::Code(chat_core::v2::ErrorCode::Internal)
-            }
-        }
-    }
-}
-
-fn entity_event(kind: &str, entity_type: &str, key: Value, version: i64, data: Value) -> Value {
-    json!({
-        "type": "event",
-        "kind": kind,
-        "entity": {"type": entity_type, "key": key},
-        "version": version,
-        "data": data,
-    })
-}
-
-fn upsert_event(kind: &str, entity_type: &str, id: Uuid, version: i64, data: Value) -> Value {
-    entity_event(kind, entity_type, json!(id), version, data)
-}
-
-fn removed_event(kind: &str, entity_type: &str, id: Uuid, version: i64) -> Value {
-    entity_event(kind, entity_type, json!(id), version, json!({}))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn apply_admin(
-    tx: &mut Transaction<'_, Postgres>,
-    account: Uuid,
-    owner: Uuid,
-    community_id: Uuid,
-    community_mask: crate::rbac::Permissions,
-    policy: &store::PolicyAccess,
-    request_id: Uuid,
-    request: &ClientMessage,
-) -> std::result::Result<AdminMutation, AdminFailure> {
-    use crate::rbac;
-    use chat_core::v2::ErrorCode;
-    let owner_actor = owner == account;
-    match request {
-        ClientMessage::CreateCategory {
-            name,
-            position,
-            access_mode,
-            ..
-        } => {
-            if community_mask & rbac::MANAGE_CHANNELS == 0 {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let name = name.trim();
-            let category = store::create_category(
-                tx,
-                community_id,
-                name,
-                position.unwrap_or(0),
-                access_mode.as_deref().unwrap_or("open"),
-            )
-            .await?;
-            let data = serde_json::to_value(&category)?;
-            let event = upsert_event(
-                "category_upserted",
-                "category",
-                category.id,
-                category.version,
-                data,
-            );
-            Ok(AdminMutation {
-                response: ServerMessage::CategoryCreated {
-                    request_id,
-                    category,
-                },
-                events: vec![PendingEvent {
-                    message: event,
-                    routing: super::snapshot::Audience::Community(community_id),
-                }],
-                audience: Vec::new(),
-                clear_cache: Vec::new(),
-            })
-        }
-        ClientMessage::UpdateCategory {
-            category_id,
-            name,
-            position,
-            access_mode,
-            ..
-        } => {
-            if !owner_actor
-                && policy
-                    .category_permissions
-                    .get(category_id)
-                    .copied()
-                    .unwrap_or(0)
-                    & rbac::MANAGE_CHANNELS
-                    == 0
-            {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let Some(change) = store::update_category(
-                tx,
-                *category_id,
-                name.as_deref().map(str::trim),
-                *position,
-                access_mode.as_deref(),
-            )
-            .await?
-            else {
-                return Err(AdminFailure::Code(ErrorCode::NotFound));
-            };
-            let category = change.category;
-            let mut events = Vec::new();
-            if change.changed {
-                let data = serde_json::to_value(&category)?;
-                events.push(PendingEvent {
-                    message: upsert_event(
-                        "category_upserted",
-                        "category",
-                        category.id,
-                        category.version,
-                        data,
-                    ),
-                    routing: super::snapshot::Audience::Community(community_id),
-                });
-            }
-            Ok(AdminMutation {
-                response: ServerMessage::CategoryUpdated {
-                    request_id,
-                    category,
-                },
-                events,
-                audience: Vec::new(),
-                clear_cache: Vec::new(),
-            })
-        }
-        ClientMessage::DeleteCategory { category_id, .. } => {
-            if community_mask & rbac::MANAGE_CHANNELS == 0 {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let Some(deletion) = store::delete_category(tx, *category_id).await? else {
-                return Err(AdminFailure::Code(ErrorCode::NotFound));
-            };
-            let mut events = vec![PendingEvent {
-                message: removed_event(
-                    "category_removed",
-                    "category",
-                    deletion.category_id,
-                    deletion.version,
-                ),
-                routing: super::snapshot::Audience::Community(deletion.community_id),
-            }];
-            for conversation in deletion.moved_channels {
-                let data = serde_json::to_value(&conversation)?;
-                events.push(PendingEvent {
-                    message: upsert_event(
-                        "conversation_upserted",
-                        "conversation",
-                        conversation.id,
-                        conversation.version,
-                        data,
-                    ),
-                    routing: super::snapshot::Audience::Conversation(conversation.id),
-                });
-            }
-            for scope in deletion.removed_role_scopes {
-                events.push(PendingEvent {
-                    message: removed_event(
-                        "role_scope_removed",
-                        "role_scope",
-                        scope.id,
-                        scope.version,
-                    ),
-                    routing: super::snapshot::Audience::RoleScope {
-                        community: deletion.community_id,
-                        entity: scope.id,
-                    },
-                });
-            }
-            Ok(AdminMutation {
-                response: ServerMessage::CategoryDeleted {
-                    request_id,
-                    category_id: deletion.category_id,
-                },
-                events,
-                audience: Vec::new(),
-                clear_cache: Vec::new(),
-            })
-        }
-        ClientMessage::CreateChannel {
-            name,
-            category_id,
-            position,
-            access_mode,
-            ..
-        } => {
-            if community_mask & rbac::MANAGE_CHANNELS == 0 {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let name = name.trim();
-            let conversation = store::create_conversation(
-                tx,
-                Some(community_id),
-                "channel",
-                Some(name),
-                *category_id,
-                position.unwrap_or(0),
-                access_mode.as_deref().unwrap_or("open"),
-                Some(account),
-            )
-            .await?;
-            let data = serde_json::to_value(&conversation)?;
-            let event = upsert_event(
-                "conversation_upserted",
-                "conversation",
-                conversation.id,
-                conversation.version,
-                data,
-            );
-            Ok(AdminMutation {
-                response: ServerMessage::ChannelCreated {
-                    request_id,
-                    conversation,
-                },
-                events: vec![PendingEvent {
-                    message: event,
-                    routing: super::snapshot::Audience::Community(community_id),
-                }],
-                audience: Vec::new(),
-                clear_cache: Vec::new(),
-            })
-        }
-        ClientMessage::UpdateChannel {
-            conversation_id,
-            name,
-            category_id,
-            position,
-            access_mode,
-            archived,
-            ..
-        } => {
-            if !owner_actor
-                && policy
-                    .conversation_permissions
-                    .get(conversation_id)
-                    .copied()
-                    .unwrap_or(0)
-                    & rbac::MANAGE_CHANNELS
-                    == 0
-            {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let patch = store::ConversationPatch {
-                name: name.as_deref().map(str::trim),
-                category_id: *category_id,
-                position: *position,
-                access_mode: access_mode.as_deref(),
-                archived: *archived,
-            };
-            let Some(change) = store::update_conversation(tx, *conversation_id, &patch).await?
-            else {
-                return Err(AdminFailure::Code(ErrorCode::NotFound));
-            };
-            let conversation = change.conversation;
-            let mut events = Vec::new();
-            if change.changed {
-                let data = serde_json::to_value(&conversation)?;
-                events.push(PendingEvent {
-                    message: upsert_event(
-                        "conversation_upserted",
-                        "conversation",
-                        conversation.id,
-                        conversation.version,
-                        data,
-                    ),
-                    routing: super::snapshot::Audience::Conversation(conversation.id),
-                });
-            }
-            Ok(AdminMutation {
-                response: ServerMessage::ChannelUpdated {
-                    request_id,
-                    conversation,
-                },
-                events,
-                audience: Vec::new(),
-                clear_cache: Vec::new(),
-            })
-        }
-        ClientMessage::DeleteChannel {
-            conversation_id, ..
-        } => {
-            if community_mask & rbac::MANAGE_CHANNELS == 0 {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let Some(deletion) = store::delete_conversation(tx, *conversation_id).await? else {
-                return Err(AdminFailure::Code(ErrorCode::NotFound));
-            };
-            let mut events = vec![PendingEvent {
-                message: removed_event(
-                    "conversation_removed",
-                    "conversation",
-                    deletion.conversation_id,
-                    deletion.version,
-                ),
-                routing: super::snapshot::Audience::Conversation(deletion.conversation_id),
-            }];
-            let mut clear_cache = vec![deletion.conversation_id];
-            for (thread_id, version) in deletion.deleted_threads {
-                clear_cache.push(thread_id);
-                events.push(PendingEvent {
-                    message: removed_event(
-                        "conversation_removed",
-                        "conversation",
-                        thread_id,
-                        version,
-                    ),
-                    routing: super::snapshot::Audience::Conversation(thread_id),
-                });
-            }
-            for scope in deletion.removed_role_scopes {
-                events.push(PendingEvent {
-                    message: removed_event(
-                        "role_scope_removed",
-                        "role_scope",
-                        scope.id,
-                        scope.version,
-                    ),
-                    routing: super::snapshot::Audience::RoleScope {
-                        community: deletion.community_id.unwrap_or(community_id),
-                        entity: scope.id,
-                    },
-                });
-            }
-            Ok(AdminMutation {
-                response: ServerMessage::ChannelDeleted {
-                    request_id,
-                    conversation_id: deletion.conversation_id,
-                },
-                events,
-                audience: Vec::new(),
-                clear_cache,
-            })
-        }
-        ClientMessage::SetRoleScope {
-            role_id,
-            scope_type,
-            scope_id,
-            permissions,
-            ..
-        } => {
-            let scope_type = match scope_type.as_str() {
-                "channel" | "conversation" => "channel",
-                "category" => "category",
-                _ => return Err(AdminFailure::Code(ErrorCode::BadRequest)),
-            };
-            let Some(permissions_mask) = store::parse_permission_names(permissions) else {
-                return Err(AdminFailure::Code(ErrorCode::BadRequest));
-            };
-            if permissions_mask & !rbac::CHANNEL_BITS != 0 {
-                return Err(AdminFailure::Code(ErrorCode::BadRequest));
-            }
-            let exists: bool = if scope_type == "category" {
-                sqlx::query_scalar::<_, i32>(
-                    "SELECT 1 FROM categories WHERE id=$1 AND community_id=$2 AND deleted_at IS NULL",
-                )
-                .bind(scope_id)
-                .bind(community_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .is_some()
-            } else {
-                sqlx::query_scalar::<_, i32>(
-                    "SELECT 1 FROM conversations WHERE id=$1 AND community_id=$2 AND kind='channel' AND deleted_at IS NULL",
-                )
-                .bind(scope_id)
-                .bind(community_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .is_some()
-            };
-            if !exists {
-                return Err(AdminFailure::Code(ErrorCode::NotFound));
-            }
-            let authority = if owner_actor {
-                rbac::OWNER
-            } else if scope_type == "category" {
-                policy
-                    .category_permissions
-                    .get(scope_id)
-                    .copied()
-                    .unwrap_or(0)
-            } else {
-                policy
-                    .conversation_permissions
-                    .get(scope_id)
-                    .copied()
-                    .unwrap_or(0)
-            };
-            if authority & rbac::MANAGE_CHANNELS == 0 {
-                return Err(AdminFailure::Code(ErrorCode::Forbidden));
-            }
-            let Some(system_kind): Option<Option<String>> = sqlx::query_scalar(
-                "SELECT system_kind FROM roles WHERE id=$1 AND community_id=$2 AND deleted_at IS NULL FOR UPDATE",
-            )
-            .bind(role_id)
-            .bind(community_id)
-            .fetch_optional(&mut **tx)
-            .await?
-            else {
-                return Err(AdminFailure::Code(ErrorCode::NotFound));
-            };
-            if system_kind.as_deref() == Some("owner") {
-                return Err(AdminFailure::Code(ErrorCode::BadRequest));
-            }
-            type ScopeRow = (Uuid, Uuid, Uuid, String, Uuid, i64, i64, bool);
-            let existing: Option<ScopeRow> = sqlx::query_as(
-                "SELECT id,community_id,role_id,scope_type,scope_id,permissions,version,deleted_at IS NOT NULL
-                 FROM role_scopes WHERE role_id=$1 AND scope_type=$2 AND scope_id=$3 FOR UPDATE",
-            )
-            .bind(role_id)
-            .bind(scope_type)
-            .bind(scope_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-            let active = existing.as_ref().filter(|row| !row.7);
-            let old_mask = active.map(|row| row.5).unwrap_or(0);
-            if !owner_actor {
-                let changed_bits = old_mask ^ permissions_mask;
-                if changed_bits & !authority != 0 {
-                    return Err(AdminFailure::Code(ErrorCode::Forbidden));
-                }
-            }
-            if permissions_mask == 0 {
-                if let Some(row) = active {
-                    let version: i64 = sqlx::query_scalar(
-                        "UPDATE role_scopes SET deleted_at=now(),version=nextval('entity_version_seq')
-                         WHERE id=$1 RETURNING version",
-                    )
-                    .bind(row.0)
-                    .fetch_one(&mut **tx)
-                    .await?;
-                    let role_scope = chat_core::v2::RoleScope {
-                        id: row.0,
-                        community_id: row.1,
-                        role_id: row.2,
-                        scope_type: row.3.clone(),
-                        scope_id: row.4,
-                        permissions: rbac::names(row.5).into_iter().map(str::to_owned).collect(),
-                        version,
-                    };
-                    let event = removed_event(
-                        "role_scope_removed",
-                        "role_scope",
-                        role_scope.id,
-                        role_scope.version,
-                    );
-                    return Ok(AdminMutation {
-                        response: ServerMessage::RoleScopeUpdated {
-                            request_id,
-                            role_scope,
-                        },
-                        events: vec![PendingEvent {
-                            message: event,
-                            routing: super::snapshot::Audience::RoleScope {
-                                community: community_id,
-                                entity: row.0,
-                            },
-                        }],
-                        audience: Vec::new(),
-                        clear_cache: Vec::new(),
-                    });
-                }
-                if let Some(row) = existing {
-                    let role_scope = chat_core::v2::RoleScope {
-                        id: row.0,
-                        community_id: row.1,
-                        role_id: row.2,
-                        scope_type: row.3,
-                        scope_id: row.4,
-                        permissions: Vec::new(),
-                        version: row.6,
-                    };
-                    return Ok(AdminMutation {
-                        response: ServerMessage::RoleScopeUpdated {
-                            request_id,
-                            role_scope,
-                        },
-                        events: Vec::new(),
-                        audience: Vec::new(),
-                        clear_cache: Vec::new(),
-                    });
-                }
-                return Ok(AdminMutation {
-                    response: ServerMessage::RoleScopeUpdated {
-                        request_id,
-                        role_scope: chat_core::v2::RoleScope {
-                            id: Uuid::now_v7(),
-                            community_id,
-                            role_id: *role_id,
-                            scope_type: scope_type.to_owned(),
-                            scope_id: *scope_id,
-                            permissions: Vec::new(),
-                            version: 0,
-                        },
-                    },
-                    events: Vec::new(),
-                    audience: Vec::new(),
-                    clear_cache: Vec::new(),
-                });
-            }
-            if let Some(row) = active
-                && row.5 == permissions_mask
-            {
-                let role_scope = chat_core::v2::RoleScope {
-                    id: row.0,
-                    community_id: row.1,
-                    role_id: row.2,
-                    scope_type: row.3.clone(),
-                    scope_id: row.4,
-                    permissions: rbac::names(row.5).into_iter().map(str::to_owned).collect(),
-                    version: row.6,
-                };
-                return Ok(AdminMutation {
-                    response: ServerMessage::RoleScopeUpdated {
-                        request_id,
-                        role_scope,
-                    },
-                    events: Vec::new(),
-                    audience: Vec::new(),
-                    clear_cache: Vec::new(),
-                });
-            }
-            let row: (Uuid, Uuid, Uuid, String, Uuid, i64, i64) = sqlx::query_as(
-                "INSERT INTO role_scopes (id,community_id,role_id,scope_type,scope_id,permissions,version)
-                 VALUES ($1,$2,$3,$4,$5,$6,nextval('entity_version_seq'))
-                 ON CONFLICT (role_id,scope_type,scope_id) DO UPDATE
-                 SET permissions=EXCLUDED.permissions,deleted_at=NULL
-                 RETURNING id,community_id,role_id,scope_type,scope_id,permissions,version",
-            )
-            .bind(Uuid::now_v7())
-            .bind(community_id)
-            .bind(role_id)
-            .bind(scope_type)
-            .bind(scope_id)
-            .bind(permissions_mask)
-            .fetch_one(&mut **tx)
-            .await?;
-            let role_scope = chat_core::v2::RoleScope {
-                id: row.0,
-                community_id: row.1,
-                role_id: row.2,
-                scope_type: row.3,
-                scope_id: row.4,
-                permissions: rbac::names(row.5).into_iter().map(str::to_owned).collect(),
-                version: row.6,
-            };
-            let data = serde_json::to_value(&role_scope)?;
-            let entity_id = role_scope.id;
-            let event = upsert_event(
-                "role_scope_upserted",
-                "role_scope",
-                entity_id,
-                role_scope.version,
-                data,
-            );
-            Ok(AdminMutation {
-                response: ServerMessage::RoleScopeUpdated {
-                    request_id,
-                    role_scope,
-                },
-                events: vec![PendingEvent {
-                    message: event,
-                    routing: super::snapshot::Audience::RoleScope {
-                        community: community_id,
-                        entity: entity_id,
-                    },
-                }],
-                audience: Vec::new(),
-                clear_cache: Vec::new(),
-            })
-        }
-        _ => Err(AdminFailure::Code(ErrorCode::BadRequest)),
-    }
+fn mutation_request_id(request: &ClientMessage) -> Result<Uuid> {
+    let value = serde_json::to_value(request)?;
+    super::v2::request_id(&value).ok_or_else(|| anyhow::anyhow!("mutation request ID missing"))
 }
 
 type AppendOperation = for<'a> fn(
@@ -814,6 +290,7 @@ impl RequestLayer {
             events,
             cache,
             direct_lookup,
+            group_dm_max_participants: 16,
             #[cfg(test)]
             after_commit: None,
         }
@@ -832,7 +309,14 @@ impl RequestLayer {
             "send_message",
             target,
             body,
-            |tx, access, body| Box::pin(messages::append_v2(tx, access, body)),
+            |tx, access, body| {
+                Box::pin(messages::append_v2(
+                    tx,
+                    access.channel_id,
+                    access.account_id,
+                    body,
+                ))
+            },
         )
         .await
     }
@@ -880,21 +364,61 @@ impl RequestLayer {
         let mut tx = self.pool.begin().await?;
         configure_transaction(&mut tx).await?;
         let stored = reserve(&mut tx, account, request_id, hash.as_slice()).await?;
+        // Reject conflicting reuse of the caller's own request key before
+        // resolving the target, so this error reveals no conversation existence.
+        if stored
+            .as_ref()
+            .is_some_and(|(stored_hash, _)| stored_hash != hash.as_slice())
+        {
+            tx.rollback().await?;
+            return Ok(RequestOutcome::Conflict { request_id });
+        }
         // Reserve/read the dedup key before the first domain lock.
-        let scope: Option<Uuid> = sqlx::query_scalar(
-            "SELECT g.id FROM communities g JOIN channels c ON c.community_id = g.id WHERE c.id = $1 FOR NO KEY UPDATE OF g",
-        ).bind(target).fetch_optional(&mut *tx).await?;
-        let Some(scope) = scope else {
+        let parent = store::access_conversation(&mut *tx, target).await?;
+        let Some(parent) = parent else {
             tx.rollback().await?;
             return Ok(RequestOutcome::Forbidden);
         };
-        if let Some((stored_hash, response)) = stored {
-            let result = if stored_hash != hash.as_slice() {
-                RequestOutcome::Conflict { request_id }
-            } else if Target::stored(&response, request_id) == Some(Target::Conversation(target))
-                && store::policy_access(&mut *tx, account)
-                    .await?
-                    .visible(target)
+        let community: Option<Uuid> =
+            sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
+                .bind(parent)
+                .fetch_one(&mut *tx)
+                .await?;
+        let scope = community.map_or(
+            super::access::ScopeKey::Conversation(parent),
+            super::access::ScopeKey::Community,
+        );
+        super::access::lock_scope(&mut tx, scope.clone()).await?;
+        // Lock the parent before a child thread, after the scope lock.
+        let parent_active = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM conversations WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(parent)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let target_active = if target == parent {
+            parent_active
+        } else {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM conversations WHERE id=$1 AND parent_id=$2 AND deleted_at IS NULL FOR SHARE",
+            )
+            .bind(target)
+            .bind(parent)
+            .fetch_optional(&mut *tx)
+            .await?
+        };
+        if parent_active.is_none() || target_active.is_none() {
+            tx.rollback().await?;
+            return Ok(RequestOutcome::Forbidden);
+        }
+        let policy = store::policy_access(&mut *tx, account).await?;
+        if !policy.visible(parent) {
+            tx.rollback().await?;
+            return Ok(RequestOutcome::Forbidden);
+        }
+        if let Some((_, response)) = stored {
+            let result = if Target::stored(&response, request_id)
+                == Some(Target::conversation(target, parent))
             {
                 RequestOutcome::Duplicate {
                     request_id,
@@ -906,26 +430,15 @@ impl RequestLayer {
             tx.rollback().await?;
             return Ok(result);
         }
-        let policy = store::policy_access(&mut *tx, account).await?;
-        if !policy
-            .conversation_permissions
-            .get(&target)
-            .copied()
-            .is_some_and(crate::rbac::can_send)
-        {
+        let archived: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversations WHERE id IN ($1,$2) AND archived_at IS NOT NULL)")
+            .bind(target).bind(parent).fetch_one(&mut *tx).await?;
+        if archived || !policy.can_send(parent) {
             tx.rollback().await?;
             return Ok(RequestOutcome::Forbidden);
         }
-        let author = sqlx::query_scalar(
-            "SELECT display_name FROM accounts WHERE id = $1 AND deleted_at IS NULL",
-        )
-        .bind(account)
-        .fetch_one(&mut *tx)
-        .await?;
         let access = store::Access {
             account_id: account,
             channel_id: target,
-            author,
         };
         let message = op(&mut tx, &access, &body).await?;
         let response = serde_json::to_value(ServerMessage::Ack {
@@ -934,7 +447,7 @@ impl RequestLayer {
             seq: message.seq,
         })?;
         // Keep routing metadata alongside the original wire response.
-        let stored = json!({"conversation_id": target, "response": response});
+        let stored = json!({"conversation_id": target, "access_conversation_id": parent, "response": response});
         sqlx::query(
             "UPDATE request_dedup SET response = $3 WHERE account_id = $1 AND request_id = $2",
         )
@@ -943,7 +456,7 @@ impl RequestLayer {
         .bind(stored)
         .execute(&mut *tx)
         .await?;
-        let audience = store::audience(&mut tx, target).await?;
+        let audience = store::audience(&mut tx, parent).await?;
         let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
             .fetch_one(&mut *tx)
             .await?;
@@ -964,7 +477,10 @@ impl RequestLayer {
         }
         let _ = self.events.send(BusEvent {
             xid,
-            routing: super::snapshot::Audience::Conversation(target),
+            routing: super::snapshot::Audience::Conversation {
+                entity: target,
+                access: parent,
+            },
             audience,
             message: event,
         });
@@ -1094,249 +610,37 @@ impl RequestLayer {
         anyhow::bail!("access change retry limit exceeded")
     }
 
-    pub async fn admin(
+    async fn recover_unknown(
         &self,
-        registry: super::access::AccessRegistry,
-        account: Uuid,
-        request_id: Uuid,
-        request: ClientMessage,
-    ) -> Result<RequestOutcome> {
-        let layer = self.clone();
-        tokio::spawn(async move {
-            layer
-                .execute_admin(registry, account, request_id, request)
-                .await
-        })
-        .await?
-    }
-
-    async fn execute_admin(
-        &self,
-        registry: super::access::AccessRegistry,
-        account: Uuid,
-        request_id: Uuid,
-        request: ClientMessage,
-    ) -> Result<RequestOutcome> {
-        let mut payload = serde_json::to_value(&request)?;
-        payload.as_object_mut().unwrap().remove("request_id");
-        let hash = Sha256::digest(serde_json::to_vec(&payload)?);
-        for _ in 0..3 {
-            let mut connection = self.pool.acquire().await?;
-            let mut tx = connection.begin().await?;
-            configure_transaction(&mut tx).await?;
-            if let Some((stored_hash, stored)) =
-                reserve(&mut tx, account, request_id, hash.as_slice()).await?
-            {
-                let outcome = if stored_hash != hash.as_slice() {
-                    RequestOutcome::Conflict { request_id }
-                } else if let Some(target) = Target::stored(&stored, request_id)
-                    && target.visible(&store::policy_access(&mut *tx, account).await?)
-                {
-                    RequestOutcome::Duplicate {
-                        request_id,
-                        response: stored["response"].clone(),
-                    }
-                } else {
-                    RequestOutcome::Forbidden
-                };
-                tx.rollback().await?;
-                return Ok(outcome);
-            }
-            sqlx::query("SET LOCAL lock_timeout = '4s'")
-                .execute(&mut *tx)
-                .await?;
-            let community_id = match &request {
-                ClientMessage::CreateCategory { community_id, .. }
-                | ClientMessage::CreateChannel { community_id, .. }
-                | ClientMessage::SetRoleScope { community_id, .. } => *community_id,
-                ClientMessage::UpdateCategory { category_id, .. }
-                | ClientMessage::DeleteCategory { category_id, .. } => {
-                    let Some(community_id): Option<Uuid> = sqlx::query_scalar(
-                        "SELECT community_id FROM categories WHERE id=$1 AND deleted_at IS NULL",
-                    )
-                    .bind(category_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    else {
-                        tx.rollback().await?;
-                        return Ok(RequestOutcome::Rejected {
-                            request_id,
-                            code: chat_core::v2::ErrorCode::NotFound,
-                        });
-                    };
-                    community_id
-                }
-                ClientMessage::UpdateChannel {
-                    conversation_id, ..
-                }
-                | ClientMessage::DeleteChannel {
-                    conversation_id, ..
-                } => {
-                    let Some(community_id): Option<Uuid> = sqlx::query_scalar(
-                        "SELECT community_id FROM conversations WHERE id=$1 AND kind='channel' AND deleted_at IS NULL",
-                    )
-                    .bind(conversation_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    else {
-                        tx.rollback().await?;
-                        return Ok(RequestOutcome::Rejected {
-                            request_id,
-                            code: chat_core::v2::ErrorCode::NotFound,
-                        });
-                    };
-                    community_id
-                }
-                _ => {
-                    tx.rollback().await?;
-                    return Ok(RequestOutcome::Rejected {
-                        request_id,
-                        code: chat_core::v2::ErrorCode::BadRequest,
-                    });
-                }
-            };
-            let owner: Option<Uuid> = sqlx::query_scalar(
-                "SELECT owner_account_id FROM communities WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
-            )
-            .bind(community_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some(owner) = owner else {
-                tx.rollback().await?;
-                return Ok(RequestOutcome::Forbidden);
-            };
-            let audience: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT m.account_id FROM community_members m JOIN accounts a ON a.id=m.account_id
-                 WHERE m.community_id=$1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL
-                 ORDER BY m.account_id FOR UPDATE OF m",
-            )
-            .bind(community_id)
-            .fetch_all(&mut *tx)
-            .await?;
-            let policy = store::policy_access(&mut *tx, account).await?;
-            let Some(community_mask) = policy.community_permissions.get(&community_id).copied()
-            else {
-                tx.rollback().await?;
-                return Ok(RequestOutcome::Forbidden);
-            };
-            let mutation = match apply_admin(
-                &mut tx,
-                account,
-                owner,
-                community_id,
-                community_mask,
-                &policy,
-                request_id,
-                &request,
-            )
-            .await
-            {
-                Ok(mutation) => AdminMutation {
-                    audience: audience.clone(),
-                    ..mutation
-                },
-                Err(AdminFailure::Code(code)) => {
-                    tx.rollback().await?;
-                    return Ok(RequestOutcome::Rejected { request_id, code });
-                }
-            };
-            let target_conversation = match &request {
-                ClientMessage::UpdateChannel {
-                    conversation_id, ..
-                }
-                | ClientMessage::DeleteChannel {
-                    conversation_id, ..
-                } => Some(*conversation_id),
-                _ => None,
-            };
-            let response = serde_json::to_value(mutation.response)?;
-            let envelope = match target_conversation {
-                Some(conversation_id) => {
-                    json!({"conversation_id":conversation_id,"response":response})
-                }
-                None => json!({"community_id":community_id,"response":response}),
-            };
-            sqlx::query(
-                "UPDATE request_dedup SET response=$3 WHERE account_id=$1 AND request_id=$2",
-            )
-            .bind(account)
-            .bind(request_id)
-            .bind(envelope)
-            .execute(&mut *tx)
-            .await?;
-            let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
-                .fetch_one(&mut *tx)
-                .await?;
-            let xid = xid.parse()?;
-            let mut entries = match registry.lock_affected(mutation.audience.clone()).await? {
-                super::access::AccessBarrier::Stale(entry) => {
-                    tx.rollback().await?;
-                    drop(connection);
-                    drop(entry.read().await?);
-                    continue;
-                }
-                super::access::AccessBarrier::Ready(entries) => entries,
-            };
-            let mut completion = super::access::Completion::mark(
-                &self.pool,
-                community_id,
-                &mut entries,
-                self.events.clone(),
-                mutation.audience.clone(),
-                xid,
-            );
-            tx.commit().await?;
-            #[cfg(test)]
-            if let Some(gate) = &self.after_commit {
-                gate.acquire().await?.forget();
-            }
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                completion.refresh(&mut connection, &mut entries),
-            )
-            .await??;
-            drop(entries);
-            drop(connection);
-            for conversation in mutation.clear_cache {
-                self.cache.clear(conversation);
-            }
-            for event in mutation.events {
-                let _ = self.events.send(BusEvent {
-                    xid,
-                    routing: event.routing,
-                    audience: mutation.audience.clone(),
-                    message: event.message,
-                });
-            }
-            return Ok(RequestOutcome::Inserted {
-                request_id,
-                response,
-            });
-        }
-        anyhow::bail!("access change retry limit exceeded")
-    }
-
-    async fn recover_unknown(&self, scope: Uuid, target: Uuid, xid: u64, audience: Vec<Uuid>) {
+        scope: impl Into<super::access::ScopeKey>,
+        target: Uuid,
+        xid: u64,
+        audience: Vec<Uuid>,
+    ) {
         // The original transaction holds the scope lock through its final
         // outcome. Do not publish recovery until a new transaction can
         // acquire that lock, even when the original COMMIT reply was lost.
+        let scope = scope.into();
         loop {
-            match sqlx::query("SELECT id FROM communities WHERE id = $1 FOR NO KEY UPDATE")
-                .bind(scope)
-                .execute(&self.pool)
-                .await
+            if let Ok(tx) = super::access::scope_transaction(&self.pool, scope.clone()).await
+                && tx.commit().await.is_ok()
             {
-                Ok(_) => break,
-                Err(error) => {
-                    tracing::warn!(%error, "waiting for uncertain commit");
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
+                break;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        let parent = store::access_conversation(&self.pool, target)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(target);
         self.cache.clear(target);
         let _ = self.events.send(BusEvent {
             xid,
-            routing: super::snapshot::Audience::Conversation(target),
+            routing: super::snapshot::Audience::Conversation {
+                entity: target,
+                access: parent,
+            },
             audience,
             message: json!({"type":"event","kind":"resync_required"}),
         });
@@ -1367,7 +671,20 @@ impl RequestLayer {
                 None => (RequestStatus::NotFound, None, None),
                 Some((_, stored)) => {
                     let target = Target::stored(stored, request_id);
-                    if target.is_some_and(|target| target.visible(&access)) {
+                    let live = match target {
+                        Some(Target::Thread {
+                            conversation,
+                            parent,
+                        }) => {
+                            store::access_conversation(&self.pool, conversation).await?
+                                == Some(parent)
+                        }
+                        _ => true,
+                    };
+                    if live
+                        && stored["response"]["type"] != "group_dm_left"
+                        && target.is_some_and(|target| target.visible(&access))
+                    {
                         (
                             RequestStatus::Completed,
                             Some(Box::new(serde_json::from_value(
@@ -1566,6 +883,153 @@ mod tests {
     use crate::chat::Chat;
     use futures_util::{SinkExt, StreamExt};
 
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn dm_thread_send_and_dedup_use_parent_access(pool: PgPool) -> Result<()> {
+        let actor = Uuid::now_v7();
+        let peer = Uuid::now_v7();
+        for account in [actor, peer] {
+            sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Test')")
+                .bind(account)
+                .execute(&pool)
+                .await?;
+        }
+        let parent = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind) VALUES ($1,'group_dm')")
+            .bind(parent)
+            .execute(&pool)
+            .await?;
+        for account in [actor, peer] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES ($1,$2)",
+            )
+            .bind(parent)
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        }
+        let (events, mut bus) = broadcast::channel(16);
+        let layer = RequestLayer::new(
+            pool.clone(),
+            events,
+            HistoryCache::new(),
+            Arc::new(DirectLookupLimiter::new()),
+        );
+        let parent_result = layer
+            .send_message(actor, Uuid::now_v7(), parent, "parent".into())
+            .await?;
+        let RequestOutcome::Inserted { response, .. } = parent_result else {
+            panic!("parent send failed")
+        };
+        let parent_message: Uuid = serde_json::from_value(response["message_id"].clone())?;
+        sqlx::query("INSERT INTO conversations(id,kind,parent_id,parent_message_id,name) VALUES ($1,'thread',$2,$3,'Thread')").bind(thread).bind(parent).bind(parent_message).execute(&pool).await?;
+        let id = Uuid::now_v7();
+        assert!(matches!(
+            layer
+                .send_message(actor, id, thread, "reply".into())
+                .await?,
+            RequestOutcome::Inserted { .. }
+        ));
+        bus.recv().await?;
+        let event = bus.recv().await?;
+        assert!(
+            matches!(event.routing, super::super::snapshot::Audience::Conversation { entity, access } if entity == thread && access == parent)
+        );
+        assert_eq!(event.audience.len(), 2);
+        assert!(matches!(
+            layer
+                .send_message(actor, id, thread, "reply".into())
+                .await?,
+            RequestOutcome::Duplicate { .. }
+        ));
+        assert!(matches!(
+            layer.status(actor, &[id]).await?[0].status,
+            RequestStatus::Completed
+        ));
+        sqlx::query("UPDATE conversation_participants SET deleted_at=now() WHERE conversation_id=$1 AND account_id=$2").bind(parent).bind(actor).execute(&pool).await?;
+        assert!(matches!(
+            layer
+                .send_message(actor, id, thread, "reply".into())
+                .await?,
+            RequestOutcome::Forbidden
+        ));
+        assert!(matches!(
+            layer.status(actor, &[id]).await?[0].status,
+            RequestStatus::Forbidden
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_mutation_envelopes_validate_access_metadata() {
+        let request_id = Uuid::now_v7();
+        let id = Uuid::now_v7();
+        let parent = Uuid::now_v7();
+        for (kind, response_type) in [
+            ("dm", "dm_ready"),
+            ("group_dm", "group_dm_created"),
+            ("group_dm", "group_dm_updated"),
+            ("group_dm", "group_dm_member_added"),
+            ("thread", "thread_created"),
+            ("thread", "thread_updated"),
+        ] {
+            let parent_id = (kind == "thread").then_some(parent);
+            let response = json!({"type":response_type,"request_id":request_id,"conversation":{
+                "id":id,"kind":kind,"name":null,"community_id":null,"parent_id":parent_id,"version":1,"last_seq":0
+            }});
+            let access = parent_id.unwrap_or(id);
+            assert_eq!(
+                Target::stored(
+                    &json!({"conversation_id":id,"access_conversation_id":access,"response":response}),
+                    request_id
+                ),
+                Some(Target::conversation(id, access))
+            );
+            assert!(Target::stored(&json!({"conversation_id":id,"access_conversation_id":Uuid::now_v7(),"response":response}),request_id).is_none());
+        }
+        let response = json!({"type":"group_dm_left","request_id":request_id,"conversation_id":id});
+        assert_eq!(
+            Target::stored(
+                &json!({"conversation_id":id,"access_conversation_id":id,"response":response}),
+                request_id
+            ),
+            Some(Target::Conversation(id))
+        );
+        assert!(
+            Target::stored(
+                &json!({"conversation_id":id,"access_conversation_id":parent,"response":response}),
+                request_id
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn thread_dedup_routes_through_parent() {
+        let request_id = Uuid::now_v7();
+        let parent = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        let response = json!({"type":"message_deleted","request_id":request_id,"conversation_id":thread,"message_id":Uuid::now_v7(),"seq":1,"version":3,"deleted_at":"2026-12-30T00:00:00Z"});
+        let target = Target::stored(
+            &json!({"conversation_id":thread,"access_conversation_id":parent,"response":response}),
+            request_id,
+        )
+        .unwrap();
+        assert_eq!(
+            target,
+            Target::Thread {
+                conversation: thread,
+                parent
+            }
+        );
+        let mut state = super::super::access::AccessState::default();
+        state.visible_conversation_ids.insert(parent);
+        assert!(target.allowed(&state));
+        state.visible_conversation_ids.clear();
+        assert!(!target.allowed(&state));
+    }
+
     #[test]
     fn routing_envelopes_fail_closed_on_inconsistent_targets() {
         let request_id = Uuid::now_v7();
@@ -1614,7 +1078,7 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM channels WHERE id = $1), $2)")
+        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ((SELECT community_id FROM conversations WHERE id = $1), $2)")
             .bind(channel)
             .bind(id)
             .execute(pool)
@@ -1629,7 +1093,7 @@ mod tests {
         crate::store::fixture_community(&pool, community, "local")
             .await
             .unwrap();
-        sqlx::query("INSERT INTO channels (id, community_id, name) VALUES ($1, $2, 'general')")
+        sqlx::query("INSERT INTO conversations (kind,id,community_id,name) VALUES ('channel',$1, $2, 'general')")
             .bind(channel)
             .bind(community)
             .execute(&pool)
@@ -1671,7 +1135,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn cross_type_dedup_reserves_before_scope_lock(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -1687,7 +1151,7 @@ mod tests {
         // Observe send blocked at its first domain lock with the key reserved.
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT g.id FROM communities%')")
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM communities WHERE id = ANY%')")
                     .fetch_one(&layer.pool).await.unwrap();
                 if waiting { break; }
                 tokio::task::yield_now().await;
@@ -1792,7 +1256,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn concurrent_leave_and_commit_rollback_reconcile(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -1863,7 +1327,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn cancelled_after_commit_recovers_with_one_connection(pool: PgPool) {
         let (mut layer, account, channel) = setup(pool.clone()).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&pool)
             .await
@@ -1970,7 +1434,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn community_caller_disconnect_still_refreshes_and_publishes(pool: PgPool) {
         let (mut layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -2040,7 +1504,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn post_commit_policy_query_failure_recovers_without_entity_events(pool: PgPool) {
         let (mut layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -2123,7 +1587,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn uncertain_metadata_commit_resnapshots_unchanged_audience(pool: PgPool) {
         let (layer, member, channel) = setup(pool).await;
-        let (scope,owner):(Uuid,Uuid)=sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+        let (scope,owner):(Uuid,Uuid)=sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN conversations c ON c.community_id=g.id WHERE c.id=$1")
             .bind(channel).fetch_one(&layer.pool).await.unwrap();
         sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
             .bind(scope)
@@ -2225,7 +1689,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn contended_access_barrier_rolls_back_before_retry(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -2280,7 +1744,7 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn cancelled_community_commit_reconciles_final_outcome(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -2367,7 +1831,7 @@ mod tests {
     async fn stale_entry_releases_transaction_and_retries_from_reservation(pool: PgPool) {
         use super::super::access;
         let (layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id=$1")
+        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM conversations WHERE id=$1")
             .bind(channel)
             .fetch_one(&layer.pool)
             .await
@@ -3360,7 +2824,7 @@ mod tests {
                 );
                 assert_eq!(bus.recv().await.unwrap().message["kind"], "user_upserted");
             } else {
-                sqlx::query("ALTER TABLE channels RENAME TO channels_unavailable")
+                sqlx::query("ALTER TABLE conversations RENAME TO conversations_unavailable")
                     .execute(&pool)
                     .await
                     .unwrap();
@@ -3372,7 +2836,7 @@ mod tests {
                         .is_err()
                 );
                 assert!(bus.try_recv().is_err());
-                sqlx::query("ALTER TABLE channels_unavailable RENAME TO channels")
+                sqlx::query("ALTER TABLE conversations_unavailable RENAME TO conversations")
                     .execute(&pool)
                     .await
                     .unwrap();
@@ -3403,7 +2867,7 @@ mod tests {
     async fn competing_transfers_and_removal_serialize(pool: PgPool) {
         let observer = pool.clone();
         let (mut layer, first, channel) = setup(pool).await;
-        let (scope, owner): (Uuid,Uuid) = sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN channels c ON c.community_id=g.id WHERE c.id=$1")
+        let (scope, owner): (Uuid,Uuid) = sqlx::query_as("SELECT g.id,g.owner_account_id FROM communities g JOIN conversations c ON c.community_id=g.id WHERE c.id=$1")
             .bind(channel).fetch_one(&layer.pool).await.unwrap();
         sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
             .bind(scope)
@@ -3632,11 +3096,12 @@ mod tests {
     #[ignore = "requires the local PostgreSQL test database"]
     async fn cancelled_commit_recovery_waits_for_actual_outcome(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
-        let scope: Uuid = sqlx::query_scalar("SELECT community_id FROM channels WHERE id = $1")
-            .bind(channel)
-            .fetch_one(&layer.pool)
-            .await
-            .unwrap();
+        let scope: Uuid =
+            sqlx::query_scalar("SELECT community_id FROM conversations WHERE id = $1")
+                .bind(channel)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
         // A deferred trigger holds COMMIT inside PostgreSQL until released.
         sqlx::query("CREATE FUNCTION delay_append_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(8675310); RETURN NEW; END $$")
             .execute(&layer.pool).await.unwrap();
@@ -3657,7 +3122,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        messages::append_v2(&mut tx, &access, "uncertain")
+        messages::append_v2(&mut tx, access.channel_id, access.account_id, "uncertain")
             .await
             .unwrap();
         let (pid, xid): (i32, String) =
@@ -3718,9 +3183,9 @@ mod tests {
     async fn mutation_waits_for_permission_change(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
         let mut tx = layer.pool.begin().await.unwrap();
-        sqlx::query("SELECT g.id FROM communities g JOIN channels c ON c.community_id = g.id WHERE c.id = $1 FOR NO KEY UPDATE OF g")
+        sqlx::query("SELECT g.id FROM communities g JOIN conversations c ON c.community_id = g.id WHERE c.id = $1 AND c.kind = 'channel' FOR NO KEY UPDATE OF g")
             .bind(channel).execute(&mut *tx).await.unwrap();
-        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM channels WHERE id = $1) AND account_id = $2")
+        sqlx::query("UPDATE community_members SET deleted_at = now() WHERE community_id = (SELECT community_id FROM conversations WHERE id = $1) AND account_id = $2")
             .bind(channel).bind(account).execute(&mut *tx).await.unwrap();
         let worker = tokio::spawn({
             let layer = layer.clone();
@@ -3729,7 +3194,7 @@ mod tests {
         // Wait until the send is blocked on the permission transaction.
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT g.id FROM communities%')")
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT id FROM communities WHERE id = ANY%')")
                     .fetch_one(&layer.pool).await.unwrap();
                 if waiting { break; }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3803,7 +3268,7 @@ mod tests {
             RequestOutcome::Conflict { .. }
         ));
         let other = Uuid::now_v7();
-        sqlx::query("INSERT INTO channels (id, community_id, name, access_mode) SELECT $1, community_id, 'other', 'scoped' FROM channels WHERE id = $2")
+        sqlx::query("INSERT INTO conversations (kind,id, community_id, name, access_mode) SELECT 'channel',$1, community_id, 'other', 'scoped' FROM conversations WHERE id = $2")
             .bind(other).bind(channel).execute(&layer.pool).await.unwrap();
         assert!(matches!(
             send(&layer, account, other, id).await,
@@ -3817,7 +3282,12 @@ mod tests {
                     "different_type",
                     channel,
                     "hello".into(),
-                    |tx, access, body| Box::pin(messages::append_v2(tx, access, body))
+                    |tx, access, body| Box::pin(messages::append_v2(
+                        tx,
+                        access.channel_id,
+                        access.account_id,
+                        body
+                    ))
                 )
                 .await
                 .unwrap(),
@@ -3912,10 +3382,7 @@ mod tests {
     >;
 
     async fn ws_connect(chat: Chat) -> WsStream {
-        use axum::{
-            routing::get,
-            Router,
-        };
+        use axum::{Router, routing::get};
         use tokio_tungstenite::connect_async;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3923,16 +3390,21 @@ mod tests {
             .route("/chat", get(super::super::upgrade))
             .with_state(chat);
         tokio::spawn(async move {
-            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await
-                .unwrap();
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
         });
         connect_async(format!("ws://{addr}/chat")).await.unwrap().0
     }
 
     async fn ws_send(client: &mut WsStream, value: Value) {
         client
-            .send(tokio_tungstenite::tungstenite::Message::Text(value.to_string().into()))
+            .send(tokio_tungstenite::tungstenite::Message::Text(
+                value.to_string().into(),
+            ))
             .await
             .unwrap();
     }
@@ -3947,25 +3419,32 @@ mod tests {
             client,
             json!({
                 "type": "hello",
-                "versions": [1],
+                "versions": [2],
                 "ticket": ticket,
                 "client": {"name": "test", "version": "1"},
                 "future": true
             }),
-        ).await;
+        )
+        .await;
         loop {
             let v = ws_read(client).await;
             match v["type"].as_str() {
                 Some("snapshot_end") => break,
-                Some("snapshot_chunk") => {}
-                other => panic!("unexpected message during snapshot: {:?}", other),
+                Some("snapshot_chunk" | "welcome" | "snapshot_begin") => {}
+                other => panic!("unexpected message during snapshot: {other:?}: {v}"),
             }
         }
     }
 
     async fn ws_request(client: &mut WsStream, request: Value) -> Value {
+        let request_id = request["request_id"].clone();
         ws_send(client, request).await;
-        ws_read(client).await
+        loop {
+            let response = ws_read(client).await;
+            if response["request_id"] == request_id {
+                return response;
+            }
+        }
     }
 
     #[sqlx::test(migrator = "MIGRATOR")]
@@ -3982,28 +3461,46 @@ mod tests {
         let outsider = Uuid::now_v7();
         let general = Uuid::now_v7();
 
-        crate::store::fixture_community(&pool, community, "local").await.unwrap();
+        crate::store::fixture_community(&pool, community, "local")
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1,'Owner'),($2,'Mod'),($3,'User'),($4,'Outsider')")
             .bind(owner).bind(mod_account).bind(user_account).bind(outsider)
             .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ($1,$2),($1,$3),($1,$4),($1,$5)")
-            .bind(community).bind(owner).bind(mod_account).bind(user_account).bind(outsider)
+        sqlx::query("INSERT INTO community_members (community_id, account_id) VALUES ($1,$2),($1,$3),($1,$4)")
+            .bind(community).bind(owner).bind(mod_account).bind(user_account)
             .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE communities SET owner_account_id=$2 WHERE id=$1")
+            .bind(community)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
         // Grant roles.
-        let owner_role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='owner'")
-            .bind(community).fetch_one(&pool).await.unwrap();
-        let mod_role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='mod'")
-            .bind(community).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO member_roles (community_id, account_id, role_id) VALUES ($1,$2,$3),($1,$4,$5),($1,$6,$7)")
-            .bind(community).bind(owner).bind(owner_role).bind(community).bind(mod_account).bind(mod_role).bind(community).bind(user_account).bind(Uuid::now_v7()) // user role fetched below
+        let owner_role: Uuid = sqlx::query_scalar(
+            "SELECT id FROM roles WHERE community_id=$1 AND system_kind='owner'",
+        )
+        .bind(community)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mod_role: Uuid =
+            sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='mod'")
+                .bind(community)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO member_roles (community_id,account_id,role_id) VALUES ($1,$2,$3),($1,$4,$5)")
+            .bind(community).bind(owner).bind(owner_role).bind(mod_account).bind(mod_role)
             .execute(&pool).await.unwrap();
         // user role
-        let user_role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user'")
-            .bind(community).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO member_roles (community_id, account_id, role_id) VALUES ($1,$2,$3)")
-            .bind(community).bind(user_account).bind(user_role).execute(&pool).await.unwrap();
-
-        sqlx::query("INSERT INTO conversations (id,kind,community_id,name,position,access_mode,created_by_account_id) VALUES ($1,'channel',$2,'general',0,'open',$3)")
+        let user_role: Uuid =
+            sqlx::query_scalar("SELECT id FROM roles WHERE community_id=$1 AND system_kind='user'")
+                .bind(community)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO conversations (id,kind,community_id,name,position,access_mode,created_by_account_id) VALUES ($1,'channel',$2,'general',0,'community',$3)")
             .bind(general).bind(community).bind(owner).execute(&pool).await.unwrap();
 
         // Sessions + tickets.
@@ -4027,7 +3524,11 @@ mod tests {
         );
 
         let mut owner_ws = ws_connect(chat.clone()).await;
-        ws_hello_and_snapshot(&mut owner_ws, &wt_ticket_owner(&chat, owner, &owner_secret).await).await;
+        ws_hello_and_snapshot(
+            &mut owner_ws,
+            &wt_ticket_owner(&chat, owner, &owner_secret).await,
+        )
+        .await;
 
         // create_category
         let cat_id = Uuid::now_v7();
@@ -4039,7 +3540,8 @@ mod tests {
                 "community_id": community,
                 "name": "Announcements",
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "category_created");
         let category_id = res["category"]["id"].as_str().unwrap();
 
@@ -4054,8 +3556,10 @@ mod tests {
                 "name": "news",
                 "category_id": category_id,
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "channel_created");
+        let ch_id = res["conversation"]["id"].as_str().unwrap();
 
         // update_channel: move to uncategorized (category_id = null)
         let res = ws_request(
@@ -4066,7 +3570,8 @@ mod tests {
                 "conversation_id": ch_id,
                 "category_id": null,
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "channel_updated");
         assert_eq!(res["conversation"]["category_id"], Value::Null);
 
@@ -4079,7 +3584,8 @@ mod tests {
                 "conversation_id": ch_id,
                 "category_id": category_id,
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "channel_updated");
 
         // duplicate channel name -> conflict
@@ -4091,7 +3597,8 @@ mod tests {
                 "community_id": community,
                 "name": "news",
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["code"], "conflict");
 
         // set_role_scope (owner, grant manage_channels to user on channel)
@@ -4106,12 +3613,17 @@ mod tests {
                 "scope_id": ch_id,
                 "permissions": ["manage_channels"],
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "role_scope_updated");
 
         // outsider create_category -> forbidden
         let mut outsider_ws = ws_connect(chat.clone()).await;
-        ws_hello_and_snapshot(&mut outsider_ws, &wt_ticket_owner(&chat, outsider, &outsider_secret).await).await;
+        ws_hello_and_snapshot(
+            &mut outsider_ws,
+            &wt_ticket_owner(&chat, outsider, &outsider_secret).await,
+        )
+        .await;
         let res = ws_request(
             &mut outsider_ws,
             json!({
@@ -4120,7 +3632,8 @@ mod tests {
                 "community_id": community,
                 "name": "Evil",
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["code"], "forbidden");
 
         // delete_channel
@@ -4131,7 +3644,8 @@ mod tests {
                 "request_id": Uuid::now_v7(),
                 "conversation_id": ch_id,
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "channel_deleted");
 
         // delete_category
@@ -4142,14 +3656,19 @@ mod tests {
                 "request_id": Uuid::now_v7(),
                 "category_id": category_id,
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(res["type"], "category_deleted");
     }
 
     async fn wt_ticket_owner(chat: &Chat, account: Uuid, secret: &str) -> String {
-        let session = Uuid::now_v7();
-        sqlx::query("INSERT INTO sessions (id, account_id, token_hash, device_label, expires_at) VALUES ($1,$2,$3,'test',now()+interval '1 day')")
-            .bind(session).bind(account).bind(crate::auth::token_hash(secret)).execute(&chat.pool).await.unwrap();
+        let session: Uuid =
+            sqlx::query_scalar("SELECT id FROM sessions WHERE account_id=$1 AND token_hash=$2")
+                .bind(account)
+                .bind(crate::auth::token_hash(secret))
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap();
         chat.auth.issue_ticket(session, account).0
     }
 }

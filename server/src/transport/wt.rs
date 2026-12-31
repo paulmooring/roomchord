@@ -316,6 +316,15 @@ impl RequestWriter {
         }
     }
 
+    pub async fn write_batch(&mut self, frames: &[Vec<u8>]) -> Result<()> {
+        for bytes in frames {
+            write_frame(&mut self.send, bytes).await?;
+        }
+        self.send.finish()?;
+        self.finished = true;
+        Ok(())
+    }
+
     pub async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         write_frame(&mut self.send, bytes).await?;
         self.send.finish()?;

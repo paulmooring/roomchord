@@ -51,7 +51,7 @@ async fn verify(pool: &PgPool, expected_name: &str) -> anyhow::Result<()> {
     assert_eq!(assigned, [392, 511]);
     assert_eq!(
         sqlx::query_scalar::<_, String>(
-            "SELECT access_mode FROM channels WHERE community_id = $1 AND name = 'general'"
+            "SELECT access_mode FROM conversations WHERE community_id = $1 AND name = 'general'"
         )
         .bind(community)
         .fetch_one(pool)

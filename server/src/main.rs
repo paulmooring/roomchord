@@ -26,6 +26,8 @@ mod store;
 mod throttle;
 mod transport;
 
+use crate::throttle::DirectLookupLimiter;
+
 static MIGRATOR: Migrator = sqlx::migrate!();
 
 #[tokio::main]
@@ -33,6 +35,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let config = config::Config::from_env()?;
+    let direct_lookup = Arc::new(DirectLookupLimiter::new());
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(3))
         .connect(&config.database_url)
@@ -78,7 +81,15 @@ async fn main() -> Result<()> {
     let revocation = revocation::Revocation::new(pool.clone());
     revocation.start();
 
-    let chat = chat::Chat::new(pool.clone(), origin, auth.clone(), revocation).with_admission(
+    let chat = chat::Chat::new(
+        pool.clone(),
+        origin,
+        auth.clone(),
+        revocation,
+        direct_lookup.clone(),
+    )
+    .with_group_dm_max_participants(config.group_dm_max_participants)
+    .with_admission(
         config.transport_max_pre_auth_per_ip,
         config.transport_max_connections,
         config.trusted_proxy,
@@ -86,7 +97,12 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/health", get(health).with_state(pool.clone()))
         .route("/chat", get(chat::upgrade).with_state(chat.clone()))
-        .merge(auth_http::router(auth, config.trusted_proxy, chat.clone()));
+        .merge(auth_http::router(
+            auth,
+            config.trusted_proxy,
+            chat.clone(),
+            direct_lookup,
+        ));
 
     let acme = if let config::TransportMode::Acme {
         domain,

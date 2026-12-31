@@ -65,6 +65,7 @@ impl SnapshotState {
                 }
             };
         }
+        add!(categories, "category");
         add!(communities, "community");
         add!(conversations, "conversation");
         add!(participants, "participant");
@@ -88,6 +89,8 @@ impl SnapshotState {
             return Ok(());
         };
         let (expected, removed) = match kind {
+            EventKind::CategoryUpserted => ("category", false),
+            EventKind::CategoryRemoved => ("category", true),
             EventKind::CommunityUpserted => ("community", false),
             EventKind::ConversationUpserted => ("conversation", false),
             EventKind::ConversationRemoved => ("conversation", true),
@@ -104,7 +107,7 @@ impl SnapshotState {
             EventKind::ReadStateUpserted => ("read_state", false),
             EventKind::UserUpserted => ("user", false),
             EventKind::UserRemoved => ("user", true),
-            EventKind::MessageCreated => {
+            EventKind::MessageCreated | EventKind::MessageUpdated | EventKind::MessageDeleted => {
                 let data = data.ok_or(SnapshotError)?;
                 self.observe_seq(
                     uuid(&data["conversation_id"])?,
@@ -121,7 +124,7 @@ impl SnapshotState {
         let key = wire_key(expected, &entity.key)?;
         let version = version.ok_or(SnapshotError)?;
         if removed {
-            if matches!(expected, "role_scope" | "join_request")
+            if matches!(expected, "category" | "role_scope" | "join_request")
                 && !data
                     .as_ref()
                     .and_then(Value::as_object)
@@ -139,6 +142,9 @@ impl SnapshotState {
                 return Err(SnapshotError);
             }
             match expected {
+                "category" => {
+                    serde_json::from_value::<Category>(data.clone()).map_err(|_| SnapshotError)?;
+                }
                 "role_scope" => {
                     serde_json::from_value::<RoleScope>(data.clone()).map_err(|_| SnapshotError)?;
                 }
@@ -377,6 +383,11 @@ fn new_role_scope_event_is_versioned() {
         json!({"account_id":id,"username":"ada","display_name":"Ada","is_instance_owner":false});
     for (kind, list, item) in [
         (
+            "category",
+            "categories",
+            json!({"id":id,"community_id":community,"name":"General","position":0,"access_mode":"community","version":1}),
+        ),
+        (
             "role_scope",
             "role_scopes",
             json!({"id":id,"community_id":community,"role_id":id,"scope_type":"channel","scope_id":id,"permissions":["view_channel"],"version":1}),
@@ -404,6 +415,16 @@ fn new_role_scope_event_is_versioned() {
         apply(&mut reducer, chunk.clone()).unwrap();
         assert_eq!(reducer.state.entities().count(), 0);
         apply(&mut reducer, end.clone()).unwrap();
+        assert_eq!(reducer.state.entities().count(), 1);
+        for invalid_data in [Value::Null, json!([]), json!({"unexpected":true})] {
+            let mut invalid = event(true, 2);
+            invalid["data"] = invalid_data;
+            assert!(apply(&mut reducer, invalid).is_err());
+            assert_eq!(reducer.state.entities().count(), 1);
+        }
+        let mut missing = event(true, 2);
+        missing.as_object_mut().unwrap().remove("data");
+        assert!(apply(&mut reducer, missing).is_err());
         assert_eq!(reducer.state.entities().count(), 1);
         apply(&mut reducer, event(true, 2)).unwrap();
         for version in [1, 2] {

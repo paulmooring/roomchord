@@ -97,9 +97,11 @@ All synced entity rows carry `version bigint NOT NULL DEFAULT nextval('entity_ve
 ### Synced entity updates
 
 - **New entity `category`:** key `category_id`, audience `community_id`, snapshot list `categories?: [...]`, events `category_upserted` and `category_removed`.
-- **`conversations[]` shape:** `{id, kind, community_id?, category_id?, parent_id?, parent_message_id?, name?, position, access_mode?, participant_ids?, archived_at?, last_seq, version}`. Snapshots include all top-level conversations in `visible_conversation_ids` plus all non-deleted threads whose `parent_id` is in `visible_conversation_ids`.
+- **`conversations[]` shape:** `{id, kind, community_id?, category_id?, parent_id?, parent_message_id?, created_by_account_id?, name?, position, access_mode?, participant_ids?, archived_at?, last_seq, version}`. Snapshots include all top-level conversations in `visible_conversation_ids` plus all non-deleted threads whose `parent_id` is in `visible_conversation_ids`. Thread snapshots and upserts include the durable creator account ID for archive authorization.
 - **`users[]` in snapshots:** Includes accounts who share any visible community **or** any visible DM / group DM with the caller so DM headers and authors always resolve.
-- **Message shape & events:** `message_created` and `history_response` items include `{id, conversation_id, seq, author_id, author_display_name, body?, created_at, edited_at?, deleted_at?, version}`. Add events `message_updated {id, conversation_id, seq, body, edited_at, version}` and `message_deleted {id, conversation_id, seq, deleted_at, version}` (audience = conversation's visible set, resolved via `parent_id` for threads; clients apply highest-`version`-wins per `003 SYNC`).
+- **Message shape & events:** `message_created` and `history_response` items include `{id, conversation_id, seq, author_id, author_display_name, body, created_at, edited_at?, deleted_at?, version}`. Deleted rows have an empty wire body and a populated `deleted_at`; SQL retains NULL for the deleted body. Add events `message_updated {id, conversation_id, seq, body, edited_at, version}` and `message_deleted {id, conversation_id, seq, deleted_at, version}` (audience = conversation's visible set, resolved via `parent_id` for threads; clients apply highest-`version`-wins per `003 SYNC`).
+
+Oversized `request_status` replies contain consecutive bounded frames with the same request ID and results partitioned in request order. WebTransport returns these frames on the request stream before finishing it; ordinary responses retain a single frame.
 
 ### Protocol v2 mutating requests (deduplicated via `003` `request_dedup`)
 
@@ -108,7 +110,7 @@ All synced entity rows carry `version bigint NOT NULL DEFAULT nextval('entity_ve
 | `create_category` | `community_id`, `name`, `position?`, `access_mode?` | `category_created {category}` | `manage_channels` |
 | `update_category` | `category_id`, `name?`, `position?`, `access_mode?` | `category_updated {category}` | `manage_channels` |
 | `delete_category` | `category_id` | `category_deleted {category_id}` | `manage_channels` |
-| `create_channel` | `community_id`, `name`, `category_id?`, `position?`, `access_mode?` | `channel_created {conversation}` | `manage_channels` |
+| `create_channel` | `community_id`, `name`, `category_id?`, `position?`, `access_mode?` | `channel_created {conversation}` | Community-scoped `manage_channels`; category must be active and belong to the community |
 | `update_channel` | `conversation_id`, `name?`, `category_id?`, `position?`, `access_mode?`, `archived?` | `channel_updated {conversation}` | `manage_channels` |
 | `delete_channel` | `conversation_id` | `channel_deleted {conversation_id}` | `manage_channels` |
 | `set_role_scope` | `community_id`, `role_id`, `scope_type`, `scope_id`, `permissions[]` | `role_scope_updated {role_scope}` | `manage_channels` + escalation check |

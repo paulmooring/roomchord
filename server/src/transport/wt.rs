@@ -316,6 +316,15 @@ impl RequestWriter {
         }
     }
 
+    pub async fn write_batch(&mut self, frames: &[Vec<u8>]) -> Result<()> {
+        for bytes in frames {
+            write_frame(&mut self.send, bytes).await?;
+        }
+        self.send.finish()?;
+        self.finished = true;
+        Ok(())
+    }
+
     pub async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         write_frame(&mut self.send, bytes).await?;
         self.send.finish()?;
@@ -363,6 +372,7 @@ mod tests {
             HeaderValue::from_static("https://localhost"),
             crate::auth::Auth::new(pool.clone(), 1, 1, 100),
             crate::revocation::Revocation::new(pool),
+            Arc::new(crate::throttle::DirectLookupLimiter::new()),
         )
         .with_admission(per_ip, 4096, false);
         let client = web_transport_quinn::ClientBuilder::new()

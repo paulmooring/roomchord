@@ -1,7 +1,7 @@
 //! Memory-only pending sends. Platform adapters supply a suspend-aware elapsed
 //! clock (CLOCK_BOOTTIME on Linux) and a wall-clock reading (Date.now in browsers).
 use super::{ClientMessage, RequestStatus, ServerMessage};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 const RETRY_MS: u64 = 60 * 60 * 1000;
@@ -55,9 +55,9 @@ pub struct PendingRequests {
 }
 
 impl PendingRequests {
-    pub fn retain_target(&mut self, target: Option<Uuid>) {
+    pub fn retain_targets(&mut self, targets: &BTreeSet<Uuid>) {
         self.sends
-            .retain(|_, pending| Some(pending.conversation_id) == target);
+            .retain(|_, pending| targets.contains(&pending.conversation_id));
     }
 
     pub(super) fn frame_for(&self, id: Uuid, now: RetryClock) -> Option<ClientMessage> {
@@ -69,9 +69,10 @@ impl PendingRequests {
         .then(|| pending.frame(id))
     }
 
-    pub fn delivery_view(&self) -> Vec<serde_json::Value> {
+    pub fn delivery_view_for(&self, conversation_id: Uuid) -> Vec<serde_json::Value> {
         self.sends
             .iter()
+            .filter(|(_, pending)| pending.conversation_id == conversation_id)
             .map(|(id, pending)| {
                 serde_json::json!({
                     "id": id, "body": pending.body,
@@ -305,4 +306,21 @@ mod tests {
             Some(&Delivery::Sent { message_id, seq: 1 })
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn delivery_views_and_retention_are_conversation_local() {
+    let mut pending = PendingRequests::default();
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    let c = Uuid::now_v7();
+    let id = pending.queue(a, "a".into()).unwrap();
+    pending.queue(b, "b".into()).unwrap();
+    let revoked = pending.queue(c, "c".into()).unwrap();
+    pending.retain_targets(&BTreeSet::from([a, b]));
+    assert_eq!(pending.delivery_view_for(a)[0]["id"], id.to_string());
+    assert_eq!(pending.delivery_view_for(b)[0]["body"], "b");
+    assert!(pending.delivery(revoked).is_none());
+    assert!(pending.delivery_view_for(c).is_empty());
 }

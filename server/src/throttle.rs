@@ -9,10 +9,71 @@ use std::{
 };
 
 use tokio::sync::Semaphore;
+use uuid::Uuid;
 
 const USERNAME_WINDOW: Duration = Duration::from_secs(15 * 60);
 const IP_WINDOW: Duration = Duration::from_secs(60);
 const IP_LIMIT: usize = 30;
+
+const DIRECT_LOOKUP_WINDOW: Duration = Duration::from_secs(60);
+const DIRECT_LOOKUP_LIMIT: usize = 10;
+const DIRECT_LOOKUP_ACCOUNTS: usize = 4096;
+
+#[derive(Default)]
+pub struct DirectLookupLimiter {
+    buckets: Mutex<HashMap<Uuid, VecDeque<Instant>>>,
+}
+
+impl DirectLookupLimiter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn check_and_consume(&self, actor: Uuid, tokens: usize) -> Result<(), u64> {
+        if tokens == 0 {
+            return Ok(());
+        }
+        if tokens > DIRECT_LOOKUP_LIMIT {
+            return Err(DIRECT_LOOKUP_WINDOW.as_millis() as u64);
+        }
+        let mut buckets = self.buckets.lock().unwrap();
+        let now = Instant::now();
+        buckets.retain(|_, attempts| {
+            attempts
+                .back()
+                .is_some_and(|last| now.duration_since(*last) < DIRECT_LOOKUP_WINDOW)
+        });
+        if !buckets.contains_key(&actor) && buckets.len() >= DIRECT_LOOKUP_ACCOUNTS {
+            let expires = buckets
+                .values()
+                .filter_map(|attempts| attempts.back())
+                .min()
+                .expect("full map")
+                .to_owned()
+                + DIRECT_LOOKUP_WINDOW;
+            return Err(expires
+                .saturating_duration_since(now)
+                .as_nanos()
+                .div_ceil(1_000_000) as u64);
+        }
+        let attempts = buckets.entry(actor).or_default();
+        while attempts
+            .front()
+            .is_some_and(|instant| now.duration_since(*instant) >= DIRECT_LOOKUP_WINDOW)
+        {
+            attempts.pop_front();
+        }
+        let total = attempts.len() + tokens;
+        if total > DIRECT_LOOKUP_LIMIT {
+            // The excess number of oldest attempts must expire before the whole batch fits.
+            let expires = attempts[total - DIRECT_LOOKUP_LIMIT - 1] + DIRECT_LOOKUP_WINDOW;
+            let remaining = expires.saturating_duration_since(now);
+            return Err(remaining.as_nanos().div_ceil(1_000_000) as u64);
+        }
+        attempts.extend(std::iter::repeat_n(now, tokens));
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashGateError {
@@ -260,5 +321,63 @@ pub(crate) fn ip_key(ip: IpAddr) -> IpAddr {
             IpAddr::V6(Ipv6Addr::from(octets))
         }
         IpAddr::V4(_) => ip,
+    }
+}
+
+#[cfg(test)]
+mod direct_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_batch_and_account_isolation() {
+        let limiter = DirectLookupLimiter::new();
+        let actor = Uuid::now_v7();
+        assert_eq!(limiter.check_and_consume(actor, 0), Ok(()));
+        assert!(limiter.buckets.lock().unwrap().is_empty());
+        assert_eq!(limiter.check_and_consume(actor, 8), Ok(()));
+        assert!(limiter.check_and_consume(actor, 3).is_err());
+        assert_eq!(limiter.check_and_consume(actor, 2), Ok(()));
+        assert!(limiter.check_and_consume(actor, 1).is_err());
+        assert_eq!(limiter.check_and_consume(Uuid::now_v7(), 10), Ok(()));
+        assert!(limiter.check_and_consume(actor, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn sliding_window_and_batch_retry() {
+        let limiter = DirectLookupLimiter::new();
+        let actor = Uuid::now_v7();
+        let now = Instant::now();
+        limiter.buckets.lock().unwrap().insert(
+            actor,
+            VecDeque::from([
+                now - Duration::from_secs(60),
+                now - Duration::from_secs(50),
+                now - Duration::from_secs(30),
+                now,
+            ]),
+        );
+        let retry = limiter.check_and_consume(actor, 9).unwrap_err();
+        assert!((29_000..=30_000).contains(&retry));
+        assert_eq!(limiter.check_and_consume(actor, 7), Ok(()));
+    }
+
+    #[test]
+    fn preserves_active_buckets_at_capacity() {
+        let limiter = DirectLookupLimiter::new();
+        let oldest = Uuid::now_v7();
+        let now = Instant::now();
+        {
+            let mut buckets = limiter.buckets.lock().unwrap();
+            buckets.insert(oldest, VecDeque::from([now - Duration::from_secs(1)]));
+            for _ in 1..DIRECT_LOOKUP_ACCOUNTS {
+                buckets.insert(Uuid::now_v7(), VecDeque::from([now]));
+            }
+        }
+        assert!(limiter.check_and_consume(Uuid::now_v7(), 1).is_err());
+        assert_eq!(limiter.check_and_consume(oldest, 9), Ok(()));
+        assert!(limiter.check_and_consume(oldest, 1).is_err());
+        let buckets = limiter.buckets.lock().unwrap();
+        assert_eq!(buckets.len(), DIRECT_LOOKUP_ACCOUNTS);
+        assert_eq!(buckets[&oldest].len(), 10);
     }
 }

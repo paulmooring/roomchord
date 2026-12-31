@@ -8,9 +8,14 @@ mod backpressure;
 mod history_cache;
 pub(crate) mod request;
 mod snapshot;
+#[cfg(test)]
+mod spec006_e2e_tests;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod v2;
 
 use crate::revocation::LiveGuard;
+use crate::throttle::DirectLookupLimiter;
 use anyhow::{Result, ensure};
 use axum::{
     extract::{
@@ -36,6 +41,8 @@ pub struct Chat {
     events: tokio::sync::broadcast::Sender<snapshot::BusEvent>,
     requests: request::RequestLayer,
     auth: Auth,
+    #[allow(dead_code)]
+    direct_lookup: Arc<DirectLookupLimiter>,
     revocation: Revocation,
     history_cache: history_cache::HistoryCache,
     backpressure: Arc<Mutex<backpressure::RequestLimiter>>,
@@ -53,11 +60,21 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(pool: PgPool, origin: HeaderValue, auth: Auth, revocation: Revocation) -> Self {
+    pub fn new(
+        pool: PgPool,
+        origin: HeaderValue,
+        auth: Auth,
+        revocation: Revocation,
+        direct_lookup: Arc<DirectLookupLimiter>,
+    ) -> Self {
         let events = tokio::sync::broadcast::channel(backpressure::QUEUE_MAX_EVENTS).0;
         let history_cache = history_cache::HistoryCache::new();
-        let requests =
-            request::RequestLayer::new(pool.clone(), events.clone(), history_cache.clone());
+        let requests = request::RequestLayer::new(
+            pool.clone(),
+            events.clone(),
+            history_cache.clone(),
+            direct_lookup.clone(),
+        );
         Self {
             pool,
             admission: crate::admission::Admission::new(32, 4096),
@@ -66,6 +83,7 @@ impl Chat {
             origin,
             events,
             auth,
+            direct_lookup,
             revocation,
             history_cache,
             backpressure: Default::default(),
@@ -81,6 +99,11 @@ impl Chat {
             #[cfg(test)]
             response_gate: None,
         }
+    }
+
+    pub fn with_group_dm_max_participants(mut self, limit: usize) -> Self {
+        self.requests.group_dm_max_participants = limit;
+        self
     }
 
     pub fn with_admission(mut self, per_ip: u32, total: u32, trusted_proxy: bool) -> Self {

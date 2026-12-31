@@ -102,6 +102,7 @@ impl WebTransportSession {
     pub(crate) async fn send_json(&mut self, value: &serde_json::Value) -> Result<()> {
         let payload = serde_json::to_vec(value)?;
         let hello = value["type"] == "hello";
+        let status = value["type"] == "request_status";
         ensure!(
             hello == self.control_send.is_none(),
             "invalid WebTransport hello state"
@@ -125,6 +126,39 @@ impl WebTransportSession {
         } else {
             send.finish()?;
             self.readers.spawn(async move {
+                if status {
+                    let result = async {
+                        let mut payload = Self::recv_framed(&mut recv).await?;
+                        loop {
+                            let is_status = serde_json::from_slice::<serde_json::Value>(&payload)?
+                                ["type"]
+                                == "request_status";
+                            let mut prefix = [0; 4];
+                            let next = recv.read(&mut prefix[..1]).await?;
+                            if next.is_none() {
+                                let _ = outgoing.send(Ok(payload)).await;
+                                return Ok(());
+                            }
+                            ensure!(is_status, "trailing request response data");
+                            if outgoing.send(Ok(payload)).await.is_err() {
+                                return Ok(());
+                            }
+                            recv.read_exact(&mut prefix[1..]).await?;
+                            let len = u32::from_be_bytes(prefix) as usize;
+                            ensure!(
+                                len > 0 && len <= chat_core::v2::MAX_FRAME_BYTES,
+                                "invalid frame length"
+                            );
+                            payload = vec![0; len];
+                            recv.read_exact(&mut payload).await?;
+                        }
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        let _ = outgoing.send(Err(error)).await;
+                    }
+                    return;
+                }
                 let result = async {
                     let payload = Self::recv_framed(&mut recv).await?;
                     ensure!(

@@ -63,7 +63,82 @@ impl HistoryCache {
         let entry = state.touch(conversation);
         for message in messages {
             entry.last_seq = entry.last_seq.max(message.seq);
-            entry.messages.insert(message.seq, message);
+            if entry
+                .messages
+                .get(&message.seq)
+                .is_none_or(|current| message.version > current.version)
+            {
+                entry.messages.insert(message.seq, message);
+            }
+        }
+        while entry.messages.len() > MAX_CACHED_MESSAGES {
+            entry.messages.pop_first();
+        }
+        state.evict();
+    }
+
+    #[allow(dead_code)]
+    pub fn apply_edit(&self, conversation: Uuid, message: &Message) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(current) = state
+            .entries
+            .get_mut(&conversation)
+            .and_then(|entry| entry.messages.get_mut(&message.seq))
+            && current.message_id == message.message_id
+            && message.version > current.version
+        {
+            *current = message.clone();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn apply_delete(
+        &self,
+        conversation: Uuid,
+        message_id: Uuid,
+        seq: i64,
+        deleted_at: &str,
+        version: i64,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(current) = state
+            .entries
+            .get_mut(&conversation)
+            .and_then(|entry| entry.messages.get_mut(&seq))
+            && current.message_id == message_id
+            && version > current.version
+        {
+            current.body.clear();
+            current.deleted_at = Some(deleted_at.to_owned());
+            current.version = version;
+        }
+    }
+
+    pub fn reconcile_page(&self, conversation: Uuid, rows: &mut [Message]) {
+        self.reconcile(conversation, rows, false);
+    }
+
+    pub fn refresh_page(&self, conversation: Uuid, rows: &mut [Message]) {
+        self.reconcile(conversation, rows, true);
+    }
+
+    fn reconcile(&self, conversation: Uuid, rows: &mut [Message], refresh: bool) {
+        let mut state = self.state.lock().unwrap();
+        let entry = state.touch(conversation);
+        for row in rows.iter_mut() {
+            if let Some(current) = entry.messages.get(&row.seq)
+                && current.version >= row.version
+            {
+                *row = current.clone();
+            } else {
+                entry.messages.insert(row.seq, row.clone());
+            }
+            entry.last_seq = entry.last_seq.max(row.seq);
+        }
+        if refresh {
+            entry
+                .messages
+                .retain(|seq, _| rows.iter().any(|row| row.seq == *seq));
         }
         while entry.messages.len() > MAX_CACHED_MESSAGES {
             entry.messages.pop_first();
@@ -128,6 +203,63 @@ impl HistoryCache {
     }
 
     pub fn clear(&self, conversation: Uuid) {
+        self.clear_conversation(conversation);
+    }
+
+    pub fn clear_conversation(&self, conversation: Uuid) {
         self.state.lock().unwrap().entries.remove(&conversation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(conversation: Uuid, version: i64) -> Message {
+        Message {
+            message_id: Uuid::now_v7(),
+            conversation_id: conversation,
+            seq: 1,
+            author_account_id: Uuid::now_v7(),
+            body: "original".into(),
+            created_at: "2026-12-30T00:00:00Z".into(),
+            edited_at: None,
+            deleted_at: None,
+            version,
+            author_display_name: None,
+        }
+    }
+
+    #[test]
+    fn edits_and_deletes_survive_stale_pages_and_events() {
+        let cache = HistoryCache::new();
+        let conversation = Uuid::now_v7();
+        let original = message(conversation, 1);
+        let mut edited = original.clone();
+        edited.version = 2;
+        edited.body = "edited".into();
+        cache.apply_edit(conversation, &edited);
+        assert!(!cache.is_cached(conversation));
+        cache.insert_messages(conversation, vec![original.clone()]);
+        cache.apply_edit(conversation, &edited);
+        let mut page = vec![original.clone()];
+        cache.reconcile_page(conversation, &mut page);
+        assert_eq!(page[0].body, "edited");
+        assert_eq!(page[0].version, 2);
+        cache.apply_delete(
+            conversation,
+            original.message_id,
+            1,
+            "2026-12-30T00:01:00Z",
+            3,
+        );
+        cache.apply_edit(conversation, &edited);
+        cache.insert_messages(conversation, vec![original]);
+        cache.refresh_page(conversation, &mut page);
+        assert_eq!(page[0].version, 3);
+        assert!(page[0].body.is_empty());
+        assert!(page[0].deleted_at.is_some());
+        cache.clear_conversation(conversation);
+        assert!(!cache.is_cached(conversation));
     }
 }

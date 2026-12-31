@@ -252,6 +252,7 @@ mod tests {
             max_concurrent_hashes: 1,
             max_hash_waiters: 1,
             throttle_capacity: 1,
+            group_dm_max_participants: 16,
             trusted_proxy: false,
             transport_mode: TransportMode::StaticTls {
                 cert_path: "cert".into(),
@@ -351,6 +352,7 @@ mod tests {
                 max_concurrent_hashes: 1,
                 max_hash_waiters: 1,
                 throttle_capacity: 1,
+                group_dm_max_participants: 16,
                 trusted_proxy: proxy,
                 transport_mode: mode,
                 listen_addr: address,
@@ -367,6 +369,7 @@ mod tests {
                 HeaderValue::from_static("http://localhost"),
                 crate::auth::Auth::new(pool.clone(), 1, 1, 100),
                 crate::revocation::Revocation::new(pool),
+                Arc::new(crate::throttle::DirectLookupLimiter::new()),
             );
             let task = tokio::spawn(serve(
                 Router::new().route("/health", axum::routing::get(|| async { "ok" })),
@@ -440,11 +443,13 @@ mod tests {
         let addr = tcp.local_addr()?;
         let listener = TlsListener::new(tcp, store)?;
         let auth = crate::auth::Auth::new(pool.clone(), 1, 1, 100);
+        let direct_lookup = Arc::new(crate::throttle::DirectLookupLimiter::new());
         let chat = crate::chat::Chat::new(
             pool.clone(),
             HeaderValue::from_static("https://localhost"),
             auth.clone(),
             crate::revocation::Revocation::new(pool.clone()),
+            direct_lookup.clone(),
         )
         .with_admission(1, 2, false);
         let app = Router::new()
@@ -452,7 +457,12 @@ mod tests {
                 "/chat",
                 axum::routing::get(crate::chat::upgrade).with_state(chat.clone()),
             )
-            .merge(crate::auth_http::router(auth.clone(), false, chat));
+            .merge(crate::auth_http::router(
+                auth.clone(),
+                false,
+                chat,
+                direct_lookup,
+            ));
         let task = tokio::spawn(async move {
             axum::serve(
                 listener.tap_io(|_| {}),
@@ -1209,6 +1219,7 @@ mod tests {
             HeaderValue::from_static("https://localhost"),
             crate::auth::Auth::new(pool.clone(), 1, 1, 100),
             crate::revocation::Revocation::new(pool),
+            Arc::new(crate::throttle::DirectLookupLimiter::new()),
         )
         .with_admission(1, 2, false);
         let app = Router::new()

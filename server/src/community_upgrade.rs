@@ -80,6 +80,17 @@ mod tests {
     use super::*;
     use crate::{messages, store};
 
+    async fn seed_legacy_message(pool: &PgPool, channel: Uuid, account: Uuid) -> Result<Uuid> {
+        let id = Uuid::now_v7();
+        sqlx::query("INSERT INTO message_sequences (channel_id,last_sequence) VALUES ($1,1)")
+            .bind(channel)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO messages (id,channel_id,sequence,account_id,request_id,author,body) VALUES ($1,$2,1,$3,$4,'Legacy','original')")
+            .bind(id).bind(channel).bind(account).bind(Uuid::now_v7()).execute(pool).await?;
+        Ok(id)
+    }
+
     #[sqlx::test(migrations = false)]
     async fn populated_upgrade(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
@@ -106,8 +117,11 @@ mod tests {
             sqlx::query("INSERT INTO channel_members (channel_id, account_id, deleted_at) VALUES ($1,$2, CASE WHEN $3 THEN now() ELSE NULL END)")
                 .bind(channel).bind(id).bind(id == removed).execute(&pool).await?;
         }
-        messages::send(&pool, channel, member, "Legacy", Uuid::now_v7(), "original").await?;
-        let before = messages::history_v2(&pool, channel, None, None, 10).await?;
+        let before = seed_legacy_message(&pool, channel, member).await?;
+        sqlx::query("UPDATE messages SET created_at = '2026-01-02 03:04:05.123456+02' WHERE id=$1")
+            .bind(before)
+            .execute(&pool)
+            .await?;
         // Running SQL without the handoff must fail atomically.
         let mut conn = pool.acquire().await?.detach();
         assert!(crate::MIGRATOR.run(&mut conn).await.is_err());
@@ -156,24 +170,57 @@ mod tests {
             assert!(store::access_for_account(&pool, id).await?.is_none());
         }
         let after = messages::history_v2(&pool, channel, None, None, 10).await?;
-        assert_eq!(before[0].message_id, after[0].message_id);
+        assert_eq!(before, after[0].message_id);
         assert_eq!(after[0].body, "original");
         assert_eq!(after[0].seq, 1);
+        assert_eq!(after[0].created_at, "2026-01-02T01:04:05.123456Z");
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
-                "SELECT last_sequence FROM message_sequences WHERE channel_id = $1"
+                "SELECT last_sequence FROM message_sequences WHERE conversation_id = $1"
             )
             .bind(channel)
             .fetch_one(&pool)
             .await?,
             1
         );
-        messages::send(&pool, channel, owner, "Owner", Uuid::now_v7(), "new").await?;
+        let mut tx = pool.begin().await?;
+        messages::append_v2(&mut tx, channel, owner, "new").await?;
+        tx.commit().await?;
         assert_eq!(
             messages::history_v2(&pool, channel, None, None, 10).await?[0].seq,
             2
         );
         migrate(&pool).await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn version_six_upgrade_preserves_scopes(pool: PgPool) -> Result<()> {
+        crate::MIGRATOR.run_to(6, &pool).await?;
+        let community = Uuid::now_v7();
+        store::fixture_community(&pool, community, "local").await?;
+        let channel = Uuid::now_v7();
+        let scope = Uuid::now_v7();
+        let version: i64 = sqlx::query_scalar("INSERT INTO channels (id,community_id,name,access_mode) VALUES ($1,$2,'general','scoped') RETURNING version")
+            .bind(channel).bind(community).fetch_one(&pool).await?;
+        sqlx::query("INSERT INTO role_scopes (id,community_id,role_id,scope_type,scope_id,permissions) SELECT $1,community_id,id,'channel',$2,128 FROM roles WHERE community_id=$3 AND system_kind='user'")
+            .bind(scope).bind(channel).bind(community).execute(&pool).await?;
+        migrate(&pool).await?;
+        let preserved: (i64, String) = sqlx::query_as(
+            "SELECT version,access_mode FROM conversations WHERE id=$1 AND kind='channel'",
+        )
+        .bind(channel)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved, (version, "scoped".into()));
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT scope_id FROM role_scopes WHERE id=$1")
+                .bind(scope)
+                .fetch_one(&pool)
+                .await?,
+            channel
+        );
         Ok(())
     }
 
@@ -244,7 +291,7 @@ mod tests {
         // The tombstoned #general channel stays inaccessible: its deleted
         // history is not resurrected by the upgrade.
         let still_tombstoned: bool =
-            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM channels WHERE id = $1")
+            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM conversations WHERE id = $1")
                 .bind(channel)
                 .fetch_one(&pool)
                 .await?;
@@ -282,11 +329,11 @@ mod tests {
         .bind(community)
         .execute(&pool)
         .await?;
-        messages::send(&pool, channel, owner, "Legacy", Uuid::now_v7(), "original").await?;
+        seed_legacy_message(&pool, channel, owner).await?;
         migrate(&pool).await?;
         // The #general channel stays tombstoned: its deleted history is inaccessible.
         let still_tombstoned: bool =
-            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM channels WHERE id = $1")
+            sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM conversations WHERE id = $1")
                 .bind(channel)
                 .fetch_one(&pool)
                 .await?;
@@ -298,6 +345,7 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn constraints(pool: PgPool) -> Result<()> {
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conrelid IN ('messages'::regclass, 'message_sequences'::regclass)").fetch_one(&pool).await?, 0);
         let community = Uuid::now_v7();
         let other = Uuid::now_v7();
         store::fixture_community(&pool, community, "local").await?;

@@ -1,13 +1,12 @@
 use crate::{
     chat::Chat,
     store::{self, InviteIdentity, InviteOperation},
+    throttle::DirectLookupLimiter,
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::Arc,
 };
 
 use axum::{
@@ -28,12 +27,17 @@ pub struct AuthState {
     pub trusted_proxy: bool,
     chat: Chat,
     preview_limit: Arc<crate::throttle::Throttle>,
-    direct_limit: Arc<Mutex<HashMap<Uuid, VecDeque<Instant>>>>,
+    direct_lookup: Arc<DirectLookupLimiter>,
 }
 
 const SESSION_COOKIE_NAME: &str = "__Host-rc_session";
 
-pub fn router(auth: Auth, trusted_proxy: bool, chat: Chat) -> Router {
+pub fn router(
+    auth: Auth,
+    trusted_proxy: bool,
+    chat: Chat,
+    direct_lookup: Arc<DirectLookupLimiter>,
+) -> Router {
     Router::new()
         .route("/api/v1/auth/register", post(register))
         .route("/api/v1/auth/login", post(login))
@@ -74,7 +78,7 @@ pub fn router(auth: Auth, trusted_proxy: bool, chat: Chat) -> Router {
             trusted_proxy,
             chat,
             preview_limit: Arc::new(crate::throttle::Throttle::new(4096)),
-            direct_limit: Default::default(),
+            direct_lookup,
         })
 }
 
@@ -94,7 +98,7 @@ impl ApiError {
     }
 
     fn retry_after(mut self, seconds: u64) -> Self {
-        self.retry_after = Some(seconds);
+        self.retry_after = Some(seconds.saturating_mul(1000));
         self
     }
 
@@ -104,6 +108,12 @@ impl ApiError {
 
     fn rate_limited(retry_after: u64) -> Self {
         Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited").retry_after(retry_after)
+    }
+
+    fn rate_limited_ms(retry_after_ms: u64) -> Self {
+        let mut error = Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        error.retry_after = Some(retry_after_ms);
+        error
     }
 
     fn internal(error: impl std::fmt::Display) -> Self {
@@ -119,12 +129,12 @@ impl IntoResponse for ApiError {
             "message": self.code.replace('_', " "),
             "retryable": self.retry_after.is_some(),
         });
-        if let Some(seconds) = self.retry_after {
-            body["retry_after_ms"] = seconds.saturating_mul(1000).into();
+        if let Some(milliseconds) = self.retry_after {
+            body["retry_after_ms"] = milliseconds.into();
         }
         let mut response = (self.status, Json(body)).into_response();
-        if let Some(seconds) = self.retry_after
-            && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
+        if let Some(milliseconds) = self.retry_after
+            && let Ok(value) = HeaderValue::from_str(&milliseconds.div_ceil(1000).to_string())
         {
             response.headers_mut().insert(header::RETRY_AFTER, value);
         }
@@ -557,6 +567,12 @@ mod tests {
             body,
             json!({"code":"rate_limited", "message":"rate limited", "retryable":true, "retry_after_ms":3000})
         );
+
+        let response = ApiError::rate_limited_ms(1501).into_response();
+        assert_eq!(response.headers()[header::RETRY_AFTER], "2");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["retry_after_ms"], 1501);
     }
 }
 
@@ -682,34 +698,10 @@ async fn create_invite(
 }
 
 fn check_direct_limit(state: &AuthState, actor: Uuid) -> Result<(), ApiError> {
-    let now = Instant::now();
-    let window = Duration::from_secs(60);
-    let mut buckets = state.direct_limit.lock().unwrap();
-    buckets.retain(|_, attempts| {
-        attempts
-            .back()
-            .is_some_and(|t| now.duration_since(*t) < window)
-    });
-    if buckets.len() >= 4096 && !buckets.contains_key(&actor) {
-        return Err(ApiError::rate_limited(60));
-    }
-    let attempts = buckets.entry(actor).or_default();
-    while attempts
-        .front()
-        .is_some_and(|t| now.duration_since(*t) >= window)
-    {
-        attempts.pop_front();
-    }
-    if attempts.len() >= 10 {
-        return Err(ApiError::rate_limited(
-            window
-                .saturating_sub(now.duration_since(attempts[0]))
-                .as_secs()
-                .max(1),
-        ));
-    }
-    attempts.push_back(now);
-    Ok(())
+    state
+        .direct_lookup
+        .check_and_consume(actor, 1)
+        .map_err(ApiError::rate_limited_ms)
 }
 
 async fn list_invites(

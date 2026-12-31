@@ -1388,6 +1388,31 @@ mod tests {
             [channel, dm, group, thread, archived].into_iter().collect()
         );
         assert_eq!(snapshot_ids(peer).await, [channel].into_iter().collect());
+        // Revoking the parent hides the thread without deleting either marker.
+        sqlx::query("UPDATE conversations SET access_mode='scoped' WHERE id=$1")
+            .bind(channel)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot_ids(account).await,
+            [dm, group, archived].into_iter().collect()
+        );
+        let retained: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM read_states WHERE account_id=$1 AND conversation_id IN ($2,$3)",
+        )
+        .bind(account)
+        .bind(channel)
+        .bind(thread)
+        .fetch_one(&layer.pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, 2);
+        sqlx::query("UPDATE conversations SET access_mode='community' WHERE id=$1")
+            .bind(channel)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE conversation_participants SET deleted_at=now() WHERE conversation_id=$1 AND account_id=$2")
             .bind(group).bind(account).execute(&layer.pool).await.unwrap();
         sqlx::query("UPDATE conversations SET deleted_at=now() WHERE id=$1")
@@ -1399,11 +1424,28 @@ mod tests {
             snapshot_ids(account).await,
             [channel, dm, archived].into_iter().collect()
         );
-        sqlx::query("DELETE FROM conversations WHERE id=$1")
+        sqlx::query("UPDATE conversations SET deleted_at=now()-interval '31 days' WHERE id=$1")
             .bind(thread)
             .execute(&layer.pool)
             .await
             .unwrap();
+        let retained: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM read_states WHERE conversation_id=$1")
+                .bind(thread)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        assert_eq!(retained, 1);
+        store::purge_deleted(&layer.pool).await.unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1)"
+            )
+            .bind(thread)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap()
+        );
         assert!(
             !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM read_states WHERE conversation_id=$1)"
@@ -3515,6 +3557,75 @@ mod tests {
 
     #[sqlx::test(migrator = "MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
+    async fn send_failure_after_marker_write_rolls_back(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        assert!(matches!(
+            send(&layer, account, channel, Uuid::now_v7()).await,
+            RequestOutcome::Inserted { .. }
+        ));
+        let persisted = async || {
+            let marker: (i64,i64) = sqlx::query_as("SELECT read_seq,version FROM read_states WHERE account_id=$1 AND conversation_id=$2")
+                .bind(account).bind(channel).fetch_one(&layer.pool).await.unwrap();
+            let watermark: i64 = sqlx::query_scalar(
+                "SELECT last_sequence FROM message_sequences WHERE conversation_id=$1",
+            )
+            .bind(channel)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+            let messages: Value =
+                sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM messages m")
+                    .fetch_one(&layer.pool)
+                    .await
+                    .unwrap();
+            let dedup: Value = sqlx::query_scalar(
+                "SELECT jsonb_agg(to_jsonb(d) ORDER BY request_id) FROM request_dedup d",
+            )
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+            (marker, watermark, messages, dedup)
+        };
+        let before = persisted().await;
+        assert_eq!(before.0.0, 1);
+        assert_eq!(before.1, 1);
+        assert_eq!(count(&layer).await, (1, 1));
+        // The dedup response is updated only after the marker advances.
+        // Verify the uncommitted marker is visible to the trigger before failing.
+        sqlx::query("CREATE FUNCTION reject_send_response() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS (SELECT 1 FROM read_states WHERE account_id=NEW.account_id AND conversation_id=(NEW.response->>'conversation_id')::uuid AND read_seq=2) THEN RAISE EXCEPTION 'marker not advanced'; END IF; RAISE EXCEPTION 'injected failure after marker write'; END $$")
+            .execute(&layer.pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_send_response BEFORE UPDATE ON request_dedup FOR EACH ROW EXECUTE FUNCTION reject_send_response()")
+            .execute(&layer.pool).await.unwrap();
+        let mut bus = layer.events.subscribe();
+        let id = Uuid::now_v7();
+        let error = layer
+            .send_message(account, id, channel, "rollback".into())
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("injected failure after marker write"),
+            "{error:#}"
+        );
+        assert_eq!(persisted().await, before);
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM request_dedup WHERE request_id=$1)"
+            )
+            .bind(id)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap()
+        );
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
     async fn request_dedup_identical_replay_returns_original(pool: PgPool) {
         let (layer, account, channel) = setup(pool).await;
         let mut bus = layer.events.subscribe();
@@ -3523,6 +3634,19 @@ mod tests {
         else {
             panic!()
         };
+        let persisted_marker = async || {
+            sqlx::query_as::<_, (i64, i64)>("SELECT read_seq,version FROM read_states WHERE account_id=$1 AND conversation_id=$2")
+                .bind(account).bind(channel).fetch_one(&layer.pool).await.unwrap()
+        };
+        let before = persisted_marker().await;
+        assert_eq!(before.0, 1);
+        let marker = bus.try_recv().unwrap();
+        let event = bus.try_recv().unwrap();
+        assert_eq!(marker.message["version"], before.1);
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
         let RequestOutcome::Duplicate {
             response: replay, ..
         } = send(&layer, account, channel, id).await
@@ -3531,15 +3655,17 @@ mod tests {
         };
         assert_eq!(response, replay);
         assert_eq!(count(&layer).await, (1, 1));
-        let marker = bus.try_recv().unwrap();
+        assert_eq!(persisted_marker().await, before);
         assert_eq!(marker.message["kind"], "read_state_upserted");
-        let event = bus.try_recv().unwrap();
         assert_eq!(event.message["data"]["message_id"], response["message_id"]);
         assert_eq!(event.message["data"]["seq"], response["seq"]);
         assert_eq!(marker.xid, event.xid);
         assert_eq!(marker.audience, vec![account]);
         assert_eq!(marker.message["data"]["read_seq"], response["seq"]);
-        assert!(bus.try_recv().is_err());
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     #[sqlx::test(migrator = "MIGRATOR")]

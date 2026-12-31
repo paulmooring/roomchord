@@ -3113,12 +3113,13 @@ mod tests {
         let Slice2Client::Wss(client) = &mut device else {
             unreachable!()
         };
-        let ids: Vec<_> = (0..41).map(|_| Uuid::now_v7()).collect();
+        let ids: Vec<_> = (0..100).map(|_| Uuid::now_v7()).collect();
         // Queue the whole burst before reading responses. Only the first request
         // changes state, so at most one live event can interleave with replies.
         for id in &ids {
             send(client.as_mut(), json!({"type":"mark_read","request_id":id,"conversation_id":conversation,"read_seq":0})).await;
         }
+        let mut throttled = 0;
         for (index, id) in ids.iter().enumerate() {
             let reply = loop {
                 let frame = device.next().await;
@@ -3128,19 +3129,205 @@ mod tests {
                 break frame;
             };
             assert_eq!(reply["request_id"], json!(id));
-            if index < 40 {
+            if index < 40 || reply["type"] == "read_state_updated" {
                 assert_eq!(reply["type"], "read_state_updated", "{reply}");
             } else {
+                // Processing the burst can refill tokens between requests.
                 assert_eq!(reply["type"], "error", "{reply}");
                 assert_eq!(reply["code"], "rate_limited");
                 assert!(reply["retry_after_ms"].as_u64().is_some_and(|ms| ms > 0));
+                throttled += 1;
             }
         }
+        assert!(throttled > 0, "the burst never reached the rate limit");
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM request_dedup")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(rows, 0);
+    }
+
+    async fn read_state_group(pool: &PgPool, account: Uuid, peer: Uuid) -> Uuid {
+        let group = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind) VALUES ($1,'group_dm')")
+            .bind(group)
+            .execute(pool)
+            .await
+            .unwrap();
+        for participant in [account, peer] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES ($1,$2)",
+            )
+            .bind(group)
+            .bind(participant)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        group
+    }
+
+    async fn read_state_thread(chat: &Chat, account: Uuid, parent: Uuid) -> Uuid {
+        let request::RequestOutcome::Inserted { response, .. } = chat
+            .requests
+            .send_message(account, Uuid::now_v7(), parent, "parent".into())
+            .await
+            .unwrap()
+        else {
+            panic!("parent send failed");
+        };
+        let message: Uuid = serde_json::from_value(response["message_id"].clone()).unwrap();
+        let thread = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind,community_id,parent_id,parent_message_id,name) SELECT $1,'thread',community_id,id,$3,'Thread' FROM conversations WHERE id=$2")
+            .bind(thread).bind(parent).bind(message).execute(&chat.pool).await.unwrap();
+        assert!(matches!(
+            chat.requests
+                .send_message(account, Uuid::now_v7(), thread, "thread".into())
+                .await
+                .unwrap(),
+            request::RequestOutcome::Inserted { .. }
+        ));
+        thread
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn channel_revocation_drops_queued_and_snapshot_read_states(pool: PgPool) {
+        read_state_access_loss(pool, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn group_leave_drops_queued_and_snapshot_read_states(pool: PgPool) {
+        read_state_access_loss(pool, true).await;
+    }
+
+    async fn read_state_access_loss(pool: PgPool, group: bool) {
+        let (mut chat, account, channel) = history_fixture(pool.clone()).await;
+        let parent = if group {
+            let peer = Uuid::now_v7();
+            sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Peer')")
+                .bind(peer)
+                .execute(&pool)
+                .await
+                .unwrap();
+            read_state_group(&pool, account, peer).await
+        } else {
+            channel
+        };
+        let thread = read_state_thread(&chat, account, parent).await;
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let snapshot_gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let chunk_gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (stages, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        chat.stages = Some(stages);
+        chat.snapshot_gate = Some(snapshot_gate.clone());
+        chat.chunk_gate = Some(chunk_gate.clone());
+
+        // Confirm the pre-revocation snapshot has a marker-only chunk for both targets.
+        let (mut tx, _) = snapshot::begin(&pool).await.unwrap();
+        let frames = snapshot::build(&mut tx, account).await.unwrap();
+        tx.commit().await.unwrap();
+        let marker_chunk = frames
+            .iter()
+            .find_map(|frame| match frame {
+                ServerMessage::SnapshotChunk { index, lists, .. }
+                    if !lists.read_states.is_empty() =>
+                {
+                    Some((index, lists))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(*marker_chunk.0 >= 1);
+        assert!(marker_chunk.1.conversations.is_empty());
+        assert_eq!(
+            marker_chunk
+                .1
+                .read_states
+                .iter()
+                .map(|row| row.conversation_id)
+                .collect::<std::collections::HashSet<_>>(),
+            [parent, thread].into_iter().collect()
+        );
+
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        wait_stage(&mut observed, "snapshot").await;
+        // Both committed marker events are queued while the snapshot is paused.
+        for target in [parent, thread] {
+            assert!(matches!(
+                chat.requests
+                    .send_message(account, Uuid::now_v7(), target, "queued".into())
+                    .await
+                    .unwrap(),
+                request::RequestOutcome::Inserted { .. }
+            ));
+            wait_stage(&mut observed, "buffered").await;
+            wait_stage(&mut observed, "buffered").await;
+        }
+        snapshot_gate.add_permits(1);
+        let begin = client.next().await;
+        assert_eq!(begin["type"], "snapshot_begin");
+        let first = client.next().await;
+        assert_eq!(first["type"], "snapshot_chunk");
+        assert!(first.get("read_states").is_none());
+        wait_stage(&mut observed, "second_chunk").await;
+        if group {
+            let outcome = chat
+                .requests
+                .handle_dm(
+                    chat.access.clone(),
+                    account,
+                    ClientMessage::LeaveGroupDm {
+                        request_id: Uuid::now_v7(),
+                        conversation_id: parent,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, request::RequestOutcome::Inserted { response, .. } if response["type"] == "group_dm_left")
+            );
+        } else {
+            change_access(&chat, account, parent, false).await;
+        }
+        chunk_gate.add_permits(1);
+        let aborted = client.next().await;
+        assert_eq!(aborted["type"], "snapshot_aborted");
+        assert_eq!(aborted["snapshot_id"], begin["snapshot_id"]);
+        wait_stage(&mut observed, "snapshot").await;
+        snapshot_gate.add_permits(1);
+        loop {
+            let frame = client.next().await;
+            assert_ne!(frame["type"], "event");
+            assert!(frame.get("read_states").is_none(), "{frame}");
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+        }
+        let ping = Uuid::now_v7();
+        client
+            .request(json!({"type":"ping","request_id":ping}))
+            .await;
+        assert_eq!(
+            client.next().await,
+            json!({"type":"pong","request_id":ping})
+        );
+        assert!(
+            timeout(Duration::from_millis(200), client.next())
+                .await
+                .is_err()
+        );
+        let retained: Vec<i64> = sqlx::query_scalar(
+            "SELECT read_seq FROM read_states WHERE account_id=$1 AND conversation_id IN ($2,$3)",
+        )
+        .bind(account)
+        .bind(parent)
+        .bind(thread)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, vec![2, 2]);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -3155,6 +3342,8 @@ mod tests {
             .unwrap();
         sqlx::query("INSERT INTO community_members(community_id,account_id) SELECT community_id,$2 FROM conversations WHERE id=$1")
             .bind(conversation).bind(peer).execute(&pool).await.unwrap();
+        let group = read_state_group(&pool, account, peer).await;
+        let thread = read_state_thread(&chat, account, group).await;
         let mut devices = Vec::new();
         let mut reducer = v2::SnapshotReducer::default();
         let unread = |reducer: &v2::SnapshotReducer| {
@@ -3244,6 +3433,17 @@ mod tests {
         assert_eq!(reducer.state.last_seq(conversation), Some(1));
         assert_eq!(unread(&reducer), 0);
         assert_eq!(devices[2].next().await["kind"], "message_created");
+        let expected: Vec<(Uuid,i64,i64)> = sqlx::query_as("SELECT conversation_id,read_seq,version FROM read_states WHERE account_id=$1 ORDER BY conversation_id")
+            .bind(account).fetch_all(&pool).await.unwrap();
+        assert_eq!(expected.len(), 3);
+        assert!(expected.iter().all(|(_, seq, _)| *seq == 1));
+        assert_eq!(
+            expected
+                .iter()
+                .map(|(id, _, _)| *id)
+                .collect::<std::collections::HashSet<_>>(),
+            [conversation, group, thread].into_iter().collect()
+        );
         let (_, ticket) = wt_ticket(&chat, account, 3600).await;
         let mut reconnected = Slice2Client::connect(chat.clone(), &ticket, false).await;
         let mut markers = Vec::new();
@@ -3256,7 +3456,16 @@ mod tests {
                 markers.extend(rows.iter().cloned());
             }
         }
-        assert_eq!(markers, vec![marker["data"].clone()]);
+        assert!(markers.contains(&marker["data"]));
+        let mut restored: Vec<(Uuid, i64, i64)> = markers
+            .into_iter()
+            .map(|value| {
+                let row: v2::ReadState = serde_json::from_value(value).unwrap();
+                (row.conversation_id, row.read_seq, row.version)
+            })
+            .collect();
+        restored.sort_unstable_by_key(|row| row.0);
+        assert_eq!(restored, expected);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -5702,5 +5911,58 @@ mod tests {
             Some(2),
         );
         assert_eq!(chat.history_cache.max_seq(channel), Some(3));
+    }
+
+    #[test]
+    fn allows_lists_unit_filters_read_states_by_parent_visibility() {
+        use std::collections::{HashMap, HashSet};
+
+        let account = Uuid::now_v7();
+        let parent = Uuid::now_v7();
+        let revoked_parent = Uuid::now_v7();
+        let visible_conv = Uuid::now_v7();
+        let revoked_conv = Uuid::now_v7();
+        let unmapped_conv = Uuid::now_v7();
+
+        let mut state = access::AccessState::default();
+        state.visible_conversation_ids = HashSet::from([parent]);
+
+        // Positive: read_state whose conversation's parent is visible.
+        {
+            let mut lists = v2::SnapshotLists::default();
+            lists.read_states.push(v2::ReadState {
+                conversation_id: visible_conv,
+                read_seq: 1,
+                version: 1,
+            });
+            let mut conversation_access = HashMap::new();
+            conversation_access.insert(visible_conv, parent);
+            assert!(allows_lists(&state, account, &lists, &conversation_access));
+        }
+
+        // Negative: read_state whose conversation's parent is not visible.
+        {
+            let mut lists = v2::SnapshotLists::default();
+            lists.read_states.push(v2::ReadState {
+                conversation_id: revoked_conv,
+                read_seq: 1,
+                version: 1,
+            });
+            let mut conversation_access = HashMap::new();
+            conversation_access.insert(revoked_conv, revoked_parent);
+            assert!(!allows_lists(&state, account, &lists, &conversation_access));
+        }
+
+        // Negative: read_state whose target is not in conversation_access (unmapped).
+        {
+            let mut lists = v2::SnapshotLists::default();
+            lists.read_states.push(v2::ReadState {
+                conversation_id: unmapped_conv,
+                read_seq: 1,
+                version: 1,
+            });
+            let conversation_access: HashMap<Uuid, Uuid> = HashMap::new();
+            assert!(!allows_lists(&state, account, &lists, &conversation_access));
+        }
     }
 }

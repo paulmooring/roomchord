@@ -6,6 +6,7 @@ use crate::{
 use anyhow::Result;
 use chat_core::v2::{ErrorCode, ReadState, ServerMessage};
 use serde_json::json;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 impl RequestLayer {
@@ -82,19 +83,7 @@ impl RequestLayer {
         }
         let effective_seq =
             requested_seq.clamp(0, messages::last_seq(&mut tx, conversation).await?);
-        let updated: Option<(i64, i64)> = sqlx::query_as(
-            "INSERT INTO read_states (account_id, conversation_id, read_seq) VALUES ($1,$2,$3)
-             ON CONFLICT (account_id, conversation_id) DO UPDATE
-             SET read_seq = GREATEST(read_states.read_seq, EXCLUDED.read_seq),
-                 version = nextval('entity_version_seq')
-             WHERE read_states.read_seq < EXCLUDED.read_seq
-             RETURNING read_seq, version",
-        )
-        .bind(account)
-        .bind(conversation)
-        .bind(effective_seq)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let updated = advance(&mut tx, account, conversation, effective_seq).await?;
         let (read_seq, version) = match updated {
             Some(row) => row,
             None => sqlx::query_as(
@@ -115,18 +104,9 @@ impl RequestLayer {
                     .await;
                 return Err(err.into());
             }
-            let _ = self.events.send(BusEvent {
-                xid,
-                audience: vec![account],
-                routing: Audience::ReadState { conversation, access: parent, owner: account },
-                message: json!({
-                    "type": "event",
-                    "kind": "read_state_upserted",
-                    "entity": {"type": "read_state", "key": {"account_id": account, "conversation_id": conversation}},
-                    "version": version,
-                    "data": ReadState { conversation_id: conversation, read_seq, version },
-                }),
-            });
+            let _ = self
+                .events
+                .send(event(xid, account, conversation, parent, read_seq, version));
         } else {
             tx.commit().await?;
         }
@@ -136,5 +116,52 @@ impl RequestLayer {
             read_seq,
             version,
         })
+    }
+}
+
+pub(super) async fn advance(
+    tx: &mut Transaction<'_, Postgres>,
+    account: Uuid,
+    conversation: Uuid,
+    read_seq: i64,
+) -> Result<Option<(i64, i64)>> {
+    Ok(sqlx::query_as(
+        "INSERT INTO read_states (account_id, conversation_id, read_seq) VALUES ($1,$2,$3)
+             ON CONFLICT (account_id, conversation_id) DO UPDATE
+             SET read_seq = GREATEST(read_states.read_seq, EXCLUDED.read_seq),
+                 version = nextval('entity_version_seq')
+             WHERE read_states.read_seq < EXCLUDED.read_seq
+             RETURNING read_seq, version",
+    )
+    .bind(account)
+    .bind(conversation)
+    .bind(read_seq)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+pub(super) fn event(
+    xid: u64,
+    account: Uuid,
+    conversation: Uuid,
+    parent: Uuid,
+    read_seq: i64,
+    version: i64,
+) -> BusEvent {
+    BusEvent {
+        xid,
+        audience: vec![account],
+        routing: Audience::ReadState {
+            conversation,
+            access: parent,
+            owner: account,
+        },
+        message: json!({
+            "type": "event",
+            "kind": "read_state_upserted",
+            "entity": {"type": "read_state", "key": {"account_id": account, "conversation_id": conversation}},
+            "version": version,
+            "data": ReadState { conversation_id: conversation, read_seq, version },
+        }),
     }
 }

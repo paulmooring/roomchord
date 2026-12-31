@@ -442,6 +442,7 @@ impl RequestLayer {
             channel_id: target,
         };
         let message = op(&mut tx, &access, &body).await?;
+        let updated = read_state::advance(&mut tx, account, target, message.seq).await?;
         let response = serde_json::to_value(ServerMessage::Ack {
             request_id,
             message_id: message.message_id,
@@ -475,6 +476,12 @@ impl RequestLayer {
             self.cache.insert_messages(target, vec![message]);
         } else {
             self.cache.update_last_seq(target, message.seq);
+        }
+        // Publish the private marker before advancing the watermark on other devices.
+        if let Some((read_seq, version)) = updated {
+            let _ = self.events.send(read_state::event(
+                xid, account, target, parent, read_seq, version,
+            ));
         }
         let _ = self.events.send(BusEvent {
             xid,
@@ -932,12 +939,21 @@ mod tests {
                 .await?,
             RequestOutcome::Inserted { .. }
         ));
-        bus.recv().await?;
+        assert_eq!(bus.recv().await?.message["kind"], "read_state_upserted");
+        assert_eq!(bus.recv().await?.message["kind"], "message_created");
+        let marker = bus.recv().await?;
         let event = bus.recv().await?;
         assert!(
             matches!(event.routing, super::super::snapshot::Audience::Conversation { entity, access } if entity == thread && access == parent)
         );
         assert_eq!(event.audience.len(), 2);
+        assert_eq!(marker.xid, event.xid);
+        assert_eq!(marker.audience, vec![actor]);
+        assert!(
+            matches!(marker.routing, super::super::snapshot::Audience::ReadState { conversation, access, owner } if conversation == thread && access == parent && owner == actor)
+        );
+        assert_eq!(marker.message["data"]["read_seq"], 1);
+
         assert!(matches!(
             layer
                 .send_message(actor, id, thread, "reply".into())
@@ -1159,6 +1175,10 @@ mod tests {
         assert_eq!(event.message["version"], initial_version);
 
         send(&layer, peer, channel, Uuid::now_v7()).await;
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.audience, vec![peer]);
+        assert_eq!(event.message["kind"], "read_state_upserted");
+        assert_eq!(event.message["data"]["read_seq"], 1);
         assert_eq!(
             events.try_recv().unwrap().message["kind"],
             "message_created"
@@ -1218,7 +1238,7 @@ mod tests {
             .fetch_one(&layer.pool)
             .await
             .unwrap();
-        assert_eq!(rows, 1);
+        assert_eq!(rows, 2);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -1334,6 +1354,65 @@ mod tests {
                 "expected forbidden for {conversation}: {reply:?}"
             );
         }
+        for conversation in [hidden, deleted] {
+            sqlx::query(
+                "INSERT INTO read_states(account_id,conversation_id,read_seq) VALUES ($1,$2,0)",
+            )
+            .bind(account)
+            .bind(conversation)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        }
+        layer
+            .mark_read(peer, Uuid::now_v7(), channel, 0)
+            .await
+            .unwrap();
+        let snapshot_ids = async |account| {
+            let (mut tx, _) = super::super::snapshot::begin(&layer.pool).await.unwrap();
+            let frames = super::super::snapshot::build(&mut tx, account)
+                .await
+                .unwrap();
+            frames
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::SnapshotChunk { lists, .. } => Some(lists.read_states),
+                    _ => None,
+                })
+                .flatten()
+                .map(|state| state.conversation_id)
+                .collect::<std::collections::HashSet<_>>()
+        };
+        assert_eq!(
+            snapshot_ids(account).await,
+            [channel, dm, group, thread, archived].into_iter().collect()
+        );
+        assert_eq!(snapshot_ids(peer).await, [channel].into_iter().collect());
+        sqlx::query("UPDATE conversation_participants SET deleted_at=now() WHERE conversation_id=$1 AND account_id=$2")
+            .bind(group).bind(account).execute(&layer.pool).await.unwrap();
+        sqlx::query("UPDATE conversations SET deleted_at=now() WHERE id=$1")
+            .bind(thread)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot_ids(account).await,
+            [channel, dm, archived].into_iter().collect()
+        );
+        sqlx::query("DELETE FROM conversations WHERE id=$1")
+            .bind(thread)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM read_states WHERE conversation_id=$1)"
+            )
+            .bind(thread)
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap()
+        );
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -3282,9 +3361,23 @@ mod tests {
         })
         .await
         .unwrap();
+        let marker: (i64, i64) = sqlx::query_as(
+            "SELECT read_seq, version FROM read_states WHERE account_id=$1 AND conversation_id=$2",
+        )
+        .bind(account)
+        .bind(channel)
+        .fetch_one(&layer.pool)
+        .await
+        .unwrap();
+        assert_eq!(marker.0, 1);
         caller.abort();
         assert!(caller.await.unwrap_err().is_cancelled());
         gate.add_permits(1);
+        let read_event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_event.message["kind"], "read_state_upserted");
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
             .await
             .unwrap()
@@ -3293,6 +3386,16 @@ mod tests {
         assert!(matches!(
             send(&layer, account, channel, id).await,
             RequestOutcome::Duplicate { .. }
+        ));
+        assert_eq!(read_event.xid, event.xid);
+        assert_eq!(read_event.audience, vec![account]);
+        assert_eq!(
+            read_event.message["data"],
+            json!({"conversation_id":channel,"read_seq":1,"version":marker.1})
+        );
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
         ));
         assert_eq!(count(&layer).await, (1, 1));
     }
@@ -3428,9 +3531,14 @@ mod tests {
         };
         assert_eq!(response, replay);
         assert_eq!(count(&layer).await, (1, 1));
+        let marker = bus.try_recv().unwrap();
+        assert_eq!(marker.message["kind"], "read_state_upserted");
         let event = bus.try_recv().unwrap();
         assert_eq!(event.message["data"]["message_id"], response["message_id"]);
         assert_eq!(event.message["data"]["seq"], response["seq"]);
+        assert_eq!(marker.xid, event.xid);
+        assert_eq!(marker.audience, vec![account]);
+        assert_eq!(marker.message["data"]["read_seq"], response["seq"]);
         assert!(bus.try_recv().is_err());
     }
 
@@ -3455,7 +3563,11 @@ mod tests {
             )
         ));
         assert_eq!(count(&layer).await, (1, 1));
-        assert!(bus.try_recv().is_ok());
+        assert_eq!(
+            bus.try_recv().unwrap().message["kind"],
+            "read_state_upserted"
+        );
+        assert_eq!(bus.try_recv().unwrap().message["kind"], "message_created");
         assert!(bus.try_recv().is_err());
     }
 

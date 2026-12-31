@@ -154,3 +154,11 @@ On macOS arm64, formatting, locked workspace check, locked all-target Clippy wit
 S1 review follow-up: UUIDv7 request validation runs before target resolution. A WebSocket regression closes the database pool after the snapshot and verifies correlated `bad_request` replies for non-v7 read-state, history, and category requests. The read-state migration no longer installs an update-version trigger, and the integration test verifies sequence consumption for the conditional upsert. The design uses `read_state_upserted` for bus events and `read_state_updated` for replies. All six locked acceptance checks passed on macOS arm64 using PostgreSQL 15.20 and `RUST_TEST_THREADS=4` for the test suites (89 regular and 118 ignored tests passed).
 
 S1 blocking fixture fix: `slice2_private_event_routing` now includes matching integer versions in the read-state event envelope and payload. All six acceptance checks passed again on macOS arm64 using PostgreSQL 15.20 and `RUST_TEST_THREADS=4` (89 regular and 123 ignored workspace tests passed).
+
+### 2026-12-31 · Spec 007 slice S2
+
+Self-send advances the sender's read marker in the message transaction and publishes the private versioned event after commit. Snapshots project only the account's read markers for visible conversations, including threads of visible parents. The snapshot write barrier resolves read markers through the snapshot's conversation-to-parent mapping. Regression coverage exercises atomic commit, dedup retries, private live routing and reconnect, access loss, and hard-purge cascade.
+
+All six locked acceptance checks passed on macOS arm64 with an isolated PostgreSQL 15.20 UTF-8 cluster and `RUST_TEST_THREADS=4` (89 regular and 123 ignored tests). A shared test database collision during an earlier run was resolved by using the isolated cluster.
+
+S2 blocking review fix: the private read marker now precedes `message_created` on the event bus. The cross-device WebSocket integration test applies both frames to the Rust snapshot reducer and verifies zero unread messages after each frame. All six acceptance checks passed again on macOS arm64 against local PostgreSQL 15.20 with `RUST_TEST_THREADS=4` (89 regular and 123 ignored tests passed).

@@ -2,7 +2,7 @@ use super::*;
 use backpressure::{Backpressure, OutboundItem};
 use chat_core::v2::{self, ClientMessage, ErrorCode, Limits, Peer, ProtocolError, ServerMessage};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout_at};
 
@@ -487,6 +487,7 @@ async fn run_session(
         let mut builder = Box::pin(start_snapshot(chat, session.account_id));
         let mut visibility = None;
         let mut frames = VecDeque::new();
+        let mut conversation_access = HashMap::new();
         let mut active_snapshot = None;
         loop {
             tokio::select! {
@@ -634,6 +635,11 @@ async fn run_session(
                 result = &mut builder, if visibility.is_none() => {
                     let (window, snapshot_frames) = result?;
                     visibility = Some(window);
+                    for frame in &snapshot_frames {
+                        if let ServerMessage::SnapshotChunk { lists, .. } = frame {
+                            conversation_access.extend(lists.conversations.iter().map(|item| (item.id, item.parent_id.unwrap_or(item.id))));
+                        }
+                    }
                     frames = snapshot_frames.into();
                 }
                 _ = std::future::ready(()), if !frames.is_empty() => {
@@ -660,7 +666,7 @@ async fn run_session(
                     }
                     let frame = frames.pop_front().unwrap();
                     if let ServerMessage::SnapshotChunk { lists, .. } = &frame
-                        && !allows_lists(&state, session.account_id, lists) {
+                        && !allows_lists(&state, session.account_id, lists, &conversation_access) {
                             drop(state);
                             rebuilds += 1;
                             if rebuilds >= 3 { return Ok(Some(ErrorCode::Internal)); }
@@ -858,7 +864,12 @@ fn allows_event(
     }
 }
 
-fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::SnapshotLists) -> bool {
+fn allows_lists(
+    state: &access::AccessState,
+    account: Uuid,
+    lists: &v2::SnapshotLists,
+    conversation_access: &HashMap<Uuid, Uuid>,
+) -> bool {
     let member = |id| state.community_permissions.contains_key(&id);
     let visible = |id| state.visible_conversation_ids.contains(&id);
     lists.communities.iter().all(|item| member(item.id))
@@ -866,7 +877,10 @@ fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::Snapshot
             .categories
             .iter()
             .all(|item| member(item.community_id))
-        && lists.conversations.iter().all(|item| visible(item.parent_id.unwrap_or(item.id)))
+        && lists
+            .conversations
+            .iter()
+            .all(|item| visible(item.parent_id.unwrap_or(item.id)))
         && lists
             .users
             .iter()
@@ -887,10 +901,15 @@ fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::Snapshot
                     .get(&item.community_id)
                     .is_some_and(|mask| mask & crate::rbac::APPROVE_MEMBERS != 0)
         })
-        && lists.participants.iter().all(|item| visible(item.conversation_id) &&
-            (item.account_id == account || state.peers.contains(&item.account_id)))
-        // No producer in this slice can supply private read-state owner metadata.
-        && lists.read_states.is_empty()
+        && lists.participants.iter().all(|item| {
+            visible(item.conversation_id)
+                && (item.account_id == account || state.peers.contains(&item.account_id))
+        })
+        && lists.read_states.iter().all(|item| {
+            conversation_access
+                .get(&item.conversation_id)
+                .is_some_and(|&parent| visible(parent))
+        })
 }
 
 enum ResponseWriter<'a, 'b> {
@@ -2664,6 +2683,7 @@ mod tests {
             .send_message(account, id, channel, "private".into())
             .await
             .unwrap();
+        assert_eq!(response(&mut client).await["kind"], "read_state_upserted");
         assert_eq!(response(&mut client).await["kind"], "message_created");
         change_access(&chat, account, channel, false).await;
         assert_eq!(response(&mut client).await["kind"], "resync_required");
@@ -2902,7 +2922,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!allows_lists(&state, account, &lists));
+        assert!(!allows_lists(&state, account, &lists, &HashMap::new()));
     }
 
     #[test]
@@ -3136,10 +3156,35 @@ mod tests {
         sqlx::query("INSERT INTO community_members(community_id,account_id) SELECT community_id,$2 FROM conversations WHERE id=$1")
             .bind(conversation).bind(peer).execute(&pool).await.unwrap();
         let mut devices = Vec::new();
+        let mut reducer = v2::SnapshotReducer::default();
+        let unread = |reducer: &v2::SnapshotReducer| {
+            let read_seq = reducer
+                .state
+                .entities()
+                .find_map(|(kind, data)| {
+                    (kind == "read_state" && data["conversation_id"] == json!(conversation))
+                        .then(|| data["read_seq"].as_i64().unwrap())
+                })
+                .unwrap_or(0);
+            (reducer.state.last_seq(conversation).unwrap() - read_seq).max(0)
+        };
         for owner in [account, account, peer] {
             let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
             let mut device = Slice2Client::connect(chat.clone(), &ticket, false).await;
-            device.finish_snapshot().await;
+            if devices.len() == 1 {
+                loop {
+                    let frame = device.next().await;
+                    let done = frame["type"] == "snapshot_end";
+                    reducer
+                        .receive(serde_json::from_value(frame).unwrap())
+                        .unwrap();
+                    if done {
+                        break;
+                    }
+                }
+            } else {
+                device.finish_snapshot().await;
+            }
             devices.push(device);
         }
         let mut bus = chat.events.subscribe();
@@ -3159,6 +3204,10 @@ mod tests {
         assert_eq!(event.message["kind"], "read_state_upserted");
         let live = devices[1].next().await;
         assert_eq!(live, event.message);
+        reducer
+            .receive(serde_json::from_value(live.clone()).unwrap())
+            .unwrap();
+        assert_eq!(unread(&reducer), 0);
         assert_eq!(live["data"]["conversation_id"], json!(conversation));
         // Confirm C remains responsive, then watch for any delayed private event.
         let ping = Uuid::now_v7();
@@ -3173,6 +3222,41 @@ mod tests {
                 .await
                 .is_err()
         );
+        let request_id = Uuid::now_v7();
+        let ack = mutation_reply(&mut devices[0], json!({"type":"send_message","request_id":request_id,"conversation_id":conversation,"body":"self-send"})).await;
+        assert_eq!(ack["type"], "ack");
+        let marker = devices[1].next().await;
+        reducer
+            .receive(serde_json::from_value(marker.clone()).unwrap())
+            .unwrap();
+        assert_eq!(
+            unread(&reducer),
+            0,
+            "own send must never light up the unread badge"
+        );
+        assert_eq!(marker["kind"], "read_state_upserted");
+        assert_eq!(marker["data"]["read_seq"], 1);
+        let message = devices[1].next().await;
+        assert_eq!(message["kind"], "message_created");
+        reducer
+            .receive(serde_json::from_value(message).unwrap())
+            .unwrap();
+        assert_eq!(reducer.state.last_seq(conversation), Some(1));
+        assert_eq!(unread(&reducer), 0);
+        assert_eq!(devices[2].next().await["kind"], "message_created");
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut reconnected = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        let mut markers = Vec::new();
+        loop {
+            let frame = reconnected.next().await;
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+            if let Some(rows) = frame["read_states"].as_array() {
+                markers.extend(rows.iter().cloned());
+            }
+        }
+        assert_eq!(markers, vec![marker["data"].clone()]);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -3379,6 +3463,7 @@ mod tests {
                 // saw neither private request event on its control writer.
                 assert_eq!(mutation_reply(&mut reviewer,json!({"type":"send_message","request_id":Uuid::now_v7(),"conversation_id":channel,"body":"visible"})).await["type"],"ack");
                 assert_eq!(user.next().await["kind"], "message_created");
+                assert_eq!(reviewer.next().await["kind"], "read_state_upserted");
                 assert_eq!(reviewer.next().await["kind"], "message_created");
                 assert_eq!(moderator.next().await["kind"], "message_created");
                 // The outsider's own later event fences both earlier private
@@ -4416,6 +4501,7 @@ mod tests {
                 .await?,
             request::RequestOutcome::Inserted { .. }
         ));
+        assert_eq!(initial.next().await["kind"], "read_state_upserted");
         let event = initial.next().await;
         assert_eq!(event["kind"], "message_created");
         assert_eq!(event["data"]["body"], "visible scoped message");

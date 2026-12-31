@@ -148,6 +148,21 @@ pub(super) async fn build(
             last_seq,
         });
     }
+    let rows: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT conversation_id, read_seq, version FROM read_states
+         WHERE account_id = $1 AND conversation_id = ANY($2) ORDER BY conversation_id",
+    )
+    .bind(account_id)
+    .bind(&conversation_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (conversation_id, read_seq, version) in rows {
+        lists.read_states.push(v2::ReadState {
+            conversation_id,
+            read_seq,
+            version,
+        });
+    }
     let rows: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(
         "SELECT cp.conversation_id, cp.account_id, cp.version
          FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id JOIN accounts a ON a.id = cp.account_id

@@ -115,6 +115,23 @@ fn stage(_chat: &Chat, name: &'static str) {
     }
 }
 
+// Observe the exact pending frame before taking the access read lock.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct ReadStateHandoff {
+    observed: tokio::sync::mpsc::UnboundedSender<Value>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+#[cfg(test)]
+impl ReadStateHandoff {
+    async fn pause(&self, frame: Value) -> Result<()> {
+        self.observed.send(frame)?;
+        self.release.acquire().await?.forget();
+        Ok(())
+    }
+}
+
 pub(crate) enum Inbound {
     Json(Value),
     Error(ErrorCode, bool, Option<Uuid>),
@@ -650,6 +667,13 @@ async fn run_session(
                         stage(chat, "second_chunk");
                         let _permit = gate.acquire().await?;
                     }
+                    #[cfg(test)]
+                    if let Some(gate) = &chat.snapshot_marker_gate
+                        && let Some(frame @ ServerMessage::SnapshotChunk { lists, .. }) = frames.front()
+                        && !lists.read_states.is_empty()
+                    {
+                        gate.pause(serde_json::to_value(frame)?).await?;
+                    }
                     let state = entry.read().await?;
                     if state.epoch != epoch {
                         drop(state);
@@ -690,6 +714,12 @@ async fn run_session(
                 }
                 _ = std::future::ready(()), if coordinator.has_live_events() => {
                     let item = coordinator.pop().unwrap();
+                    #[cfg(test)]
+                    if let Some(gate) = &chat.live_marker_gate
+                        && matches!(item.routing, snapshot::Audience::ReadState { .. })
+                    {
+                        gate.pause(serde_json::from_slice(&item.encoded)?).await?;
+                    }
                     let state = entry.read().await?;
                     let event: Value = serde_json::from_slice(&item.encoded)?;
                     if state.epoch == epoch && !visibility.as_ref().unwrap().visible(item.xid)
@@ -3192,18 +3222,18 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
-    async fn channel_revocation_drops_queued_and_snapshot_read_states(pool: PgPool) {
-        read_state_access_loss(pool, false).await;
+    async fn channel_revocation_drops_snapshot_read_states(pool: PgPool) {
+        snapshot_read_state_access_loss(pool, false).await;
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     #[ignore = "requires the local PostgreSQL test database"]
-    async fn group_leave_drops_queued_and_snapshot_read_states(pool: PgPool) {
-        read_state_access_loss(pool, true).await;
+    async fn group_leave_drops_snapshot_read_states(pool: PgPool) {
+        snapshot_read_state_access_loss(pool, true).await;
     }
 
-    async fn read_state_access_loss(pool: PgPool, group: bool) {
-        let (mut chat, account, channel) = history_fixture(pool.clone()).await;
+    async fn read_state_access_fixture(pool: PgPool, group: bool) -> (Chat, Uuid, Uuid, Uuid) {
+        let (chat, account, channel) = history_fixture(pool.clone()).await;
         let parent = if group {
             let peer = Uuid::now_v7();
             sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Peer')")
@@ -3216,62 +3246,10 @@ mod tests {
             channel
         };
         let thread = read_state_thread(&chat, account, parent).await;
-        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
-        let snapshot_gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let chunk_gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let (stages, mut observed) = tokio::sync::mpsc::unbounded_channel();
-        chat.stages = Some(stages);
-        chat.snapshot_gate = Some(snapshot_gate.clone());
-        chat.chunk_gate = Some(chunk_gate.clone());
+        (chat, account, parent, thread)
+    }
 
-        // Confirm the pre-revocation snapshot has a marker-only chunk for both targets.
-        let (mut tx, _) = snapshot::begin(&pool).await.unwrap();
-        let frames = snapshot::build(&mut tx, account).await.unwrap();
-        tx.commit().await.unwrap();
-        let marker_chunk = frames
-            .iter()
-            .find_map(|frame| match frame {
-                ServerMessage::SnapshotChunk { index, lists, .. }
-                    if !lists.read_states.is_empty() =>
-                {
-                    Some((index, lists))
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!(*marker_chunk.0 >= 1);
-        assert!(marker_chunk.1.conversations.is_empty());
-        assert_eq!(
-            marker_chunk
-                .1
-                .read_states
-                .iter()
-                .map(|row| row.conversation_id)
-                .collect::<std::collections::HashSet<_>>(),
-            [parent, thread].into_iter().collect()
-        );
-
-        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
-        wait_stage(&mut observed, "snapshot").await;
-        // Both committed marker events are queued while the snapshot is paused.
-        for target in [parent, thread] {
-            assert!(matches!(
-                chat.requests
-                    .send_message(account, Uuid::now_v7(), target, "queued".into())
-                    .await
-                    .unwrap(),
-                request::RequestOutcome::Inserted { .. }
-            ));
-            wait_stage(&mut observed, "buffered").await;
-            wait_stage(&mut observed, "buffered").await;
-        }
-        snapshot_gate.add_permits(1);
-        let begin = client.next().await;
-        assert_eq!(begin["type"], "snapshot_begin");
-        let first = client.next().await;
-        assert_eq!(first["type"], "snapshot_chunk");
-        assert!(first.get("read_states").is_none());
-        wait_stage(&mut observed, "second_chunk").await;
+    async fn revoke_read_state_access(chat: &Chat, account: Uuid, parent: Uuid, group: bool) {
         if group {
             let outcome = chat
                 .requests
@@ -3289,21 +3267,47 @@ mod tests {
                 matches!(outcome, request::RequestOutcome::Inserted { response, .. } if response["type"] == "group_dm_left")
             );
         } else {
-            change_access(&chat, account, parent, false).await;
+            change_access(chat, account, parent, false).await;
         }
-        chunk_gate.add_permits(1);
-        let aborted = client.next().await;
-        assert_eq!(aborted["type"], "snapshot_aborted");
-        assert_eq!(aborted["snapshot_id"], begin["snapshot_id"]);
-        wait_stage(&mut observed, "snapshot").await;
-        snapshot_gate.add_permits(1);
+    }
+
+    fn read_state_handoff() -> (
+        ReadStateHandoff,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let (observed, receiver) = tokio::sync::mpsc::unbounded_channel();
+        (
+            ReadStateHandoff {
+                observed,
+                release: Arc::new(tokio::sync::Semaphore::new(0)),
+            },
+            receiver,
+        )
+    }
+
+    async fn pending_marker(observed: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
+        timeout(Duration::from_secs(10), observed.recv())
+            .await
+            .expect("read-state handoff was never reached")
+            .unwrap()
+    }
+
+    async fn stored_read_states(pool: &PgPool, account: Uuid) -> Vec<(Uuid, i64, i64)> {
+        sqlx::query_as("SELECT conversation_id,read_seq,version FROM read_states WHERE account_id=$1 ORDER BY conversation_id")
+            .bind(account).fetch_all(pool).await.unwrap()
+    }
+
+    async fn assert_marker_free_snapshot(client: &mut Slice2Client) {
+        let begin = client.next().await;
+        assert_eq!(begin["type"], "snapshot_begin");
         loop {
             let frame = client.next().await;
-            assert_ne!(frame["type"], "event");
+            assert_eq!(frame["snapshot_id"], begin["snapshot_id"], "{frame}");
             assert!(frame.get("read_states").is_none(), "{frame}");
             if frame["type"] == "snapshot_end" {
                 break;
             }
+            assert_eq!(frame["type"], "snapshot_chunk");
         }
         let ping = Uuid::now_v7();
         client
@@ -3318,16 +3322,131 @@ mod tests {
                 .await
                 .is_err()
         );
-        let retained: Vec<i64> = sqlx::query_scalar(
-            "SELECT read_seq FROM read_states WHERE account_id=$1 AND conversation_id IN ($2,$3)",
-        )
-        .bind(account)
-        .bind(parent)
-        .bind(thread)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(retained, vec![2, 2]);
+    }
+
+    async fn snapshot_read_state_access_loss(pool: PgPool, group: bool) {
+        let (mut chat, account, parent, thread) =
+            read_state_access_fixture(pool.clone(), group).await;
+        let retained = stored_read_states(&pool, account).await;
+        assert_eq!(retained.len(), 2);
+        assert!(retained.iter().all(|(_, seq, _)| *seq == 1));
+        let (gate, mut observed) = read_state_handoff();
+        chat.snapshot_marker_gate = Some(gate.clone());
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+
+        // Inspect the exact marker-bearing chunk built for this connection.
+        let begin = client.next().await;
+        assert_eq!(begin["type"], "snapshot_begin");
+        let marker = pending_marker(&mut observed).await;
+        assert_eq!(marker["type"], "snapshot_chunk");
+        assert_eq!(marker["snapshot_id"], begin["snapshot_id"]);
+        assert!(marker.get("conversations").is_none());
+        let rows = marker["read_states"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (id, seq, version) in &retained {
+            assert!(rows.iter().any(|row| row["conversation_id"] == json!(id)
+                && row["read_seq"] == json!(seq)
+                && row["version"] == json!(version)));
+        }
+        for index in 0..marker["index"].as_u64().unwrap() {
+            let frame = client.next().await;
+            assert_eq!(frame["type"], "snapshot_chunk");
+            assert_eq!(frame["snapshot_id"], begin["snapshot_id"]);
+            assert_eq!(frame["index"], index);
+            assert!(frame.get("read_states").is_none(), "{frame}");
+        }
+
+        revoke_read_state_access(&chat, account, parent, group).await;
+        gate.release.add_permits(1);
+        let aborted = client.next().await;
+        assert_eq!(aborted["type"], "snapshot_aborted");
+        assert_eq!(aborted["snapshot_id"], marker["snapshot_id"]);
+        assert_marker_free_snapshot(&mut client).await;
+        assert_eq!(stored_read_states(&pool, account).await, retained);
+        assert!(observed.try_recv().is_err());
+        assert!(retained.iter().any(|(id, _, _)| *id == thread));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn channel_revocation_drops_live_parent_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, false, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn channel_revocation_drops_live_thread_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, false, true).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn group_leave_drops_live_parent_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, true, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn group_leave_drops_live_thread_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, true, true).await;
+    }
+
+    async fn live_read_state_access_loss(pool: PgPool, group: bool, in_thread: bool) {
+        let (mut chat, account, parent, thread) =
+            read_state_access_fixture(pool.clone(), group).await;
+        let target = if in_thread { thread } else { parent };
+        let (gate, mut observed) = read_state_handoff();
+        chat.live_marker_gate = Some(gate.clone());
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        client.finish_snapshot().await;
+
+        // The first committed event exercises the same dequeue gate with access intact.
+        // The second is held after dequeue, before the access barrier is acquired.
+        for seq in [2, 3] {
+            assert!(matches!(
+                chat.requests
+                    .send_message(account, Uuid::now_v7(), target, "live".into())
+                    .await
+                    .unwrap(),
+                request::RequestOutcome::Inserted { .. }
+            ));
+            let event = pending_marker(&mut observed).await;
+            assert_eq!(event["type"], "event");
+            assert_eq!(event["kind"], "read_state_upserted");
+            assert_eq!(
+                event["entity"]["key"],
+                json!({"account_id":account,"conversation_id":target})
+            );
+            assert_eq!(event["data"]["conversation_id"], json!(target));
+            assert_eq!(event["data"]["read_seq"], seq);
+            let retained = stored_read_states(&pool, account).await;
+            assert_eq!(retained.len(), 2);
+            assert!(retained.iter().any(|(id, read_seq, version)| *id == target
+                && *read_seq == seq
+                && event["version"] == json!(version)));
+            assert!(
+                retained
+                    .iter()
+                    .any(|(id, read_seq, _)| *id != target && *read_seq == 1)
+            );
+
+            if seq == 2 {
+                gate.release.add_permits(1);
+                assert_eq!(client.next().await, event);
+                assert_eq!(client.next().await["kind"], "message_created");
+            } else {
+                revoke_read_state_access(&chat, account, parent, group).await;
+                gate.release.add_permits(1);
+                let resync = client.next().await;
+                assert_eq!(resync["type"], "event");
+                assert_eq!(resync["kind"], "resync_required");
+                assert_marker_free_snapshot(&mut client).await;
+                assert_eq!(stored_read_states(&pool, account).await, retained);
+                assert!(observed.try_recv().is_err());
+            }
+        }
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

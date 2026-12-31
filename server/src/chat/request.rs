@@ -3818,6 +3818,297 @@ mod tests {
         assert!(matches!(results[99].status, RequestStatus::NotFound));
     }
 
+    // ---- S2: atomic self-send regression tests (review change requests) ----
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn send_rollback_preserves_marker_and_state(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+
+        // Fail the insert inside the transaction so PostgreSQL rolls it back.
+        sqlx::query(
+            "CREATE FUNCTION reject_message() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'injected message insert failure'; END $$",
+        )
+        .execute(&layer.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_message AFTER INSERT ON messages
+             FOR EACH ROW EXECUTE FUNCTION reject_message()",
+        )
+        .execute(&layer.pool)
+        .await
+        .unwrap();
+
+        let mut bus = layer.events.subscribe();
+        let id = Uuid::now_v7();
+        let error = layer
+            .send_message(account, id, channel, "hello".into())
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("injected message insert failure"),
+            "{error:#}"
+        );
+
+        // Rolled back: marker, message, dedup all unchanged, no bus events.
+        let marker: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT read_seq, version FROM read_states WHERE account_id=$1 AND conversation_id=$2",
+        )
+        .bind(account)
+        .bind(channel)
+        .fetch_optional(&layer.pool)
+        .await
+        .unwrap();
+        assert_eq!(marker, None);
+        assert_eq!(count(&layer).await, (0, 0));
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+
+        sqlx::query("DROP TRIGGER reject_message ON messages")
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION reject_message()")
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        let previous_version: i64 = sqlx::query_scalar("SELECT last_value FROM entity_version_seq")
+            .fetch_one(&layer.pool)
+            .await
+            .unwrap();
+
+        // Retry succeeds and writes the marker.
+        assert!(matches!(
+            send(&layer, account, channel, id).await,
+            RequestOutcome::Inserted { .. }
+        ));
+        let before: (i64, i64) = sqlx::query_as(
+            "SELECT read_seq, version FROM read_states WHERE account_id=$1 AND conversation_id=$2",
+        )
+        .bind(account)
+        .bind(channel)
+        .fetch_one(&layer.pool)
+        .await
+        .unwrap();
+        // The message and marker each allocate a version from the shared sequence.
+        assert_eq!(before, (1, previous_version + 2));
+        assert_eq!(count(&layer).await, (1, 1));
+        let event = bus.try_recv().unwrap();
+        assert_eq!(event.message["kind"], "read_state_upserted");
+        assert_eq!(event.message["data"]["read_seq"], before.0);
+        assert_eq!(event.message["version"], before.1);
+        assert_eq!(bus.try_recv().unwrap().message["kind"], "message_created");
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+
+        // Dedup replay: marker unchanged, bus silence.
+        assert!(matches!(
+            send(&layer, account, channel, id).await,
+            RequestOutcome::Duplicate { .. }
+        ));
+        let after: (i64, i64) = sqlx::query_as(
+            "SELECT read_seq, version FROM read_states WHERE account_id=$1 AND conversation_id=$2",
+        )
+        .bind(account)
+        .bind(channel)
+        .fetch_one(&layer.pool)
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(count(&layer).await, (1, 1));
+        assert!(matches!(
+            bus.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn send_dedup_replay_marker_version_stable(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        let id = Uuid::now_v7();
+        assert!(matches!(
+            send(&layer, account, channel, id).await,
+            RequestOutcome::Inserted { .. }
+        ));
+        let before: (i64, i64) = sqlx::query_as(
+            "SELECT read_seq, version FROM read_states WHERE account_id=$1 AND conversation_id=$2",
+        )
+        .bind(account)
+        .bind(channel)
+        .fetch_one(&layer.pool)
+        .await
+        .unwrap();
+        assert_eq!(before.0, 1);
+
+        // Identical replay must not re-emit or bump the marker.
+        assert!(matches!(
+            send(&layer, account, channel, id).await,
+            RequestOutcome::Duplicate { .. }
+        ));
+        let after: (i64, i64) = sqlx::query_as(
+            "SELECT read_seq, version FROM read_states WHERE account_id=$1 AND conversation_id=$2",
+        )
+        .bind(account)
+        .bind(channel)
+        .fetch_one(&layer.pool)
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+        let mut bus = layer.events.subscribe();
+        assert!(bus.try_recv().is_err());
+        assert_eq!(count(&layer).await, (1, 1));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn mark_read_thread_parent_inaccessible_omits_thread_marker(pool: PgPool) {
+        let (layer, actor, _channel) = setup(pool).await;
+        let peer = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Peer')")
+            .bind(peer)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        let parent = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind) VALUES ($1,'group_dm')")
+            .bind(parent)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        for acc in [actor, peer] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES ($1,$2)",
+            )
+            .bind(parent)
+            .bind(acc)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        }
+        let thread = Uuid::now_v7();
+        let parent_msg = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO conversations(id,kind,parent_id,parent_message_id,name) VALUES ($1,'thread',$2,$3,'Thread')",
+        )
+        .bind(thread)
+        .bind(parent)
+        .bind(parent_msg)
+        .execute(&layer.pool)
+        .await
+        .unwrap();
+
+        let id = Uuid::now_v7();
+        assert!(matches!(
+            send(&layer, actor, thread, id).await,
+            RequestOutcome::Inserted { .. }
+        ));
+
+        let snapshot_read_states = |layer: RequestLayer, account: Uuid| async move {
+            let (mut tx, _) = super::super::snapshot::begin(&layer.pool).await.unwrap();
+            let frames = super::super::snapshot::build(&mut tx, account)
+                .await
+                .unwrap();
+            frames
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::SnapshotChunk { lists, .. } => Some(lists.read_states),
+                    _ => None,
+                })
+                .flatten()
+                .map(|state| state.conversation_id)
+                .collect::<std::collections::HashSet<_>>()
+        };
+
+        assert!(
+            snapshot_read_states(layer.clone(), actor)
+                .await
+                .contains(&thread)
+        );
+
+        // Make the parent inaccessible without deleting the thread row.
+        sqlx::query(
+            "UPDATE conversation_participants SET deleted_at=now() WHERE conversation_id=$1 AND account_id=$2",
+        )
+        .bind(parent)
+        .bind(actor)
+        .execute(&layer.pool)
+        .await
+        .unwrap();
+
+        assert!(
+            !snapshot_read_states(layer.clone(), actor)
+                .await
+                .contains(&thread)
+        );
+
+        // Marker row remains in the DB.
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM read_states WHERE conversation_id=$1)")
+                .bind(thread)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        assert!(exists);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn purge_deleted_cascades_read_states(pool: PgPool) {
+        let (layer, account, channel) = setup(pool).await;
+        let id = Uuid::now_v7();
+        assert!(matches!(
+            send(&layer, account, channel, id).await,
+            RequestOutcome::Inserted { .. }
+        ));
+        let marker_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM read_states WHERE conversation_id=$1)")
+                .bind(channel)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        assert!(marker_exists);
+
+        // Age the tombstone past the 30-day retention.
+        sqlx::query(
+            "UPDATE conversations SET deleted_at = now() - interval '31 days' WHERE id = $1",
+        )
+        .bind(channel)
+        .execute(&layer.pool)
+        .await
+        .unwrap();
+        // Make the channel purge-eligible (no participants, no child threads, no role_scopes).
+        sqlx::query("DELETE FROM conversation_participants WHERE conversation_id = $1")
+            .bind(channel)
+            .execute(&layer.pool)
+            .await
+            .unwrap();
+        crate::store::purge_deleted(&layer.pool).await.unwrap();
+
+        let conv_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1)")
+                .bind(channel)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        assert!(!conv_exists);
+        let marker_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM read_states WHERE conversation_id=$1)")
+                .bind(channel)
+                .fetch_one(&layer.pool)
+                .await
+                .unwrap();
+        assert!(!marker_exists);
+    }
+
     // ---- Spec 006 t4: category/channel/set_role_scope WebSocket integration ----
 
     type WsStream = tokio_tungstenite::WebSocketStream<

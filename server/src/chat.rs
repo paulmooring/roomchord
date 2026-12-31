@@ -57,6 +57,10 @@ pub struct Chat {
     chunk_gate: Option<Arc<tokio::sync::Semaphore>>,
     #[cfg(test)]
     response_gate: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    snapshot_marker_gate: Option<v2::ReadStateHandoff>,
+    #[cfg(test)]
+    live_marker_gate: Option<v2::ReadStateHandoff>,
 }
 
 impl Chat {
@@ -98,6 +102,10 @@ impl Chat {
             chunk_gate: None,
             #[cfg(test)]
             response_gate: None,
+            #[cfg(test)]
+            snapshot_marker_gate: None,
+            #[cfg(test)]
+            live_marker_gate: None,
         }
     }
 

@@ -8,6 +8,7 @@ import "./style.css";
 
 import type { ChatActions } from "./workspace/types";
 import { AccountStrip } from "./workspace/AccountStrip";
+import { createConversationMemory } from "./workspace/ConversationMemory";
 import { Workspace } from "./workspace/Workspace";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
@@ -54,6 +55,9 @@ function Chat(props: ChatProps & { createBridge: () => CoreBridge }) {
 function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState }) {
   const view = props.view;
   const bridge = props.bridge;
+  const memory = createConversationMemory();
+  createEffect(view, state => memory.reconcile(state));
+  onCleanup(memory.clear);
   const [linkFeedback, setLinkFeedback] = createSignal("");
   const [localFeedback, setLocalFeedback] = createSignal("");
   const [reconnecting, setReconnecting] = createSignal(false);
@@ -101,7 +105,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
     <Show when={view().synchronized}>
       {props.invitationPrompt}
       <Show when={sessionKey()} keyed>
-        {_session => <Workspace view={view} actions={actions} previouslySelected={() => !!view().account_id && view().account_id === lastSelectedAccount()} />}
+        {_session => <Workspace view={view} memory={memory} actions={actions} previouslySelected={() => !!view().account_id && view().account_id === lastSelectedAccount()} />}
       </Show>
       <details class="community-details" id="community-management" open>
         <summary>Community membership and invitations</summary>

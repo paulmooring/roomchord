@@ -14,6 +14,7 @@ export type ViewState = {
   generation: number;
   state: "connecting" | "member" | "pending" | "rejected" | "lobby";
   account_id?: string;
+  accessible_conversation_ids?: string[];
   community?: { id: string; name: string; settings: { approval_required?: boolean } };
   owner?: boolean;
   settings?: boolean;
@@ -50,12 +51,12 @@ export type Conversation = {
   read_seq: number; unread_count: number; has_unread: boolean; has_unread_threads: boolean;
 };
 export type Message = {
-  message_id: string; seq: number; author_display_name: string; body: string;
+  message_id: string; seq: number; author_display_name: string; author_account_id?: string; created_at?: string; body: string;
   edited: boolean; deleted_at: string | null; deleted: boolean; can_edit: boolean; can_delete: boolean;
   can_start_thread: boolean; thread: { id: string; name: string; reply_count: number; archived: boolean; unread_count: number; has_unread: boolean } | null;
 };
 export type Pane = Conversation & {
-  messages: Message[]; pending: { id: string; body: string; status: string }[];
+  messages: Message[]; history_loading?: boolean; history_exhausted?: boolean; history_error?: boolean; pending: { id: string; body: string; status: string }[];
 };
 export type ThreadPane = Pane & {
   parent_archived: boolean; can_archive: boolean;

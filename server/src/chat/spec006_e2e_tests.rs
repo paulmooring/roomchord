@@ -681,6 +681,55 @@ async fn wt_archive_and_lifecycle(pool: PgPool) {
     lifecycle(pool, true).await;
 }
 
+async fn attached_thread_parent_deletion(pool: PgPool, wt: bool) {
+    let f = Fixture::new(pool).await;
+    let mut owner = f.connect(f.owner, wt).await;
+    let parent = f.channel(&mut owner, "general", "community").await;
+    let mut member = f.connect(f.member, wt).await;
+    let mut moderator = f.connect(f.moderator, wt).await;
+    for actor in ["owner", "moderator", "author"] {
+        let message =
+            request(&mut member, send_message(&parent, actor), "ack").await["message_id"].clone();
+        let child = request(
+            &mut member,
+            thread_request(&parent, &message),
+            "thread_created",
+        )
+        .await["conversation"]["id"]
+            .clone();
+        request(&mut member, send_message(&child, "reply survives"), "ack").await;
+        let deleter = match actor {
+            "owner" => &mut owner,
+            "moderator" => &mut moderator,
+            _ => &mut member,
+        };
+        request(deleter, delete(&parent, &message), "message_deleted").await;
+        let page = request(&mut member, history(&parent), "history_page").await;
+        let deleted = page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["message_id"] == message)
+            .unwrap();
+        assert_eq!(deleted["body"], "");
+        assert!(!deleted["deleted_at"].is_null());
+        let replies = request(&mut member, history(&child), "history_page").await;
+        assert_eq!(replies["messages"][0]["body"], "reply survives");
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+#[ignore = "requires local PostgreSQL"]
+async fn wss_attached_thread_parent_deletion(pool: PgPool) {
+    attached_thread_parent_deletion(pool, false).await;
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+#[ignore = "requires local PostgreSQL"]
+async fn wt_attached_thread_parent_deletion(pool: PgPool) {
+    attached_thread_parent_deletion(pool, true).await;
+}
+
 async fn uniform_message_contract(pool: PgPool, wt: bool) {
     for kind in ["channel", "dm", "group_dm", "thread"] {
         let f = Fixture::new(pool.clone()).await;

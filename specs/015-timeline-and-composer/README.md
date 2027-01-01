@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -26,9 +26,9 @@ A member can catch up, send and correct plain-text messages without losing draft
 
 ## Acceptance
 
-- [ ] Prepend, scroll, resize, switch and reconnect under live traffic. No duplicate rows or jumps away from older content. Verify correct cross-device unread state with a covered timeline.
-- [ ] Test IME, paste, keyboard and pointer send, whitespace, rapid double submit, edit during submission, rejection, unknown delivery, canceled retry and eventual acknowledgement.
-- [ ] Test owner, moderator and author deletion with an attached thread. Deleted content disappears from all previews. Exercise access loss while an editor is open.
-- [ ] Run web/tests/spec006-review-browser.mjs and web/tests/spec007-read-browser.mjs and compare the two bridge projections.
+- [x] Prepend, scroll, resize, switch and reconnect under live traffic. No duplicate rows or jumps away from older content. Verify correct cross-device unread state with a covered timeline.
+- [x] Test IME, paste, keyboard and pointer send, whitespace, rapid double submit, edit during submission, rejection, unknown delivery, canceled retry and eventual acknowledgement.
+- [x] Test owner, moderator and author deletion with an attached thread. Deleted content disappears from all previews. Exercise access loss while an editor is open.
+- [x] Run web/tests/spec006-review-browser.mjs and web/tests/spec007-read-browser.mjs and compare the two bridge projections.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).

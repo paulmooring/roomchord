@@ -3,9 +3,10 @@ import type { ViewState } from "../bridge/types";
 import type { ChatActions, Editor } from "./types";
 import { Navigator } from "./Navigator";
 import { MessagePane } from "./MessagePane";
+import type { ConversationMemory } from "./ConversationMemory";
 import { ConversationEditor } from "./ConversationEditor";
 
-export function Workspace(props: { view: () => ViewState; actions: ChatActions; previouslySelected: () => boolean }) {
+export function Workspace(props: { view: () => ViewState; actions: ChatActions; previouslySelected: () => boolean; memory: ConversationMemory }) {
   const [editor, setEditor] = createSignal<Editor>();
   const [collapsed, setCollapsed] = createSignal(false);
   const [sections, setSections] = createSignal<ReadonlySet<string>>(new Set<string>());
@@ -23,6 +24,7 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
   let opener!: HTMLButtonElement;
   let navigationDialog: HTMLDialogElement | undefined;
   const view = props.view;
+  props.memory.reconcile(view());
   const actions = props.actions;
   const channels = () => [...view().uncategorized_channels, ...view().categories.flatMap(category => category.channels)];
   const busy = () => view().action_busy;
@@ -109,11 +111,11 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
           <h2>{view().state === "pending" ? "Waiting for approval" : view().state === "rejected" ? "Join request rejected" : view().state === "lobby" ? "Community lobby" : props.previouslySelected() ? "Conversation unavailable" : "No conversation selected"}</h2>
           <p>{view().state === "lobby" ? "Accept an invitation to join a community. You can also start a direct message." : channels().length || view().dms.length || view().group_dms.length ? "Choose a channel or direct message, or start a new DM." : "No conversations are available. Use navigation to start a direct message."}</p>
         </div>}>
-          {id => <MessagePane pane={() => view().active_conversation!} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} />}
+          {id => <MessagePane pane={() => view().active_conversation!} memory={props.memory} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} />}
         </Show>
       </div>
       <Show when={view().active_thread?.id} keyed>
-        {id => <MessagePane pane={() => view().active_thread!} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} thread={() => view().active_thread!} covered={drawer} />}
+        {id => <MessagePane pane={() => view().active_thread!} memory={props.memory} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} thread={() => view().active_thread!} covered={drawer} />}
       </Show>
     </div>
     <Show when={editor()} keyed>{item => {

@@ -46,6 +46,8 @@ struct ConversationCache {
     cursor: i64,
     initialized: bool,
     history: Option<(Uuid, bool)>,
+    exhausted: bool,
+    history_error: Option<bool>,
     last_used: u64,
 }
 
@@ -466,7 +468,13 @@ impl BrowserClient {
 
     pub fn load_older(&mut self, conversation_id: &str) -> Option<String> {
         let id = Uuid::parse_str(conversation_id).ok()?;
-        self.history_request(id, true).map(|frame| encode(&frame))
+        let older = self
+            .caches
+            .get_mut(&id)?
+            .history_error
+            .take()
+            .unwrap_or(true);
+        self.history_request(id, older).map(|frame| encode(&frame))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -637,7 +645,7 @@ impl BrowserClient {
         }
         let last = self.reducer.state.last_seq(id).unwrap_or(0);
         let cache = self.caches.get_mut(&id)?;
-        if cache.history.is_some() {
+        if cache.history.is_some() || cache.history_error.is_some() || (older && cache.exhausted) {
             return None;
         }
         let before_seq = if older {
@@ -1068,6 +1076,13 @@ impl BrowserClient {
             .map(|message| self.message_view(access, message, users))
             .collect();
         value["messages"] = json!(messages);
+        let cache = self.caches.get(&id);
+        value["history_loading"] = json!(cache.is_some_and(|c| c.history.is_some()));
+        value["history_exhausted"] = json!(
+            cache.is_some_and(|c| c.exhausted || c.messages.keys().next() == Some(&1))
+                || self.reducer.state.last_seq(id).unwrap_or(0) == 0
+        );
+        value["history_error"] = json!(cache.is_some_and(|c| c.history_error.is_some()));
         value["pending"] = json!(self.pending.delivery_view_for(id));
         value["parent_message_preview"] = access
             .conversation
@@ -1175,6 +1190,7 @@ impl BrowserClient {
             "can_manage_channels":manage,"roles":if self.synchronized {self.entities::<Role>("role")} else {vec![]},
             "role_scopes":if self.synchronized { self.entities::<RoleScope>("role_scope") } else {vec![]},
             "synchronized":self.synchronized,"generation":self.generation,"error":self.error,
+            "accessible_conversation_ids":self.access.keys().collect::<Vec<_>>(),
             "feedback":if self.synchronized { &self.feedback } else { "" },
             "action_busy":self.management.values().any(|action| !action.unknown)
         }).as_object().unwrap().clone());
@@ -1222,6 +1238,10 @@ impl BrowserClient {
                 }) {
                     let (_, older) = cache.history.take().unwrap();
                     let latest = !cache.initialized;
+                    if older || latest {
+                        cache.exhausted =
+                            !*has_more || messages.first().is_some_and(|message| message.seq == 1);
+                    }
                     if !older && latest {
                         cache.cursor = messages.first().map_or(0, |message| message.seq - 1);
                         cache.initialized = true;
@@ -1356,12 +1376,14 @@ impl BrowserClient {
                     self.session_lost = true;
                     return Err(SnapshotError);
                 }
-                if request_id.is_none()
-                    || self
-                        .caches
-                        .values()
-                        .any(|cache| cache.history.is_some_and(|(id, _)| Some(id) == *request_id))
+                if let Some(cache) = self
+                    .caches
+                    .values_mut()
+                    .find(|cache| cache.history.is_some_and(|(id, _)| Some(id) == *request_id))
                 {
+                    cache.history_error = cache.history.take().map(|(_, older)| older);
+                    self.error.clear();
+                } else if request_id.is_none() {
                     return Err(SnapshotError);
                 }
             }
@@ -1407,6 +1429,11 @@ impl BrowserClient {
                 }));
             }
             self.reconcile_management(now, outbound, completed);
+            for (&id, cache) in &self.caches {
+                if cache.initialized {
+                    self.pending.reconcile_cursor(id, cache.cursor);
+                }
+            }
         }
         for id in [self.active_conversation, self.active_thread]
             .into_iter()
@@ -3400,6 +3427,64 @@ mod tests {
     }
 
     #[test]
+    fn history_projection_tracks_loading_exhaustion_and_retry() {
+        let mut client = BrowserClient::new();
+        let conversation = Uuid::now_v7();
+        let frames = snapshot(&mut client, conversation, 6);
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("history")
+        };
+        assert_eq!(
+            client.view_json()["active_conversation"]["history_loading"],
+            true
+        );
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(conversation,4),message(conversation,5),message(conversation,6)],"has_more":true,"next_seq":4}),
+        );
+        assert_eq!(
+            client.view_json()["active_conversation"]["history_exhausted"],
+            false
+        );
+        let frame = client.load_older(&conversation.to_string()).unwrap();
+        let ClientMessage::History {
+            request_id,
+            before_seq: Some(4),
+            ..
+        } = serde_json::from_str(&frame).unwrap()
+        else {
+            panic!("older history")
+        };
+        assert!(client.load_older(&conversation.to_string()).is_none());
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":request_id,"code":"rate_limited","message":"retry","retryable":true}),
+        );
+        assert_eq!(
+            client.view_json()["active_conversation"]["history_error"],
+            true
+        );
+        let retry = client.load_older(&conversation.to_string()).unwrap();
+        let ClientMessage::History {
+            request_id,
+            before_seq: Some(4),
+            ..
+        } = serde_json::from_str(&retry).unwrap()
+        else {
+            panic!("retry")
+        };
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(conversation,1),message(conversation,2),message(conversation,3)],"has_more":false}),
+        );
+        let pane = &client.view_json()["active_conversation"];
+        assert_eq!(pane["history_exhausted"], true);
+        assert_eq!(pane["history_error"], false);
+        assert_eq!(pane["messages"].as_array().unwrap().len(), 6);
+        assert!(client.load_older(&conversation.to_string()).is_none());
+    }
+
+    #[test]
     fn browser_snapshot_reconnect_and_gap_recovery() {
         let mut client = BrowserClient::new();
         let conversation = Uuid::now_v7();
@@ -3538,6 +3623,11 @@ mod multi_conversation_tests {
         let v = client.view_json();
         assert_eq!(v["active_conversation"]["messages"][0]["deleted"], true);
         assert_eq!(v["active_conversation"]["messages"][0]["body"], "");
+        assert_eq!(v["active_thread"]["parent_message_preview"]["body"], "");
+        assert_eq!(
+            v["active_thread"]["parent_message_preview"]["deleted"],
+            true
+        );
         assert_eq!(
             v["active_conversation"]["messages"][0]["thread"]["id"],
             thread.to_string()

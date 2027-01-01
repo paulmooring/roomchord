@@ -1,6 +1,6 @@
 //! Memory-only pending sends. Platform adapters supply a suspend-aware elapsed
 //! clock (CLOCK_BOOTTIME on Linux) and a wall-clock reading (Date.now in browsers).
-use super::{ClientMessage, RequestStatus, ServerMessage};
+use super::{ClientMessage, ErrorCode, RequestStatus, ServerMessage};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -29,6 +29,7 @@ pub enum Delivery {
     NotSent,
     Pending,
     Unknown,
+    Rejected,
     Sent { message_id: Uuid, seq: i64 },
 }
 
@@ -60,6 +61,13 @@ impl PendingRequests {
             .retain(|_, pending| targets.contains(&pending.conversation_id));
     }
 
+    pub(super) fn reconcile_cursor(&mut self, conversation_id: Uuid, cursor: i64) {
+        self.sends.retain(|_, pending| {
+            pending.conversation_id != conversation_id
+                || !matches!(pending.delivery, Delivery::Sent { seq, .. } if seq <= cursor)
+        });
+    }
+
     pub(super) fn frame_for(&self, id: Uuid, now: RetryClock) -> Option<ClientMessage> {
         let pending = self.sends.get(&id)?;
         (matches!(pending.delivery, Delivery::NotSent | Delivery::Pending)
@@ -80,6 +88,7 @@ impl PendingRequests {
                         Delivery::NotSent => "Not sent",
                         Delivery::Pending => "Pending",
                         Delivery::Unknown => "Delivery unknown",
+                        Delivery::Rejected => "Rejected",
                         Delivery::Sent { .. } => "Sent",
                     }
                 })
@@ -147,7 +156,7 @@ impl PendingRequests {
             match pending.delivery {
                 Delivery::NotSent | Delivery::Pending => frames.push(pending.frame(id)),
                 Delivery::Unknown => status.push(id),
-                Delivery::Sent { .. } => {}
+                Delivery::Sent { .. } | Delivery::Rejected => {}
             }
         }
         for batch in status.chunks(100) {
@@ -180,7 +189,19 @@ impl PendingRequests {
                 if let Some(pending) = self.sends.get_mut(id)
                     && pending.delivery == Delivery::Pending
                 {
-                    pending.delivery = Delivery::Unknown;
+                    pending.delivery = if matches!(
+                        error.code,
+                        ErrorCode::BadRequest
+                            | ErrorCode::MessageTooLarge
+                            | ErrorCode::Forbidden
+                            | ErrorCode::NotFound
+                            | ErrorCode::Conflict
+                            | ErrorCode::NotReady
+                    ) {
+                        Delivery::Rejected
+                    } else {
+                        Delivery::Unknown
+                    };
                 }
             }
             ServerMessage::RequestStatus { results, .. } => {
@@ -265,6 +286,34 @@ mod tests {
         );
         assert_eq!(queue.delivery(ids[1]), Some(&Delivery::Unknown));
         assert_eq!(queue.delivery(offline), Some(&Delivery::NotSent));
+    }
+
+    #[test]
+    fn definitive_rejection_and_ack_reconcile_without_duplicate_delivery_rows() {
+        let mut queue = PendingRequests::default();
+        let conversation = Uuid::now_v7();
+        let rejected = queue.queue(conversation, "rejected text".into()).unwrap();
+        queue.handed_off(rejected, clock(1));
+        queue.receive(&ServerMessage::Error {
+            request_id: Some(rejected),
+            error: super::super::ProtocolError::new(ErrorCode::Forbidden, "forbidden"),
+        });
+        assert_eq!(queue.delivery(rejected), Some(&Delivery::Rejected));
+        assert!(queue.send_again(rejected).is_none());
+        let accepted = queue.queue(conversation, "accepted text".into()).unwrap();
+        queue.receive(&ServerMessage::Ack {
+            request_id: accepted,
+            message_id: Uuid::now_v7(),
+            seq: 7,
+        });
+        queue.reconcile_cursor(conversation, 6);
+        assert!(queue.delivery(accepted).is_some());
+        queue.reconcile_cursor(conversation, 7);
+        assert!(queue.delivery(accepted).is_none());
+        assert_eq!(
+            queue.delivery_view_for(conversation)[0]["body"],
+            "rejected text"
+        );
     }
 
     #[test]

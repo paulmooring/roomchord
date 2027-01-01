@@ -1,6 +1,6 @@
 # Specs
 
-This directory contains [LeanSpec](https://leanspec.dev) specifications for roomchord. Specs track planned implementation work; [docs/decisions.md](../docs/decisions.md) remains authoritative for accepted decisions.
+This directory contains [LeanSpec](https://leanspec.dev) specifications for Squelch. Specs track planned implementation work; [docs/decisions.md](../docs/decisions.md) remains authoritative for accepted decisions.
 
 ## Quick Start
 

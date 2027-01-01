@@ -17,7 +17,7 @@ parent: '001'
 
 ## Overview
 
-Add an Apple Silicon macOS build of the same Roomchord desktop client. The standalone crate already builds and passes its 13 unit tests and all-target Clippy on this Mac. That is compile/test evidence, not proof of a working installed GUI, Keychain, live chat, or public distribution. A local `.app` is a small packaging slice. A supported public `.dmg` adds signing, notarization, compatibility and release validation. See [DESIGN.md](./DESIGN.md) for the gap analysis and release gates.
+Add an Apple Silicon macOS build of the same Squelch desktop client. The standalone crate already builds and passes its 13 unit tests and all-target Clippy on this Mac. That is compile/test evidence, not proof of a working installed GUI, Keychain, live chat, or public distribution. A local `.app` is a small packaging slice. A supported public `.dmg` adds signing, notarization, compatibility and release validation. See [DESIGN.md](./DESIGN.md) for the gap analysis and release gates.
 
 ## Local implementation approval (2026-12-31)
 
@@ -26,7 +26,7 @@ Paul approved local-only S1/S2 on this Apple Silicon Mac without Apple Developer
 ## Decisions (proposed, not accepted)
 
 - **PROPOSED Decision 0xx — Amend 032 for macOS:** Keep Linux primary and AppImage its only Phase 1 format. Permit a non-blocking Apple Silicon macOS `.dmg` on GitHub Releases once its own gates pass. Preserve the workspace, shared UI/IPC, native transport and Linux storage contract. This explicitly reverses the macOS deferral in 008, not the Windows deferral.
-- **PROPOSED Decision 0xy — Support envelope and storage:** First release `aarch64-apple-darwin` only. Target macOS 15.0 as a candidate, not a promise until validated; keep platform-native path `~/Library/Application Support/gg.pwm.roomchord/config.json`, login Keychain (`roomchord` / normalized instance origin), ephemeral fallback and normal macOS chrome.
+- **PROPOSED Decision 0xy — Support envelope and storage:** First release `aarch64-apple-darwin` only. Target macOS 15.0 as a candidate, not a promise until validated; keep platform-native path `~/Library/Application Support/gg.pwm.squelch/config.json`, login Keychain (`squelch` / normalized instance origin), ephemeral fallback and normal macOS chrome.
 - **PROPOSED Decision 0xz — Distribution and signing:** Direct download, no App Store or updater. Validate a Developer ID-signed, notarized and stapled DMG; sign locally first. Move signing to protected GitHub Actions only if recurring release work justifies it. Without paid credentials, stop at a local developer build; no public ad-hoc DMGs.
 
 ## Plan

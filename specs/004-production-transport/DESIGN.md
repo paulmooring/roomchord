@@ -89,7 +89,7 @@ Open connections continue to refresh session `last_used_at` hourly per `002 DESI
 - Add workspace crate **`client-transport`** (`Cargo.toml` members: `["chat-core", "client-transport", "server"]`).
 - **`chat-core`** remains pure Rust (no Tokio, Quinn, tungstenite, or TLS deps) so native and WASM builds share the same protocol types, sync reducer, reconnect backoff, and pure length-prefix framing helpers (`encode_wt_frame` / `decode_wt_frame_len`).
 - **`client-transport`** (native Rust) owns:
-  - HTTPS connect-ticket fetch (`POST /api/v1/auth/connect-ticket` with `X-Roomchord-Client: native` and `Authorization: Bearer <token>`).
+  - HTTPS connect-ticket fetch (`POST /api/v1/auth/connect-ticket` with `X-Squelch-Client: native` and `Authorization: Bearer <token>`).
   - Native WebTransport (`web-transport-quinn` with platform root CAs via `rustls-platform-verifier` / `rustls-native-certs`).
   - Native WSS (`tokio-tungstenite` with `rustls` and the same root CA store).
   - Fallback state machine and a single transport-agnostic async session API consumed by `004` integration tests and by the Tauri desktop app in `008`.

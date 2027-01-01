@@ -1,5 +1,5 @@
-use roomchord_desktop::controller::{Command, Controller};
 use serde_json::{Value, json};
+use squelch_desktop::controller::{Command, Controller};
 use tauri::{Emitter, Manager, State};
 use tokio::sync::{mpsc, oneshot};
 
@@ -39,5 +39,5 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![core_command, get_bootstrap_state])
         .run(tauri::generate_context!())
-        .expect("failed to run Roomchord");
+        .expect("failed to run Squelch");
 }

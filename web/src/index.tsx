@@ -76,7 +76,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
 
   return <div class="chat-app">
     <header class="app-header">
-      <h1>Roomchord</h1>
+      <h1>Squelch</h1>
       <p role="status">{view().error || (view().synchronized ? "Connected" : "Connecting…")}</p>
       <button type="button" disabled={reconnecting()} onClick={reconnect}>Reconnect</button>
       <button type="button" onClick={props.signOut}>Sign out</button>
@@ -717,7 +717,7 @@ function App() {
   return <Show when={signedIn()} fallback={
     <Show when={!checking()} fallback={<><p role="status">{error() || "Checking session…"}</p><Show when={error()}><button onClick={bootstrap}>Retry session check</button></Show></>}>
       <InviteEntry token={token} dismiss={dismiss} invalidated={invalidated()} previewChanged={valid => { setValid(valid); setInvalidated(false); }} />
-      <h1>Local chat</h1>
+      <h1>Squelch</h1>
       <button disabled={busy()} onClick={() => setMode("login")}>Sign in</button>
       <button disabled={busy()} onClick={() => setMode("signup")}>Register with signup code</button>
       <Show when={valid()}><button disabled={busy()} onClick={() => setMode("invite")}>Register with invitation</button></Show>

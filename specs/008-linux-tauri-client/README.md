@@ -22,7 +22,7 @@ Decision 024 selects Tauri, and Linux is the primary platform. Phase 1 ships a L
 
 - **Workspace isolation:** Place the Tauri app in `desktop/src-tauri` **excluded** from root `Cargo.toml` workspace members (path deps on `chat-core` and `client-transport`) so headless/macOS `cargo test --workspace` never requires WebKitGTK headers.
 - **`CoreBridge` adapter:** Thin TypeScript `CoreBridge` interface in `web/` with hand-maintained DTOs (defer `ts-rs`/`tauri-specta`) and two adapters (`wasmBridge` lazy-loading WASM in browsers; `tauriBridge` over Tauri `invoke`/`listen` in desktop). Zero duplicated business logic in TypeScript (decision 025).
-- **Instance URL & OS keyring:** Single-instance `instance_url` saved in `$XDG_CONFIG_HOME/roomchord/config.json` (HTTPS required in release builds); session bearer token stored in Linux Secret Service via `keyring` (never plaintext on disk; explicit in-memory fallback with warning if no Secret Service daemon is available).
+- **Instance URL & OS keyring:** Single-instance `instance_url` saved in `$XDG_CONFIG_HOME/squelch/config.json` (HTTPS required in release builds); session bearer token stored in Linux Secret Service via `keyring` (never plaintext on disk; explicit in-memory fallback with warning if no Secret Service daemon is available).
 - **Packaging:** **AppImage only** for Phase 1, published via GitHub Releases (Flatpak and external distro repos deferred).
 - **Sequencing:** Shell, bridge, native transport, onboarding, keyring, and AppImage packaging can start as soon as spec 004 lands; full Phase 1 end-to-end verification finishes after specs 005–007.
 

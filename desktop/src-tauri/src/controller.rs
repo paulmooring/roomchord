@@ -130,7 +130,7 @@ fn request(
     );
     let mut builder = client
         .request(method, url)
-        .header("X-Roomchord-Client", "native");
+        .header("X-Squelch-Client", "native");
     if let Some(token) = token {
         builder = builder.bearer_auth(token);
     }
@@ -194,7 +194,7 @@ fn login_body(cmd: &Value) -> Result<Value> {
     Ok(json!({
         "username": cmd["username"].as_str().context("missing username")?,
         "password": cmd["password"].as_str().context("missing password")?,
-        "device_label": cmd["device_label"].as_str().unwrap_or("Roomchord Desktop"),
+        "device_label": cmd["device_label"].as_str().unwrap_or("Squelch Desktop"),
     }))
 }
 
@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(
             register_body(&json!({"username":"ada","password":"password","invite_token":"invite"}))
                 .unwrap(),
-            json!({"username":"ada","password":"password","device_label":"Roomchord Desktop","invite_token":"invite"})
+            json!({"username":"ada","password":"password","device_label":"Squelch Desktop","invite_token":"invite"})
         );
         assert!(login_body(&json!({"username":"ada"})).is_err());
         assert!(
@@ -839,7 +839,7 @@ mod tests {
             Some(&json!({})),
         )
         .unwrap();
-        assert_eq!(req.headers()["X-Roomchord-Client"], "native");
+        assert_eq!(req.headers()["X-Squelch-Client"], "native");
         assert_eq!(req.headers()["Authorization"], "Bearer secret");
         assert!(
             request(

@@ -3558,7 +3558,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "roomchord-desktop"
+name = "squelch-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",

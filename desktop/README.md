@@ -1,4 +1,4 @@
-# Roomchord Linux desktop client
+# Squelch Linux desktop client
 
 Phase 1 distributes the desktop client as an AppImage through GitHub Releases. Choose the AppImage for your Linux CPU architecture (the GitHub workflow builds x86-64). Flatpak and distribution-specific packages are deferred.
 
@@ -7,22 +7,26 @@ Phase 1 distributes the desktop client as an AppImage through GitHub Releases. C
 In the directory containing the downloaded file, substitute its actual filename if needed:
 
 ```sh
-chmod +x roomchord_*.AppImage
-./roomchord_*.AppImage
+chmod +x Squelch_*.AppImage
+./Squelch_*.AppImage
 ```
 
 Run in your normal graphical session. Fedora Wayland is the primary target, and GTK selects the display backend by default. To explicitly exercise Wayland or X11 (including XWayland in a Wayland session):
 
 ```sh
-GDK_BACKEND=wayland ./roomchord_*.AppImage
-GDK_BACKEND=x11 ./roomchord_*.AppImage
+GDK_BACKEND=wayland ./Squelch_*.AppImage
+GDK_BACKEND=x11 ./Squelch_*.AppImage
 ```
 
 ## Connect to an instance
 
-On first launch, enter your instance's HTTPS URL, such as `https://chat.example.com`. The client checks `/health`, saves the URL, and presents login or registration using an invite URL or token. The URL is stored in `$XDG_CONFIG_HOME/roomchord/config.json` (default `~/.config/roomchord/config.json`). Subsequent launches resume the session if the stored token is valid. Use **Change instance** on the login screen to select a different instance, or **Sign out** to revoke the current session and remove its stored token. The reconnect action retries WebTransport immediately after a network change.
+On first launch, enter your instance's HTTPS URL, such as `https://chat.example.com`. The client checks `/health`, saves the URL, and presents login or registration using an invite URL or token. The URL is stored in `$XDG_CONFIG_HOME/squelch/config.json` (default `~/.config/squelch/config.json`). Subsequent launches resume the session if the stored token is valid. Use **Change instance** on the login screen to select a different instance, or **Sign out** to revoke the current session and remove its stored token. The reconnect action retries WebTransport immediately after a network change.
 
 Session tokens are kept in the OS keyring through Secret Service on the session D-Bus. Make sure GNOME Keyring or a Secret Service-enabled KWallet is running and unlocked. If Secret Service is unavailable, the app displays a warning and falls back to an ephemeral session held only in memory. You will need to sign in again after restarting the app. Tokens are never saved in plaintext configuration files.
+
+## Pre-alpha name change
+
+Squelch replaces the Roomchord development identity. Install the rebuilt app, re-enter the instance URL and sign in. The config and OS keyring service now use `squelch`; prior entries remain under the old identity. Sign out of the previous app first if available, or revoke the old device session through account management. Rebuild the server and clients together because the client-kind HTTP header changed to `X-Squelch-Client`. Existing server accounts and messages use the same database. The browser session cookie name remains stable.
 
 ## Build on Linux
 
@@ -70,7 +74,7 @@ npm --prefix web run build
 desktop/scripts/build-appimage-docker.sh
 ```
 
-The script builds inside `rust:1.100.1-bookworm` by default. Override the image with `ROOMCHORD_RUST_IMAGE` if needed. It installs the Linux build dependencies and Tauri CLI, uses a container-local Cargo target directory, and places the resulting AppImage in `desktop/dist/`. The build uses the container's native architecture (typically Linux aarch64 on Apple Silicon). The Linux build and GUI launch still require verification.
+The script builds inside `rust:1.100.1-bookworm` by default. Override the image with `SQUELCH_RUST_IMAGE` if needed. It installs the Linux build dependencies and Tauri CLI, uses a container-local Cargo target directory, and places the resulting AppImage in `desktop/dist/`. The build uses the container's native architecture (typically Linux aarch64 on Apple Silicon). The Linux build and GUI launch still require verification.
 
 The `Desktop AppImage` GitHub Actions workflow can be run manually to produce a downloadable workflow artifact. Pushing a `v*` tag also publishes the AppImage as a GitHub Release asset.
 
@@ -88,13 +92,13 @@ npm --prefix web run build
 
 The build uses the macOS overlay and the host architecture. `CI=true` skips Finder scripting during DMG creation. Find the app and DMG under `desktop/src-tauri/target/release/bundle/macos/` and `desktop/src-tauri/target/release/bundle/dmg/`. Copies of the local build are kept in the gitignored `desktop/dist/macos/` directory so Cargo target cleans do not remove them.
 
-The macOS client stores its instance URL in `~/Library/Application Support/gg.pwm.roomchord/config.json`, independent of `XDG_CONFIG_HOME`. Existing development profiles in `~/.config/roomchord/` are not migrated or read; re-enter the instance URL on first launch. Session tokens use the login Keychain.
+The macOS client stores its instance URL in `~/Library/Application Support/gg.pwm.squelch/config.json`, independent of `XDG_CONFIG_HOME`. Existing Linux-style development profiles are not read on macOS. Session tokens use the login Keychain.
 
-Locally built artifacts normally have no quarantine attribute. If a trusted copy acquires quarantine when transferred, use Finder's right-click **Open** where available, or remove that attribute from the copied app with `xattr -d com.apple.quarantine roomchord.app`. Signing identity, Apple Developer Program enrollment, notarization and public release publishing are deferred. The configured minimum macOS version is 15.0, pending compatibility testing.
+Locally built artifacts normally have no quarantine attribute. If a trusted copy acquires quarantine when transferred, use Finder's right-click **Open** where available, or remove that attribute from the copied app with `xattr -d com.apple.quarantine Squelch.app`. Signing identity, Apple Developer Program enrollment, notarization and public release publishing are deferred. The configured minimum macOS version is 15.0, pending compatibility testing.
 
 ## Troubleshooting
 
 - Missing WebKitGTK headers or `webkit2gtk-4.1` pkg-config errors: install the development packages above, then rerun the build. The 4.0 WebKitGTK headers are insufficient.
-- AppImage fails to mount or reports a missing FUSE library: install your distribution's FUSE 2 compatibility package (`fuse-libs` on Fedora, `libfuse2` on Debian 12, `libfuse2t64` on Ubuntu 24.04). Alternatively, extract and run without FUSE using `APPIMAGE_EXTRACT_AND_RUN=1 ./roomchord_*.AppImage`.
+- AppImage fails to mount or reports a missing FUSE library: install your distribution's FUSE 2 compatibility package (`fuse-libs` on Fedora, `libfuse2` on Debian 12, `libfuse2t64` on Ubuntu 24.04). Alternatively, extract and run without FUSE using `APPIMAGE_EXTRACT_AND_RUN=1 ./Squelch_*.AppImage`.
 - Login is not remembered: check that Secret Service is running in the current graphical session and that the keyring is unlocked.
 - Display problems: try `GDK_BACKEND=x11` to isolate a Wayland-specific issue. Fedora Wayland and X11 compatibility are pending verification.

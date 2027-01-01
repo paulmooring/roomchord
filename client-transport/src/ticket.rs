@@ -32,7 +32,7 @@ pub(crate) async fn fetch_with_roots(
     let authorization = http::HeaderValue::from_str(&format!("Bearer {token}"))?;
     let mut stream = TlsStream::connect(&uri, roots).await?;
     let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nX-Roomchord-Client: native\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nX-Squelch-Client: native\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
         uri.path(),
         uri.authority().unwrap(),
         authorization.to_str()?

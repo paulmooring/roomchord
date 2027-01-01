@@ -1,7 +1,7 @@
 [project]
-name = "roomchord-ops"
+name = "squelch-ops"
 version = "0.1.0"
-description = "Roomchord test and deploy tasks"
+description = "Squelch test and deploy tasks"
 requires-python = ">=3.10"
 dependencies = [
     "invoke==2.2.0",

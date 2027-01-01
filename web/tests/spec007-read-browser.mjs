@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
-const origin = process.env.ROOMCHORD_TEST_ORIGIN ?? "http://127.0.0.1:4173";
+const origin = process.env.SQUELCH_TEST_ORIGIN ?? "http://127.0.0.1:4173";
 const id = n => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 const [actor, community, role, a, b, thread, snapshot] = Array.from({ length: 7 }, (_, i) => id(i + 1));
 const messages = (conversation, count, start) => Array.from({ length: count }, (_, i) => ({

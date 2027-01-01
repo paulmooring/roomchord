@@ -1,16 +1,18 @@
-# Discord alternative (working title)
+# Squelch
 
 An open-source, hosted-first, self-hostable communication application for friends, gaming groups and development communities. This is a personal engineering project, not a startup plan. The goal is an enjoyable, useful Discord/Slack-like experience with open protocols, first-class Linux support and richer gaming integration.
 
-This repository contains the planning documents, transport experiments, and the first local messaging slice. The project name and license are still open.
+This repository contains the planning documents, transport experiments, and the first local messaging slice. The launch name is Squelch. The license is still open.
 
 ## Start here
 
 - [Product and functional requirements](docs/requirements.md)
 - [Architecture and non-functional requirements](docs/architecture.md)
-- [Decision log (001–025)](docs/decisions.md)
+- [Decision log](docs/decisions.md)
 - [Technology stack and validation](docs/technology.md)
 - [Open decisions and implementation roadmap](docs/roadmap.md)
+- [Desktop alpha experience plan and Astra prompts](specs/011-desktop-alpha-experience/)
+- [Squelch brand reference](docs/brand/)
 - [Instructions for coding agents](AGENTS.md)
 
 The decision log records accepted choices and their qualifications. Later amendments supersede earlier proposals. The other documents organize the current effective requirements. Proposed implementation steps are not commitments.

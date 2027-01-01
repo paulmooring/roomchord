@@ -1061,7 +1061,7 @@ mod tests {
                 .clone()
                 .oneshot(
                     Request::post(format!("/api/v1/communities/{}/invites", Uuid::now_v7()))
-                        .header("x-roomchord-client", "native")
+                        .header("x-squelch-client", "native")
                         .header("authorization", format!("Bearer {token}"))
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"kind":"direct","username":"missing"}"#))

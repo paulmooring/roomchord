@@ -17,7 +17,7 @@ export class HttpError extends Error {
 export async function api<T = unknown>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method, signal, credentials: "same-origin", referrerPolicy: "no-referrer",
-    headers: { "X-Roomchord-Client": "web", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    headers: { "X-Squelch-Client": "web", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) {

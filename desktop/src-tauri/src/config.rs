@@ -14,8 +14,7 @@ pub struct Config {
 }
 
 pub fn allow_insecure_loopback() -> bool {
-    cfg!(debug_assertions)
-        || std::env::var("ROOMCHORD_ALLOW_INSECURE_LOOPBACK").as_deref() == Ok("1")
+    cfg!(debug_assertions) || std::env::var("SQUELCH_ALLOW_INSECURE_LOOPBACK").as_deref() == Ok("1")
 }
 
 pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Result<String> {
@@ -66,8 +65,8 @@ fn resolve_config_path(
         Platform::Linux => xdg
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| home.join(".config"))
-            .join("roomchord/config.json"),
-        Platform::Macos => config_dir.join("gg.pwm.roomchord/config.json"),
+            .join("squelch/config.json"),
+        Platform::Macos => config_dir.join("gg.pwm.squelch/config.json"),
     }
 }
 
@@ -177,7 +176,7 @@ mod tests {
                 home,
                 &config_dir,
             ),
-            config_dir.join("gg.pwm.roomchord/config.json")
+            config_dir.join("gg.pwm.squelch/config.json")
         );
     }
 
@@ -190,7 +189,7 @@ mod tests {
                 Path::new("/home/example"),
                 Path::new("/unused"),
             ),
-            PathBuf::from("/custom/roomchord/config.json")
+            PathBuf::from("/custom/squelch/config.json")
         );
     }
 
@@ -203,7 +202,7 @@ mod tests {
                 Path::new("/home/example"),
                 Path::new("/unused"),
             ),
-            PathBuf::from("/home/example/.config/roomchord/config.json")
+            PathBuf::from("/home/example/.config/squelch/config.json")
         );
     }
 
@@ -216,7 +215,7 @@ mod tests {
                 Path::new("/home/example"),
                 Path::new("/unused"),
             ),
-            PathBuf::from("/home/example/.config/roomchord/config.json")
+            PathBuf::from("/home/example/.config/squelch/config.json")
         );
     }
 

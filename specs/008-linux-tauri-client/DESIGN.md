@@ -22,18 +22,18 @@ Define `web/src/bridge/types.ts` containing a narrow `CoreBridge` interface and 
 - **Zero duplicated business logic (decision 025):** SolidJS subscribes to pushed `ViewState` snapshots and dispatches user intent commands (`connectInstance`, `login`, `register`, `logout`, `selectConversation`, `sendMessage`, `editMessage`, `deleteMessage`, `markRead`, `reconnect`, and `005`/`006` actions). All sync state, gap detection, retry backoff, unread math, and permission UI gating stay in Rust (`chat-core`).
 - **`wasmBridge` (browser):** Loads `chat-core` WASM, drives browser `WebTransport` / `WebSocket` (`004`), and calls same-origin `/api/v1/*` with the `__Host-rc_session` cookie.
 - **`tauriBridge` (desktop):** Thin wrapper calling Tauri `invoke("core_command", { cmd })` and subscribing to `listen("core:view_updated", handler)`.
-- **Rust desktop controller (`desktop/src-tauri`):** Owns a single background Tokio task hosting `chat-core` state, `client-transport` (native Quinn WebTransport + WSS fallback), HTTPS `/api/v1/*` calls (`X-Roomchord-Client: native` + `Authorization: Bearer <token>`), and OS keyring access. Coalesces view updates before emitting `core:view_updated` over IPC; never streams raw media over Tauri IPC (decision 025).
+- **Rust desktop controller (`desktop/src-tauri`):** Owns a single background Tokio task hosting `chat-core` state, `client-transport` (native Quinn WebTransport + WSS fallback), HTTPS `/api/v1/*` calls (`X-Squelch-Client: native` + `Authorization: Bearer <token>`), and OS keyring access. Coalesces view updates before emitting `core:view_updated` over IPC; never streams raw media over Tauri IPC (decision 025).
 
 ## Instance URL onboarding and OS keyring storage
 
 Unlike the browser client (which runs same-origin from the instance), the desktop app needs explicit instance configuration:
 
-- **Config file:** Stored at `$XDG_CONFIG_HOME/roomchord/config.json` (fallback `~/.config/roomchord/config.json`, dir mode `0700`, file mode `0600`):
+- **Config file:** Stored at `$XDG_CONFIG_HOME/squelch/config.json` (fallback `~/.config/squelch/config.json`, dir mode `0700`, file mode `0600`):
   ```json
   { "instance_url": "https://chat.example.com" }
   ```
-  - Production builds require `https://` URLs (stripping trailing slash). Loopback `http://127.0.0.1:<port>` / `http://localhost:<port>` is permitted only in debug builds or via explicit dev flag (`ROOMCHORD_ALLOW_INSECURE_LOOPBACK=1`) for local development.
-- **Session token storage (`002 DESIGN`):** Stored via the `keyring` crate backed by Linux Secret Service (D-Bus: GNOME Keyring / KWallet), using service `"roomchord"` and account key = normalized `instance_url`. Session tokens are **never** written to `config.json` or any plaintext file.
+  - Production builds require `https://` URLs (stripping trailing slash). Loopback `http://127.0.0.1:<port>` / `http://localhost:<port>` is permitted only in debug builds or via explicit dev flag (`SQUELCH_ALLOW_INSECURE_LOOPBACK=1`) for local development.
+- **Session token storage (`002 DESIGN`):** Stored via the `keyring` crate backed by Linux Secret Service (D-Bus: GNOME Keyring / KWallet), using service `"squelch"` and account key = normalized `instance_url`. Session tokens are **never** written to `config.json` or any plaintext file.
 - **Startup and sign-out flow:**
   1. Launch loads `instance_url` from `config.json`. If unset, render the "Connect to an instance" screen, validate `GET <instance_url>/health` over TLS, persist `instance_url`, and proceed to Login / Register (supporting pasted invite URLs/tokens).
   2. If `instance_url` is set, read the bearer token from OS keyring. If present, fetch a connect ticket via `client-transport` and enter the chat view directly. If rejected (`401 invalid_credentials` / session revoked), delete the stale keyring entry and show Login (with a "Change instance" action).

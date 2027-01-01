@@ -67,6 +67,19 @@ pub async fn history_v2(
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
+/// Read the durable sequence watermark, including empty conversations.
+pub async fn last_seq(
+    tx: &mut Transaction<'_, Postgres>,
+    conversation_id: Uuid,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT coalesce((SELECT last_sequence FROM message_sequences WHERE conversation_id=$1), 0)",
+    )
+    .bind(conversation_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 /// Append within the request layer's transaction.
 pub async fn append_v2(
     tx: &mut Transaction<'_, Postgres>,

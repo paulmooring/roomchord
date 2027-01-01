@@ -11,6 +11,8 @@ mod snapshot;
 #[cfg(test)]
 mod spec006_e2e_tests;
 #[cfg(test)]
+mod spec007_e2e_tests;
+#[cfg(test)]
 mod test_support;
 pub(crate) mod v2;
 
@@ -57,6 +59,10 @@ pub struct Chat {
     chunk_gate: Option<Arc<tokio::sync::Semaphore>>,
     #[cfg(test)]
     response_gate: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    snapshot_marker_gate: Option<v2::ReadStateHandoff>,
+    #[cfg(test)]
+    live_marker_gate: Option<v2::ReadStateHandoff>,
 }
 
 impl Chat {
@@ -98,6 +104,10 @@ impl Chat {
             chunk_gate: None,
             #[cfg(test)]
             response_gate: None,
+            #[cfg(test)]
+            snapshot_marker_gate: None,
+            #[cfg(test)]
+            live_marker_gate: None,
         }
     }
 

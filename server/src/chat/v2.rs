@@ -2,7 +2,7 @@ use super::*;
 use backpressure::{Backpressure, OutboundItem};
 use chat_core::v2::{self, ClientMessage, ErrorCode, Limits, Peer, ProtocolError, ServerMessage};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout_at};
 
@@ -112,6 +112,23 @@ fn stage(_chat: &Chat, name: &'static str) {
     #[cfg(test)]
     if let Some(sender) = &_chat.stages {
         let _ = sender.send(name);
+    }
+}
+
+// Observe the exact pending frame before taking the access read lock.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct ReadStateHandoff {
+    observed: tokio::sync::mpsc::UnboundedSender<Value>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+#[cfg(test)]
+impl ReadStateHandoff {
+    async fn pause(&self, frame: Value) -> Result<()> {
+        self.observed.send(frame)?;
+        self.release.acquire().await?.forget();
+        Ok(())
     }
 }
 
@@ -474,6 +491,7 @@ async fn run_session(
     }
     stage(chat, "subscribe");
     let mut coordinator = Backpressure::new();
+    let mut mark_read_limiter = crate::throttle::MarkReadLimiter::new();
     let mut subscription = chat.events.subscribe();
     let mut touch = tokio::time::interval(Duration::from_secs(3600));
     touch.tick().await;
@@ -486,6 +504,7 @@ async fn run_session(
         let mut builder = Box::pin(start_snapshot(chat, session.account_id));
         let mut visibility = None;
         let mut frames = VecDeque::new();
+        let mut conversation_access = HashMap::new();
         let mut active_snapshot = None;
         loop {
             tokio::select! {
@@ -548,6 +567,13 @@ async fn run_session(
                                 }
                             }
                         } else {
+                            if value["type"] == "mark_read"
+                                && let Some(id) = request_id(&value).filter(|id| id.get_version_num() == 7)
+                                && let Err(delay) = mark_read_limiter.check_and_consume()
+                            {
+                                respond(socket, stream, &rate_limited(id, delay)).await?;
+                                continue;
+                            }
                             if let Some(stream) = stream {
                                 let chat = chat.clone();
                                 let entry = entry.clone();
@@ -626,6 +652,11 @@ async fn run_session(
                 result = &mut builder, if visibility.is_none() => {
                     let (window, snapshot_frames) = result?;
                     visibility = Some(window);
+                    for frame in &snapshot_frames {
+                        if let ServerMessage::SnapshotChunk { lists, .. } = frame {
+                            conversation_access.extend(lists.conversations.iter().map(|item| (item.id, item.parent_id.unwrap_or(item.id))));
+                        }
+                    }
                     frames = snapshot_frames.into();
                 }
                 _ = std::future::ready(()), if !frames.is_empty() => {
@@ -635,6 +666,13 @@ async fn run_session(
                     {
                         stage(chat, "second_chunk");
                         let _permit = gate.acquire().await?;
+                    }
+                    #[cfg(test)]
+                    if let Some(gate) = &chat.snapshot_marker_gate
+                        && let Some(frame @ ServerMessage::SnapshotChunk { lists, .. }) = frames.front()
+                        && !lists.read_states.is_empty()
+                    {
+                        gate.pause(serde_json::to_value(frame)?).await?;
                     }
                     let state = entry.read().await?;
                     if state.epoch != epoch {
@@ -652,7 +690,7 @@ async fn run_session(
                     }
                     let frame = frames.pop_front().unwrap();
                     if let ServerMessage::SnapshotChunk { lists, .. } = &frame
-                        && !allows_lists(&state, session.account_id, lists) {
+                        && !allows_lists(&state, session.account_id, lists, &conversation_access) {
                             drop(state);
                             rebuilds += 1;
                             if rebuilds >= 3 { return Ok(Some(ErrorCode::Internal)); }
@@ -676,6 +714,12 @@ async fn run_session(
                 }
                 _ = std::future::ready(()), if coordinator.has_live_events() => {
                     let item = coordinator.pop().unwrap();
+                    #[cfg(test)]
+                    if let Some(gate) = &chat.live_marker_gate
+                        && matches!(item.routing, snapshot::Audience::ReadState { .. })
+                    {
+                        gate.pause(serde_json::from_slice(&item.encoded)?).await?;
+                    }
                     let state = entry.read().await?;
                     let event: Value = serde_json::from_slice(&item.encoded)?;
                     if state.epoch == epoch && !visibility.as_ref().unwrap().visible(item.xid)
@@ -843,12 +887,19 @@ fn allows_event(
                 && id(&key["conversation_id"]) == Some(*conversation)
                 && id(&key["account_id"]) == Some(*owner)
                 && id(&data["conversation_id"]) == Some(*conversation)
+                && event["version"].as_i64().is_some()
+                && event["version"] == data["version"]
         }
         _ => false,
     }
 }
 
-fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::SnapshotLists) -> bool {
+fn allows_lists(
+    state: &access::AccessState,
+    account: Uuid,
+    lists: &v2::SnapshotLists,
+    conversation_access: &HashMap<Uuid, Uuid>,
+) -> bool {
     let member = |id| state.community_permissions.contains_key(&id);
     let visible = |id| state.visible_conversation_ids.contains(&id);
     lists.communities.iter().all(|item| member(item.id))
@@ -856,7 +907,10 @@ fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::Snapshot
             .categories
             .iter()
             .all(|item| member(item.community_id))
-        && lists.conversations.iter().all(|item| visible(item.parent_id.unwrap_or(item.id)))
+        && lists
+            .conversations
+            .iter()
+            .all(|item| visible(item.parent_id.unwrap_or(item.id)))
         && lists
             .users
             .iter()
@@ -877,10 +931,15 @@ fn allows_lists(state: &access::AccessState, account: Uuid, lists: &v2::Snapshot
                     .get(&item.community_id)
                     .is_some_and(|mask| mask & crate::rbac::APPROVE_MEMBERS != 0)
         })
-        && lists.participants.iter().all(|item| visible(item.conversation_id) &&
-            (item.account_id == account || state.peers.contains(&item.account_id)))
-        // No producer in this slice can supply private read-state owner metadata.
-        && lists.read_states.is_empty()
+        && lists.participants.iter().all(|item| {
+            visible(item.conversation_id)
+                && (item.account_id == account || state.peers.contains(&item.account_id))
+        })
+        && lists.read_states.iter().all(|item| {
+            conversation_access
+                .get(&item.conversation_id)
+                .is_some_and(|&parent| visible(parent))
+        })
 }
 
 enum ResponseWriter<'a, 'b> {
@@ -1002,6 +1061,9 @@ async fn execute_request(
     value: Value,
 ) -> Result<()> {
     let id = request_id(&value);
+    if !id.is_some_and(|id| id.get_version_num() == 7) {
+        return writer.respond(&error(ErrorCode::BadRequest, id)).await;
+    }
     let request = serde_json::from_value::<ClientMessage>(value);
     if matches!(
         &request,
@@ -1027,8 +1089,7 @@ async fn execute_request(
             | ClientMessage::ArchiveThread { .. }
             | ClientMessage::EditMessage { .. }
             | ClientMessage::DeleteMessage { .. })
-    ) && id.is_some_and(|id| id.get_version_num() == 7)
-        && !chat.backpressure.lock().unwrap().allow(account)
+    ) && !chat.backpressure.lock().unwrap().allow(account)
     {
         let mut err = ProtocolError::new(ErrorCode::RateLimited, "Request rate exceeded");
         err.retry_after_ms = Some(100);
@@ -1045,6 +1106,9 @@ async fn execute_request(
                 conversation_id, ..
             }
             | ClientMessage::SendMessage {
+                conversation_id, ..
+            }
+            | ClientMessage::MarkRead {
                 conversation_id, ..
             }
             | ClientMessage::UpdateGroupDm {
@@ -1104,17 +1168,14 @@ async fn execute_request(
     let mut status_targets = Vec::new();
     let mut first_leave = false;
     let mut response = match request {
-        Ok(ClientMessage::Ping { request_id }) if request_id.get_version_num() == 7 => {
-            ServerMessage::Pong { request_id }
-        }
+        Ok(ClientMessage::Ping { request_id }) => ServerMessage::Pong { request_id },
         Ok(ClientMessage::History {
             request_id,
             conversation_id,
             before_seq,
             after_seq,
             limit,
-        }) if request_id.get_version_num() == 7
-            && (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
+        }) if (1..=v2::HISTORY_PAGE_MAX).contains(&limit)
             && (before_seq.is_none() || after_seq.is_none()) =>
         {
             history_page(
@@ -1128,11 +1189,28 @@ async fn execute_request(
             )
             .await?
         }
+        Ok(ClientMessage::MarkRead {
+            request_id,
+            conversation_id,
+            read_seq,
+        }) => {
+            match chat
+                .requests
+                .mark_read(account, request_id, conversation_id, read_seq)
+                .await
+            {
+                Ok(response) => response,
+                Err(err) => {
+                    tracing::warn!(%err, "mark_read failed");
+                    error(ErrorCode::Internal, Some(request_id))
+                }
+            }
+        }
         Ok(ClientMessage::SendMessage {
             request_id,
             conversation_id,
             body,
-        }) if request_id.get_version_num() == 7 && valid_body(&body) => {
+        }) if valid_body(&body) => {
             match chat
                 .requests
                 .send_message(account, request_id, conversation_id, body)
@@ -1183,7 +1261,7 @@ async fn execute_request(
             | ClientMessage::RemoveMember { .. }
             | ClientMessage::LeaveCommunity { .. }
             | ClientMessage::TransferOwnership { .. }),
-        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+        ) => {
             let invalid = match &request {
                 ClientMessage::UpdateCommunity { name, .. } => name
                     .as_ref()
@@ -1243,7 +1321,7 @@ async fn execute_request(
             | ClientMessage::UpdateChannel { .. }
             | ClientMessage::DeleteChannel { .. }
             | ClientMessage::SetRoleScope { .. }),
-        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+        ) => {
             let invalid = match &request {
                 ClientMessage::CreateCategory {
                     name, access_mode, ..
@@ -1334,7 +1412,7 @@ async fn execute_request(
             | ClientMessage::ArchiveThread { .. }
             | ClientMessage::EditMessage { .. }
             | ClientMessage::DeleteMessage { .. }),
-        ) if id.is_some_and(|id| id.get_version_num() == 7) => {
+        ) => {
             let outcome = if matches!(
                 &request,
                 ClientMessage::CreateDm { .. }
@@ -1381,7 +1459,7 @@ async fn execute_request(
         Ok(ClientMessage::RequestStatus {
             request_id,
             request_ids,
-        }) if request_id.get_version_num() == 7 && request_ids.len() <= 100 => {
+        }) if request_ids.len() <= 100 => {
             match chat
                 .requests
                 .status_with_targets(account, &request_ids)
@@ -1455,6 +1533,7 @@ async fn execute_request(
         | ServerMessage::GroupDmMemberAdded { .. }
         | ServerMessage::ThreadCreated { .. }
         | ServerMessage::ThreadUpdated { .. }
+        | ServerMessage::ReadStateUpdated { .. }
         | ServerMessage::MessageUpdated { .. }
         | ServerMessage::MessageDeleted { .. }
         | ServerMessage::CategoryCreated { .. }
@@ -1502,6 +1581,7 @@ async fn execute_request(
             | ServerMessage::MemberRemoved { .. }
             | ServerMessage::CommunityLeft { .. }
             | ServerMessage::OwnershipTransferred { .. }
+            | ServerMessage::ReadStateUpdated { .. }
     ) {
         stage(chat, "private_response_write");
     }
@@ -2257,6 +2337,27 @@ mod tests {
         assert_eq!(response(&mut client).await["type"], "pong");
     }
 
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn non_v7_request_ids_are_rejected_without_target_lookup(pool: PgPool) {
+        let (chat, _, mut client, gate, _) = backpressure_fixture(pool).await;
+        finish_snapshot(&mut client, &gate).await;
+        // Any attempt to resolve a conversation or category now fails immediately.
+        chat.pool.close().await;
+        let id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        let target = Uuid::now_v7();
+        for request in [
+            json!({"type":"mark_read","request_id":id,"conversation_id":target,"read_seq":1}),
+            json!({"type":"history","request_id":id,"conversation_id":target,"limit":10}),
+            json!({"type":"delete_category","request_id":id,"category_id":target}),
+        ] {
+            send(&mut client, request).await;
+            let frame = response(&mut client).await;
+            assert_eq!(frame["type"], "error");
+            assert_eq!(frame["code"], "bad_request");
+            assert_eq!(frame["request_id"], id.to_string());
+        }
+    }
+
     async fn fill_queue(
         chat: &Chat,
         account: Uuid,
@@ -2612,6 +2713,7 @@ mod tests {
             .send_message(account, id, channel, "private".into())
             .await
             .unwrap();
+        assert_eq!(response(&mut client).await["kind"], "read_state_upserted");
         assert_eq!(response(&mut client).await["kind"], "message_created");
         change_access(&chat, account, channel, false).await;
         assert_eq!(response(&mut client).await["kind"], "resync_required");
@@ -2850,7 +2952,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!allows_lists(&state, account, &lists));
+        assert!(!allows_lists(&state, account, &lists, &HashMap::new()));
     }
 
     #[test]
@@ -2895,7 +2997,7 @@ mod tests {
             assert!(!allows_event(&state, account, &routing, event));
             assert!(allows_event(&state, applicant, &routing, event));
         }
-        let read = json!({"kind":"read_state_upserted","entity":{"type":"read_state","key":{"conversation_id":id,"account_id":account}},"data":{"conversation_id":id}});
+        let read = json!({"kind":"read_state_upserted","entity":{"type":"read_state","key":{"conversation_id":id,"account_id":account}},"version":1,"data":{"conversation_id":id,"version":1}});
         let routing = snapshot::Audience::ReadState {
             conversation: id,
             access: id,
@@ -3029,6 +3131,460 @@ mod tests {
         rows.last_mut().unwrap().body.push('x');
         let over = history_response(id, rows, None, Some(0), 100).unwrap();
         assert_page(over, &(1..=47).collect::<Vec<_>>(), true, Some(47));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_mark_read_rate_limit_bypasses_request_dedup(pool: PgPool) {
+        let (chat, account, conversation) = history_fixture(pool.clone()).await;
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut device = Slice2Client::connect(chat, &ticket, false).await;
+        device.finish_snapshot().await;
+        let Slice2Client::Wss(client) = &mut device else {
+            unreachable!()
+        };
+        let ids: Vec<_> = (0..100).map(|_| Uuid::now_v7()).collect();
+        // Queue the whole burst before reading responses. Only the first request
+        // changes state, so at most one live event can interleave with replies.
+        for id in &ids {
+            send(client.as_mut(), json!({"type":"mark_read","request_id":id,"conversation_id":conversation,"read_seq":0})).await;
+        }
+        let mut throttled = 0;
+        for (index, id) in ids.iter().enumerate() {
+            let reply = loop {
+                let frame = device.next().await;
+                if frame["type"] == "event" {
+                    continue;
+                }
+                break frame;
+            };
+            assert_eq!(reply["request_id"], json!(id));
+            if index < 40 || reply["type"] == "read_state_updated" {
+                assert_eq!(reply["type"], "read_state_updated", "{reply}");
+            } else {
+                // Processing the burst can refill tokens between requests.
+                assert_eq!(reply["type"], "error", "{reply}");
+                assert_eq!(reply["code"], "rate_limited");
+                assert!(reply["retry_after_ms"].as_u64().is_some_and(|ms| ms > 0));
+                throttled += 1;
+            }
+        }
+        assert!(throttled > 0, "the burst never reached the rate limit");
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM request_dedup")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    async fn read_state_group(pool: &PgPool, account: Uuid, peer: Uuid) -> Uuid {
+        let group = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind) VALUES ($1,'group_dm')")
+            .bind(group)
+            .execute(pool)
+            .await
+            .unwrap();
+        for participant in [account, peer] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES ($1,$2)",
+            )
+            .bind(group)
+            .bind(participant)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        group
+    }
+
+    async fn read_state_thread(chat: &Chat, account: Uuid, parent: Uuid) -> Uuid {
+        let request::RequestOutcome::Inserted { response, .. } = chat
+            .requests
+            .send_message(account, Uuid::now_v7(), parent, "parent".into())
+            .await
+            .unwrap()
+        else {
+            panic!("parent send failed");
+        };
+        let message: Uuid = serde_json::from_value(response["message_id"].clone()).unwrap();
+        let thread = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind,community_id,parent_id,parent_message_id,name) SELECT $1,'thread',community_id,id,$3,'Thread' FROM conversations WHERE id=$2")
+            .bind(thread).bind(parent).bind(message).execute(&chat.pool).await.unwrap();
+        assert!(matches!(
+            chat.requests
+                .send_message(account, Uuid::now_v7(), thread, "thread".into())
+                .await
+                .unwrap(),
+            request::RequestOutcome::Inserted { .. }
+        ));
+        thread
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn channel_revocation_drops_snapshot_read_states(pool: PgPool) {
+        snapshot_read_state_access_loss(pool, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn group_leave_drops_snapshot_read_states(pool: PgPool) {
+        snapshot_read_state_access_loss(pool, true).await;
+    }
+
+    async fn read_state_access_fixture(pool: PgPool, group: bool) -> (Chat, Uuid, Uuid, Uuid) {
+        let (chat, account, channel) = history_fixture(pool.clone()).await;
+        let parent = if group {
+            let peer = Uuid::now_v7();
+            sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Peer')")
+                .bind(peer)
+                .execute(&pool)
+                .await
+                .unwrap();
+            read_state_group(&pool, account, peer).await
+        } else {
+            channel
+        };
+        let thread = read_state_thread(&chat, account, parent).await;
+        (chat, account, parent, thread)
+    }
+
+    async fn revoke_read_state_access(chat: &Chat, account: Uuid, parent: Uuid, group: bool) {
+        if group {
+            let outcome = chat
+                .requests
+                .handle_dm(
+                    chat.access.clone(),
+                    account,
+                    ClientMessage::LeaveGroupDm {
+                        request_id: Uuid::now_v7(),
+                        conversation_id: parent,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, request::RequestOutcome::Inserted { response, .. } if response["type"] == "group_dm_left")
+            );
+        } else {
+            change_access(chat, account, parent, false).await;
+        }
+    }
+
+    fn read_state_handoff() -> (
+        ReadStateHandoff,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let (observed, receiver) = tokio::sync::mpsc::unbounded_channel();
+        (
+            ReadStateHandoff {
+                observed,
+                release: Arc::new(tokio::sync::Semaphore::new(0)),
+            },
+            receiver,
+        )
+    }
+
+    async fn pending_marker(observed: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Value {
+        timeout(Duration::from_secs(10), observed.recv())
+            .await
+            .expect("read-state handoff was never reached")
+            .unwrap()
+    }
+
+    async fn stored_read_states(pool: &PgPool, account: Uuid) -> Vec<(Uuid, i64, i64)> {
+        sqlx::query_as("SELECT conversation_id,read_seq,version FROM read_states WHERE account_id=$1 ORDER BY conversation_id")
+            .bind(account).fetch_all(pool).await.unwrap()
+    }
+
+    async fn assert_marker_free_snapshot(client: &mut Slice2Client) {
+        let begin = client.next().await;
+        assert_eq!(begin["type"], "snapshot_begin");
+        loop {
+            let frame = client.next().await;
+            assert_eq!(frame["snapshot_id"], begin["snapshot_id"], "{frame}");
+            assert!(frame.get("read_states").is_none(), "{frame}");
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+            assert_eq!(frame["type"], "snapshot_chunk");
+        }
+        let ping = Uuid::now_v7();
+        client
+            .request(json!({"type":"ping","request_id":ping}))
+            .await;
+        assert_eq!(
+            client.next().await,
+            json!({"type":"pong","request_id":ping})
+        );
+        assert!(
+            timeout(Duration::from_millis(200), client.next())
+                .await
+                .is_err()
+        );
+    }
+
+    async fn snapshot_read_state_access_loss(pool: PgPool, group: bool) {
+        let (mut chat, account, parent, thread) =
+            read_state_access_fixture(pool.clone(), group).await;
+        let retained = stored_read_states(&pool, account).await;
+        assert_eq!(retained.len(), 2);
+        assert!(retained.iter().all(|(_, seq, _)| *seq == 1));
+        let (gate, mut observed) = read_state_handoff();
+        chat.snapshot_marker_gate = Some(gate.clone());
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+
+        // Inspect the exact marker-bearing chunk built for this connection.
+        let begin = client.next().await;
+        assert_eq!(begin["type"], "snapshot_begin");
+        let marker = pending_marker(&mut observed).await;
+        assert_eq!(marker["type"], "snapshot_chunk");
+        assert_eq!(marker["snapshot_id"], begin["snapshot_id"]);
+        assert!(marker.get("conversations").is_none());
+        let rows = marker["read_states"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (id, seq, version) in &retained {
+            assert!(rows.iter().any(|row| row["conversation_id"] == json!(id)
+                && row["read_seq"] == json!(seq)
+                && row["version"] == json!(version)));
+        }
+        for index in 0..marker["index"].as_u64().unwrap() {
+            let frame = client.next().await;
+            assert_eq!(frame["type"], "snapshot_chunk");
+            assert_eq!(frame["snapshot_id"], begin["snapshot_id"]);
+            assert_eq!(frame["index"], index);
+            assert!(frame.get("read_states").is_none(), "{frame}");
+        }
+
+        revoke_read_state_access(&chat, account, parent, group).await;
+        gate.release.add_permits(1);
+        let aborted = client.next().await;
+        assert_eq!(aborted["type"], "snapshot_aborted");
+        assert_eq!(aborted["snapshot_id"], marker["snapshot_id"]);
+        assert_marker_free_snapshot(&mut client).await;
+        assert_eq!(stored_read_states(&pool, account).await, retained);
+        assert!(observed.try_recv().is_err());
+        assert!(retained.iter().any(|(id, _, _)| *id == thread));
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn channel_revocation_drops_live_parent_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, false, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn channel_revocation_drops_live_thread_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, false, true).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn group_leave_drops_live_parent_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, true, false).await;
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn group_leave_drops_live_thread_read_state(pool: PgPool) {
+        live_read_state_access_loss(pool, true, true).await;
+    }
+
+    async fn live_read_state_access_loss(pool: PgPool, group: bool, in_thread: bool) {
+        let (mut chat, account, parent, thread) =
+            read_state_access_fixture(pool.clone(), group).await;
+        let target = if in_thread { thread } else { parent };
+        let (gate, mut observed) = read_state_handoff();
+        chat.live_marker_gate = Some(gate.clone());
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        client.finish_snapshot().await;
+
+        // The first committed event exercises the same dequeue gate with access intact.
+        // The second is held after dequeue, before the access barrier is acquired.
+        for seq in [2, 3] {
+            assert!(matches!(
+                chat.requests
+                    .send_message(account, Uuid::now_v7(), target, "live".into())
+                    .await
+                    .unwrap(),
+                request::RequestOutcome::Inserted { .. }
+            ));
+            let event = pending_marker(&mut observed).await;
+            assert_eq!(event["type"], "event");
+            assert_eq!(event["kind"], "read_state_upserted");
+            assert_eq!(
+                event["entity"]["key"],
+                json!({"account_id":account,"conversation_id":target})
+            );
+            assert_eq!(event["data"]["conversation_id"], json!(target));
+            assert_eq!(event["data"]["read_seq"], seq);
+            let retained = stored_read_states(&pool, account).await;
+            assert_eq!(retained.len(), 2);
+            assert!(retained.iter().any(|(id, read_seq, version)| *id == target
+                && *read_seq == seq
+                && event["version"] == json!(version)));
+            assert!(
+                retained
+                    .iter()
+                    .any(|(id, read_seq, _)| *id != target && *read_seq == 1)
+            );
+
+            if seq == 2 {
+                gate.release.add_permits(1);
+                assert_eq!(client.next().await, event);
+                assert_eq!(client.next().await["kind"], "message_created");
+            } else {
+                revoke_read_state_access(&chat, account, parent, group).await;
+                gate.release.add_permits(1);
+                let resync = client.next().await;
+                assert_eq!(resync["type"], "event");
+                assert_eq!(resync["kind"], "resync_required");
+                assert_marker_free_snapshot(&mut client).await;
+                assert_eq!(stored_read_states(&pool, account).await, retained);
+                assert!(observed.try_recv().is_err());
+            }
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn wss_mark_read_syncs_only_the_owners_devices(pool: PgPool) {
+        let (chat, account, conversation) = history_fixture(pool.clone()).await;
+        let peer = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name) VALUES ($1,'Peer')")
+            .bind(peer)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO community_members(community_id,account_id) SELECT community_id,$2 FROM conversations WHERE id=$1")
+            .bind(conversation).bind(peer).execute(&pool).await.unwrap();
+        let group = read_state_group(&pool, account, peer).await;
+        let thread = read_state_thread(&chat, account, group).await;
+        let mut devices = Vec::new();
+        let mut reducer = v2::SnapshotReducer::default();
+        let unread = |reducer: &v2::SnapshotReducer| {
+            let read_seq = reducer
+                .state
+                .entities()
+                .find_map(|(kind, data)| {
+                    (kind == "read_state" && data["conversation_id"] == json!(conversation))
+                        .then(|| data["read_seq"].as_i64().unwrap())
+                })
+                .unwrap_or(0);
+            (reducer.state.last_seq(conversation).unwrap() - read_seq).max(0)
+        };
+        for owner in [account, account, peer] {
+            let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
+            let mut device = Slice2Client::connect(chat.clone(), &ticket, false).await;
+            if devices.len() == 1 {
+                loop {
+                    let frame = device.next().await;
+                    let done = frame["type"] == "snapshot_end";
+                    reducer
+                        .receive(serde_json::from_value(frame).unwrap())
+                        .unwrap();
+                    if done {
+                        break;
+                    }
+                }
+            } else {
+                device.finish_snapshot().await;
+            }
+            devices.push(device);
+        }
+        let mut bus = chat.events.subscribe();
+        let request_id = Uuid::now_v7();
+        devices[0].request(json!({"type":"mark_read","request_id":request_id,"conversation_id":conversation,"read_seq":0})).await;
+        let reply = devices[0].next().await;
+        assert_eq!(reply["type"], "read_state_updated");
+        assert_eq!(reply["request_id"], json!(request_id));
+        let event = timeout(Duration::from_secs(5), bus.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.audience, vec![account]);
+        assert!(
+            matches!(event.routing, snapshot::Audience::ReadState { conversation: entity, access, owner } if entity == conversation && access == conversation && owner == account)
+        );
+        assert_eq!(event.message["kind"], "read_state_upserted");
+        let live = devices[1].next().await;
+        assert_eq!(live, event.message);
+        reducer
+            .receive(serde_json::from_value(live.clone()).unwrap())
+            .unwrap();
+        assert_eq!(unread(&reducer), 0);
+        assert_eq!(live["data"]["conversation_id"], json!(conversation));
+        // Confirm C remains responsive, then watch for any delayed private event.
+        let ping = Uuid::now_v7();
+        devices[2]
+            .request(json!({"type":"ping","request_id":ping}))
+            .await;
+        let reply = devices[2].next().await;
+        assert_eq!(reply["type"], "pong");
+        assert_eq!(reply["request_id"], json!(ping));
+        assert!(
+            timeout(Duration::from_millis(200), devices[2].next())
+                .await
+                .is_err()
+        );
+        let request_id = Uuid::now_v7();
+        let ack = mutation_reply(&mut devices[0], json!({"type":"send_message","request_id":request_id,"conversation_id":conversation,"body":"self-send"})).await;
+        assert_eq!(ack["type"], "ack");
+        let marker = devices[1].next().await;
+        reducer
+            .receive(serde_json::from_value(marker.clone()).unwrap())
+            .unwrap();
+        assert_eq!(
+            unread(&reducer),
+            0,
+            "own send must never light up the unread badge"
+        );
+        assert_eq!(marker["kind"], "read_state_upserted");
+        assert_eq!(marker["data"]["read_seq"], 1);
+        let message = devices[1].next().await;
+        assert_eq!(message["kind"], "message_created");
+        reducer
+            .receive(serde_json::from_value(message).unwrap())
+            .unwrap();
+        assert_eq!(reducer.state.last_seq(conversation), Some(1));
+        assert_eq!(unread(&reducer), 0);
+        assert_eq!(devices[2].next().await["kind"], "message_created");
+        let expected: Vec<(Uuid,i64,i64)> = sqlx::query_as("SELECT conversation_id,read_seq,version FROM read_states WHERE account_id=$1 ORDER BY conversation_id")
+            .bind(account).fetch_all(&pool).await.unwrap();
+        assert_eq!(expected.len(), 3);
+        assert!(expected.iter().all(|(_, seq, _)| *seq == 1));
+        assert_eq!(
+            expected
+                .iter()
+                .map(|(id, _, _)| *id)
+                .collect::<std::collections::HashSet<_>>(),
+            [conversation, group, thread].into_iter().collect()
+        );
+        let (_, ticket) = wt_ticket(&chat, account, 3600).await;
+        let mut reconnected = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        let mut markers = Vec::new();
+        loop {
+            let frame = reconnected.next().await;
+            if frame["type"] == "snapshot_end" {
+                break;
+            }
+            if let Some(rows) = frame["read_states"].as_array() {
+                markers.extend(rows.iter().cloned());
+            }
+        }
+        assert!(markers.contains(&marker["data"]));
+        let mut restored: Vec<(Uuid, i64, i64)> = markers
+            .into_iter()
+            .map(|value| {
+                let row: v2::ReadState = serde_json::from_value(value).unwrap();
+                (row.conversation_id, row.read_seq, row.version)
+            })
+            .collect();
+        restored.sort_unstable_by_key(|row| row.0);
+        assert_eq!(restored, expected);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -3235,6 +3791,7 @@ mod tests {
                 // saw neither private request event on its control writer.
                 assert_eq!(mutation_reply(&mut reviewer,json!({"type":"send_message","request_id":Uuid::now_v7(),"conversation_id":channel,"body":"visible"})).await["type"],"ack");
                 assert_eq!(user.next().await["kind"], "message_created");
+                assert_eq!(reviewer.next().await["kind"], "read_state_upserted");
                 assert_eq!(reviewer.next().await["kind"], "message_created");
                 assert_eq!(moderator.next().await["kind"], "message_created");
                 // The outsider's own later event fences both earlier private
@@ -4272,6 +4829,7 @@ mod tests {
                 .await?,
             request::RequestOutcome::Inserted { .. }
         ));
+        assert_eq!(initial.next().await["kind"], "read_state_upserted");
         let event = initial.next().await;
         assert_eq!(event["kind"], "message_created");
         assert_eq!(event["data"]["body"], "visible scoped message");
@@ -5472,5 +6030,58 @@ mod tests {
             Some(2),
         );
         assert_eq!(chat.history_cache.max_seq(channel), Some(3));
+    }
+
+    #[test]
+    fn allows_lists_unit_filters_read_states_by_parent_visibility() {
+        use std::collections::{HashMap, HashSet};
+
+        let account = Uuid::now_v7();
+        let parent = Uuid::now_v7();
+        let revoked_parent = Uuid::now_v7();
+        let visible_conv = Uuid::now_v7();
+        let revoked_conv = Uuid::now_v7();
+        let unmapped_conv = Uuid::now_v7();
+
+        let mut state = access::AccessState::default();
+        state.visible_conversation_ids = HashSet::from([parent]);
+
+        // Positive: read_state whose conversation's parent is visible.
+        {
+            let mut lists = v2::SnapshotLists::default();
+            lists.read_states.push(v2::ReadState {
+                conversation_id: visible_conv,
+                read_seq: 1,
+                version: 1,
+            });
+            let mut conversation_access = HashMap::new();
+            conversation_access.insert(visible_conv, parent);
+            assert!(allows_lists(&state, account, &lists, &conversation_access));
+        }
+
+        // Negative: read_state whose conversation's parent is not visible.
+        {
+            let mut lists = v2::SnapshotLists::default();
+            lists.read_states.push(v2::ReadState {
+                conversation_id: revoked_conv,
+                read_seq: 1,
+                version: 1,
+            });
+            let mut conversation_access = HashMap::new();
+            conversation_access.insert(revoked_conv, revoked_parent);
+            assert!(!allows_lists(&state, account, &lists, &conversation_access));
+        }
+
+        // Negative: read_state whose target is not in conversation_access (unmapped).
+        {
+            let mut lists = v2::SnapshotLists::default();
+            lists.read_states.push(v2::ReadState {
+                conversation_id: unmapped_conv,
+                read_seq: 1,
+                version: 1,
+            });
+            let conversation_access: HashMap<Uuid, Uuid> = HashMap::new();
+            assert!(!allows_lists(&state, account, &lists, &conversation_access));
+        }
     }
 }

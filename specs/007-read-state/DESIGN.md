@@ -20,7 +20,7 @@ Users need accurate unread indicators across channels, DMs, group DMs, and threa
 
 ### `mark_read` request (protocol v2)
 
-- **Wire shape:** `mark_read {request_id, conversation_id, read_seq}` → response `read_state_updated {conversation_id, read_seq, version}`.
+- **Wire shape:** `mark_read {request_id, conversation_id, read_seq}` → response `read_state_updated {request_id, conversation_id, read_seq, version}`. The reply echoes the request ID as in Spec 003. Live updates use the existing `event` envelope with kind `read_state_upserted`, entity type `read_state`, composite key `{account_id, conversation_id}`, and versioned data `{conversation_id, read_seq, version}`.
 - **Authorization:** Caller must have read access to `conversation_id` (direct `visible_conversation_ids` check for top-level conversations, or via `parent_id` for threads). Reject inaccessible or deleted conversations with `forbidden` / `not_found`.
 - **Bypasses `request_dedup`:** Because `mark_read` is monotonic and naturally idempotent, it does not write to `003`'s `request_dedup` table (preventing dedup-table churn and mutating rate-limit contention while switching channels). Apply a lightweight per-connection rate limit (20/s, burst 40) to bound DB writes.
 - **Clamping and monotonic upsert:**
@@ -37,18 +37,18 @@ Users need accurate unread indicators across channels, DMs, group DMs, and threa
      WHERE read_states.read_seq < EXCLUDED.read_seq
      RETURNING read_seq, version
      ```
-  4. If the row was inserted or updated (marker actually advanced), publish `read_state_updated {conversation_id, read_seq, version}` to the bus with audience `[account_id]` only (private per-user state) so all of the user's other connected devices update live.
+  4. If the row was inserted or updated (marker actually advanced), publish `read_state_upserted {conversation_id, read_seq, version}` to the bus with audience `[account_id]` only (private per-user state) so all of the user's other connected devices update live.
   5. If `WHERE` skipped the update (equal or backwards `read_seq`), fetch and return the existing `(read_seq, version)` without bumping `version` or emitting a bus event.
 
 ### Auto-advance on own sent messages
 
 - Inside `send_message`, immediately after the messaging module persists the message and returns `new_seq`, execute the same monotonic upsert (`GREATEST(read_seq, new_seq)`) for the sender's `account_id` before committing.
-- Publish `read_state_updated` to the sender's other devices alongside `message_created` so posting a message on Device A never lights up an unread badge on Device B.
+- Publish `read_state_upserted` to the sender's other devices alongside `message_created` so posting a message on Device A never lights up an unread badge on Device B.
 
 ## Snapshot filtering and access loss
 
 - On connect/resnapshot (`003`), populate `read_states[] {conversation_id, read_seq, version}` **filtered strictly** to conversations currently accessible to the account (top-level conversations in `visible_conversation_ids` plus non-deleted threads whose `parent_id` is in `visible_conversation_ids`).
-- Losing access to a channel or leaving a group DM hides its `read_state` immediately at snapshot and live-delivery time without requiring synchronous row deletion. Hard-purged conversations cascade-delete their `read_states` rows (`ON DELETE CASCADE`).
+- Losing access to a channel or leaving a group DM hides its `read_state` immediately at snapshot and live-delivery time without requiring synchronous row deletion. Hard-purged conversations cascade-delete their `read_states` rows (`ON DELETE CASCADE`). This is the read-state exception to Spec 003’s generic soft-delete rule: access-filtered replacement snapshots remove inaccessible state from the client, so read states require no individual tombstones or `deleted_at` column.
 
 ## Client core unread calculation and UI indicators
 
@@ -61,7 +61,7 @@ All unread computation lives in `chat-core` (no duplicated JS math, decision 025
 - **Thread unread rollup:** For any parent conversation `p`:
   - `has_unread_threads(p) = any(t in threads_of(p) where t.last_seq > read_seq(t))`
   - Sidebar displays unread styling/count on individual channels, DMs, group DMs, and threads, plus a subtle thread-activity indicator on a parent channel when `has_unread_threads(p)` is true.
-- **Client debounce:** While viewing a conversation at the latest message, debounce outbound `mark_read` calls by **500 ms** per conversation, coalescing rapid incoming messages, and flush immediately when switching away from a conversation. Apply the local `read_seq` optimistically in `chat-core` and reconcile on `read_state_updated` (highest `version` wins per `003 SYNC`).
+- **Client debounce:** While viewing a conversation at the latest message, debounce outbound `mark_read` calls by **500 ms** per conversation, coalescing rapid incoming messages, and flush immediately when switching away from a conversation. Apply the local `read_seq` optimistically in `chat-core` and reconcile on `read_state_updated` replies and `read_state_upserted` events (highest `version` wins per `003 SYNC`).
 
 ## Open for later phases
 

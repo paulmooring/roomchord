@@ -10,6 +10,11 @@ use wasm_bindgen::prelude::*;
 pub struct BrowserClient {
     reducer: SnapshotReducer,
     pending: PendingRequests,
+    pending_reads: BTreeMap<Uuid, PendingRead>,
+    seen_seq: BTreeMap<Uuid, i64>,
+    flushed_reads: Vec<ClientMessage>,
+    in_flight_reads: BTreeMap<Uuid, (Uuid, i64)>,
+    retired_read_requests: BTreeSet<Uuid>,
     active_conversation: Option<Uuid>,
     active_thread: Option<Uuid>,
     caches: BTreeMap<Uuid, ConversationCache>,
@@ -24,6 +29,13 @@ pub struct BrowserClient {
     reconnect: bool,
     session_lost: bool,
     error: String,
+}
+
+struct PendingRead {
+    request_id: Uuid,
+    seq: i64,
+    due: Option<u64>,
+    retry_not_before: Option<u64>,
 }
 
 #[derive(Default)]
@@ -124,6 +136,7 @@ impl BrowserClient {
     pub fn disconnected(&mut self) {
         self.reducer.disconnected();
         self.invalidate();
+        self.retired_read_requests.clear();
     }
 
     pub fn send(&mut self, body: String, elapsed: f64, wall: f64) -> Option<String> {
@@ -177,6 +190,15 @@ impl BrowserClient {
                     && self.caches.get(&conversation_id).is_some_and(|cache| {
                         cache.history.is_some_and(|(id, _)| id == request_id)
                     });
+            }
+            ClientMessage::MarkRead {
+                request_id,
+                conversation_id,
+                read_seq,
+            } => {
+                return self.synchronized
+                    && self.access.contains_key(&conversation_id)
+                    && self.in_flight_reads.get(&request_id) == Some(&(conversation_id, read_seq));
             }
             ClientMessage::RequestStatus { .. } => return self.synchronized,
             ClientMessage::Ping { .. } | ClientMessage::Resnapshot { .. } => return true,
@@ -257,7 +279,52 @@ impl BrowserClient {
                 }
             }
         }
+        frames.extend(self.take_flushed_reads());
+        let now = clock(elapsed, wall).elapsed_ms;
+        let due: Vec<_> = self
+            .pending_reads
+            .iter_mut()
+            .filter_map(|(id, pending)| {
+                let deadline = *pending.due.get_or_insert(now.saturating_add(500));
+                (deadline <= now && pending.retry_not_before.is_none_or(|retry| retry <= now))
+                    .then_some(*id)
+            })
+            .collect();
+        self.flush_outgoing(due.into_iter(), Some(now));
+        frames.extend(self.take_flushed_reads());
         serde_json::to_string(&frames).unwrap()
+    }
+
+    /// Report the highest sequence actually viewed in a conversation.
+    pub fn set_seen_seq(&mut self, conversation_id: &str, seq: i64, elapsed: f64) {
+        let Ok(id) = Uuid::parse_str(conversation_id) else {
+            return;
+        };
+        if !self.synchronized || !self.access.contains_key(&id) {
+            return;
+        }
+        self.record_seen_seq(id, seq);
+        self.mark_caught_up(id, Some((elapsed as u64).saturating_add(500)));
+    }
+
+    /// Explicit read requests also report a viewed sequence.
+    pub fn mark_read(&mut self, conversation_id: &str, read_seq: i64, elapsed: f64) {
+        let Ok(id) = Uuid::parse_str(conversation_id) else {
+            return;
+        };
+        if !self.synchronized || !self.access.contains_key(&id) {
+            return;
+        }
+        let last = self.reducer.state.last_seq(id).unwrap_or(0);
+        let clamped = read_seq.clamp(0, last);
+        self.record_seen_seq(id, clamped);
+        if clamped > self.effective_read_seq(id) {
+            self.schedule_read(id, clamped, Some((elapsed as u64).saturating_add(500)));
+        }
+    }
+
+    pub fn flush_pending_reads(&mut self) -> String {
+        serde_json::to_string(&self.take_flushed_reads()).unwrap()
     }
 
     pub fn send_again(&mut self, id: &str, elapsed: f64, wall: f64) -> Option<String> {
@@ -360,12 +427,19 @@ impl BrowserClient {
             return None;
         }
         if self.active_conversation != Some(id) {
+            self.flush_outgoing(
+                [self.active_conversation, self.active_thread]
+                    .into_iter()
+                    .flatten(),
+                None,
+            );
             self.active_thread = None;
             self.active_conversation = Some(id);
             self.generation = self.generation.wrapping_add(1);
         }
         self.ready = true;
         self.touch(id);
+        self.mark_caught_up(id, None);
         self.history_request(id, false).map(|frame| encode(&frame))
     }
 
@@ -378,12 +452,15 @@ impl BrowserClient {
         {
             return None;
         }
+        self.flush_outgoing(self.active_thread.into_iter(), None);
         self.active_thread = Some(id);
         self.touch(id);
+        self.mark_caught_up(id, None);
         self.history_request(id, false).map(|frame| encode(&frame))
     }
 
     pub fn close_thread(&mut self) {
+        self.flush_outgoing(self.active_thread.into_iter(), None);
         self.active_thread = None;
     }
 
@@ -418,6 +495,108 @@ fn clock(elapsed: f64, wall: f64) -> RetryClock {
 }
 
 impl BrowserClient {
+    fn effective_read_seq(&self, conversation: Uuid) -> i64 {
+        // Only outstanding requests can support an optimistic advance.
+        self.in_flight_reads
+            .values()
+            .filter(|(id, _)| *id == conversation)
+            .map(|(_, seq)| *seq)
+            .chain(
+                self.pending_reads
+                    .get(&conversation)
+                    .map(|pending| pending.seq),
+            )
+            .fold(self.reducer.state.read_seq(conversation), i64::max)
+    }
+
+    fn unread_count(&self, conversation: Uuid) -> i64 {
+        (self.reducer.state.last_seq(conversation).unwrap_or(0)
+            - self.effective_read_seq(conversation))
+        .max(0)
+    }
+
+    fn has_unread(&self, conversation: Uuid) -> bool {
+        self.unread_count(conversation) > 0
+    }
+
+    fn has_unread_threads(&self, parent: Uuid) -> bool {
+        self.access.values().any(|a| {
+            a.conversation.kind == "thread"
+                && a.conversation.parent_id == Some(parent)
+                && self.has_unread(a.conversation.id)
+        })
+    }
+
+    fn schedule_read(&mut self, id: Uuid, seq: i64, due: Option<u64>) {
+        let retry_not_before = self.pending_reads.get(&id).and_then(|p| p.retry_not_before);
+        self.pending_reads.insert(
+            id,
+            PendingRead {
+                request_id: Uuid::now_v7(),
+                seq,
+                due,
+                retry_not_before,
+            },
+        );
+    }
+
+    fn record_seen_seq(&mut self, id: Uuid, seq: i64) {
+        let last = self.reducer.state.last_seq(id).unwrap_or(0);
+        let seen = self.seen_seq.entry(id).or_default();
+        *seen = (*seen).max(seq.clamp(0, last));
+    }
+
+    fn has_seen_latest(&self, id: Uuid) -> bool {
+        self.reducer
+            .state
+            .last_seq(id)
+            .is_some_and(|last| self.seen_seq.get(&id).is_some_and(|seen| *seen >= last))
+    }
+
+    fn mark_caught_up(&mut self, id: Uuid, due: Option<u64>) {
+        if Some(id) != self.active_conversation && Some(id) != self.active_thread {
+            return;
+        }
+        let last = self.reducer.state.last_seq(id).unwrap_or(0);
+        if self
+            .caches
+            .get(&id)
+            .is_some_and(|c| c.initialized && c.cursor >= last)
+            && self.has_seen_latest(id)
+            && last > self.effective_read_seq(id)
+        {
+            self.schedule_read(id, last, due);
+        }
+    }
+
+    fn take_flushed_reads(&mut self) -> Vec<ClientMessage> {
+        std::mem::take(&mut self.flushed_reads)
+    }
+
+    fn flush_outgoing(&mut self, conversations: impl Iterator<Item = Uuid>, now: Option<u64>) {
+        for id in conversations {
+            if self.pending_reads.get(&id).is_some_and(|pending| {
+                pending
+                    .retry_not_before
+                    .is_some_and(|retry| now.is_none_or(|time| time < retry))
+            }) {
+                continue;
+            }
+            if let Some(pending) = self.pending_reads.remove(&id) {
+                let read_seq = pending
+                    .seq
+                    .min(self.seen_seq.get(&id).copied().unwrap_or(0));
+                self.in_flight_reads
+                    .insert(pending.request_id, (id, read_seq));
+                self.flushed_reads.push(ClientMessage::MarkRead {
+                    request_id: pending.request_id,
+                    conversation_id: id,
+                    read_seq,
+                });
+            }
+        }
+    }
+
     fn can_send_to(&self, id: Uuid) -> bool {
         self.synchronized
             && self
@@ -428,7 +607,16 @@ impl BrowserClient {
 
     fn touch(&mut self, id: Uuid) {
         self.usage += 1;
-        self.caches.entry(id).or_default().last_used = self.usage;
+        let initialized = self.reducer.state.last_seq(id) == Some(0);
+        // A known-empty conversation has no history to load. Live messages can
+        // advance its cursor from zero even while the pane is inactive.
+        self.caches
+            .entry(id)
+            .or_insert_with(|| ConversationCache {
+                initialized,
+                ..Default::default()
+            })
+            .last_used = self.usage;
         if self.caches.len() > 32 {
             let victim = self
                 .caches
@@ -614,7 +802,7 @@ impl BrowserClient {
         )
     }
 
-    fn refresh_access(&mut self) {
+    fn refresh_access(&mut self, now: RetryClock) {
         let Some(actor) = self.reducer.state.account.as_ref().map(|a| a.account_id) else {
             return;
         };
@@ -713,6 +901,19 @@ impl BrowserClient {
         }
         self.access = access;
         let targets: BTreeSet<_> = self.access.keys().copied().collect();
+        self.pending_reads.retain(|id, _| targets.contains(id));
+        self.seen_seq.retain(|id, _| targets.contains(id));
+        self.in_flight_reads.retain(|request_id, (id, _)| {
+            if targets.contains(id) {
+                true
+            } else {
+                self.retired_read_requests.insert(*request_id);
+                false
+            }
+        });
+        self.flushed_reads.retain(|frame| {
+            matches!(frame, ClientMessage::MarkRead { conversation_id, .. } if targets.contains(conversation_id))
+        });
         self.caches.retain(|id, _| targets.contains(id));
         self.pending.retain_targets(&targets);
         let previous = self.active_conversation;
@@ -737,6 +938,9 @@ impl BrowserClient {
         if previous != self.active_conversation {
             self.active_thread = None;
             self.generation = self.generation.wrapping_add(1);
+            if let Some(id) = self.active_conversation {
+                self.mark_caught_up(id, Some(now.elapsed_ms.saturating_add(500)));
+            }
         }
         if self.active_thread.is_some_and(|id| {
             self.access
@@ -802,7 +1006,8 @@ impl BrowserClient {
             "can_delete": !deleted && (author || access.can_moderate()),
             "can_start_thread": access.conversation.kind != "thread" && !deleted && access.can_send() && thread.is_none(),
             "thread": thread.map(|t| json!({"id":t.conversation.id,"name":t.conversation.name,
-                "reply_count":self.reducer.state.last_seq(t.conversation.id).unwrap_or(0),"archived":t.conversation.archived_at.is_some()}))
+                "reply_count":self.reducer.state.last_seq(t.conversation.id).unwrap_or(0),"archived":t.conversation.archived_at.is_some(),
+                "unread_count":self.unread_count(t.conversation.id),"has_unread":self.has_unread(t.conversation.id)}))
         })
     }
 
@@ -833,7 +1038,11 @@ impl BrowserClient {
             "label": label, "participants": members, "archived":c.archived_at.is_some(),
             "parent_archived": access.parent_archived, "can_send": access.can_send(),
             "can_moderate": access.can_moderate(), "can_manage": access.permissions & rbac::MANAGE_CHANNELS != 0,
-            "can_archive": self.can_archive(access)
+            "can_archive": self.can_archive(access),
+            "read_seq": self.effective_read_seq(c.id),
+            "unread_count": self.unread_count(c.id),
+            "has_unread": self.has_unread(c.id),
+            "has_unread_threads": self.has_unread_threads(c.id)
         }).as_object().unwrap().clone());
         value
     }
@@ -1039,6 +1248,7 @@ impl BrowserClient {
                         {
                             return Err(SnapshotError);
                         }
+                        self.mark_caught_up(id, Some(now.elapsed_ms.saturating_add(500)));
                     }
                 }
             }
@@ -1049,13 +1259,17 @@ impl BrowserClient {
             } if self.synchronized => {
                 let message: Message =
                     serde_json::from_value(data.clone()).map_err(|_| SnapshotError)?;
-                if let Some(cache) = self.caches.get_mut(&message.conversation_id) {
+                let id = message.conversation_id;
+                // Include this event's watermark before testing whether history is caught up.
+                self.reducer.state.observe_seq(id, message.seq);
+                if let Some(cache) = self.caches.get_mut(&id) {
                     cache.merge(message);
                     if cache.initialized {
                         while cache.messages.contains_key(&(cache.cursor + 1)) {
                             cache.cursor += 1;
                         }
                     }
+                    self.mark_caught_up(id, Some(now.elapsed_ms.saturating_add(500)));
                 }
             }
             ServerMessage::Event {
@@ -1072,6 +1286,64 @@ impl BrowserClient {
                         data["seq"].as_i64().ok_or(SnapshotError)?,
                         data["version"].as_i64().ok_or(SnapshotError)?,
                         data["deleted_at"].as_str().ok_or(SnapshotError)?.into(),
+                    );
+                }
+            }
+            ServerMessage::ReadStateUpdated {
+                request_id,
+                conversation_id,
+                read_seq,
+                version,
+            } => {
+                self.retired_read_requests.remove(request_id);
+                if self
+                    .in_flight_reads
+                    .get(request_id)
+                    .is_some_and(|(id, _)| id == conversation_id)
+                {
+                    self.reducer.state.apply_read_state(ReadState {
+                        conversation_id: *conversation_id,
+                        read_seq: *read_seq,
+                        version: *version,
+                    });
+                    self.in_flight_reads.remove(request_id);
+                }
+            }
+            ServerMessage::Error { request_id, error }
+                if !matches!(
+                    error.code,
+                    ErrorCode::SessionRevoked | ErrorCode::SessionExpired
+                ) && request_id.is_some_and(|id| self.retired_read_requests.remove(&id)) =>
+            {
+                // The read was retired before its outcome arrived.
+                return Ok(());
+            }
+            ServerMessage::Error { request_id, error }
+                if request_id.is_some_and(|id| self.in_flight_reads.contains_key(&id)) =>
+            {
+                let id = request_id.unwrap();
+                let (conversation_id, seq) = self.in_flight_reads.remove(&id).unwrap();
+                if error.code == ErrorCode::RateLimited {
+                    let retry = now
+                        .elapsed_ms
+                        .saturating_add(error.retry_after_ms.unwrap_or(500));
+                    let pending =
+                        self.pending_reads
+                            .entry(conversation_id)
+                            .or_insert(PendingRead {
+                                request_id: id,
+                                seq,
+                                due: Some(now.elapsed_ms),
+                                retry_not_before: None,
+                            });
+                    if pending.seq < seq {
+                        pending.seq = seq;
+                        pending.request_id = id;
+                    }
+                    pending.retry_not_before = Some(
+                        pending
+                            .retry_not_before
+                            .map_or(retry, |previous| previous.max(retry)),
                     );
                 }
             }
@@ -1123,7 +1395,7 @@ impl BrowserClient {
             if prior_view.scope() != next_view.scope() {
                 self.generation = self.generation.wrapping_add(1);
             }
-            self.refresh_access();
+            self.refresh_access(now);
             if completed {
                 self.error.clear();
                 let frames = self.pending.reconnect(now);
@@ -1223,6 +1495,13 @@ impl BrowserClient {
         self.caches.clear();
         self.access.clear();
         self.threads.clear();
+        self.pending_reads.clear();
+        self.seen_seq.clear();
+        self.flushed_reads.clear();
+        // Read outcomes can still arrive on the same connection after resync.
+        self.retired_read_requests
+            .extend(self.in_flight_reads.keys().copied());
+        self.in_flight_reads.clear();
         self.error.clear();
     }
 
@@ -1920,6 +2199,813 @@ mod tests {
 
     fn message(conversation: Uuid, seq: i64) -> Value {
         json!({"message_id":Uuid::now_v7(),"conversation_id":conversation,"seq":seq,"author_account_id":Uuid::now_v7(),"body":"hello","created_at":"2026-12-24T00:00:00Z"})
+    }
+
+    fn add_read_test_conversation(
+        client: &mut BrowserClient,
+        id: Uuid,
+        parent: Option<Uuid>,
+        last: i64,
+    ) {
+        receive(
+            client,
+            json!({"type":"event","kind":"conversation_upserted","entity":{"type":"conversation","key":id},"version":1,
+            "data":{"id":id,"kind":if parent.is_some() {"thread"} else {"channel"},"community_id":Uuid::from_u128(100),"parent_id":parent,"name":"extra","version":1,"last_seq":last}}),
+        );
+    }
+
+    fn read_frames(json: String) -> Vec<ClientMessage> {
+        serde_json::from_str(&json).unwrap()
+    }
+
+    fn assert_read_frame(frames: Vec<ClientMessage>, conversation: Uuid, seq: i64) -> Uuid {
+        let [
+            ClientMessage::MarkRead {
+                request_id,
+                conversation_id,
+                read_seq,
+            },
+        ] = frames.as_slice()
+        else {
+            panic!("expected one read frame");
+        };
+        assert_eq!((*conversation_id, *read_seq), (conversation, seq));
+        *request_id
+    }
+
+    #[test]
+    fn unread_counts_and_thread_rollup() {
+        let mut client = BrowserClient::new();
+        let channel = Uuid::from_u128(1);
+        let thread = Uuid::from_u128(2);
+        snapshot(&mut client, channel, 5);
+        add_read_test_conversation(&mut client, thread, Some(channel), 3);
+        assert_eq!(client.unread_count(channel), 5);
+        assert!(client.has_unread(channel));
+        assert!(client.has_unread_threads(channel));
+        assert_eq!(client.unread_count(thread), 3);
+        assert!(client.has_unread(thread));
+        let view = client.conversation_view(&client.access[&channel], &BTreeMap::new(), &[]);
+        assert_eq!(view["read_seq"], 0);
+        assert_eq!(view["unread_count"], 5);
+        assert_eq!(view["has_unread"], true);
+        assert_eq!(view["has_unread_threads"], true);
+        client.mark_read(&thread.to_string(), 3, 0.);
+        assert!(!client.has_unread_threads(channel));
+        assert_eq!(client.unread_count(thread), 0);
+    }
+
+    #[test]
+    fn unread_never_negative() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        assert_eq!(client.unread_count(id), 0);
+        snapshot(&mut client, id, 0);
+        client.reducer.state.apply_read_state(ReadState {
+            conversation_id: id,
+            read_seq: 5,
+            version: 1,
+        });
+        assert_eq!(client.unread_count(id), 0);
+    }
+
+    #[test]
+    fn debounce_coalescing_burst() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        snapshot(&mut client, id, 5);
+        for (seq, elapsed) in [(1, 0.), (3, 10.), (99, 20.)] {
+            client.mark_read(&id.to_string(), seq, elapsed);
+        }
+        assert_eq!(client.pending_reads.len(), 1);
+        assert!(read_frames(client.tick(519., 519.)).is_empty());
+        assert_read_frame(read_frames(client.tick(520., 520.)), id, 5);
+        assert!(read_frames(client.tick(1000., 1000.)).is_empty());
+    }
+
+    #[test]
+    fn immediate_flush_on_switch() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let thread = Uuid::from_u128(3);
+        let other_thread = Uuid::from_u128(4);
+        snapshot(&mut client, a, 5);
+        add_read_test_conversation(&mut client, b, None, 5);
+        add_read_test_conversation(&mut client, thread, Some(a), 3);
+        add_read_test_conversation(&mut client, other_thread, Some(a), 3);
+        client.open_thread(&thread.to_string());
+        client.mark_read(&thread.to_string(), 3, 0.);
+        client.open_thread(&other_thread.to_string());
+        assert_read_frame(read_frames(client.flush_pending_reads()), thread, 3);
+        client.mark_read(&other_thread.to_string(), 3, 1.);
+        client.close_thread();
+        assert_read_frame(read_frames(client.flush_pending_reads()), other_thread, 3);
+        client.mark_read(&a.to_string(), 5, 2.);
+        client.select_conversation(&b.to_string());
+        assert_read_frame(read_frames(client.flush_pending_reads()), a, 5);
+        assert!(read_frames(client.flush_pending_reads()).is_empty());
+    }
+
+    #[test]
+    fn rate_limited_retry_no_fatal_error() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        snapshot(&mut client, id, 5);
+        client.mark_read(&id.to_string(), 5, 0.);
+        let rid = assert_read_frame(read_frames(client.tick(500., 500.)), id, 5);
+        client.receive(&json!({"type":"error","request_id":rid,"code":"rate_limited","message":"slow down","retry_after_ms":200}).to_string(), 600., 600.);
+        assert!(!client.take_reconnect());
+        assert!(client.error.is_empty());
+        assert_eq!(client.pending_reads[&id].retry_not_before, Some(800));
+        assert!(!client.in_flight_reads.contains_key(&rid));
+        assert!(read_frames(client.tick(799., 799.)).is_empty());
+        assert_eq!(
+            assert_read_frame(read_frames(client.tick(800., 800.)), id, 5),
+            rid
+        );
+    }
+
+    #[test]
+    fn mark_read_waits_for_seen_seq() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        let frames = snapshot(&mut client, id, 2);
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("expected history request");
+        };
+        assert!(client.pending_reads.is_empty());
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(id,1),message(id,2)],"has_more":false}),
+        );
+        assert_eq!(client.unread_count(id), 2);
+        assert!(client.pending_reads.is_empty());
+        client.set_seen_seq(&id.to_string(), 2, 200.);
+        assert_eq!(client.effective_read_seq(id), 2);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(id,3)}),
+        );
+        assert_eq!(client.unread_count(id), 1);
+        assert!(read_frames(client.tick(600., 600.)).is_empty());
+        client.set_seen_seq(&id.to_string(), 3, 600.);
+        assert_eq!(client.effective_read_seq(id), 3);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(id,5)}),
+        );
+        assert_eq!(client.effective_read_seq(id), 3);
+        assert_eq!(client.unread_count(id), 2);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(id,4)}),
+        );
+        assert_eq!(client.unread_count(id), 2);
+        assert!(read_frames(client.tick(650., 650.)).is_empty());
+        client.set_seen_seq(&id.to_string(), 5, 700.);
+        assert_eq!(client.unread_count(id), 0);
+        assert!(read_frames(client.tick(700., 700.)).is_empty());
+        assert!(read_frames(client.tick(1199., 1199.)).is_empty());
+        assert_read_frame(read_frames(client.tick(1200., 1200.)), id, 5);
+    }
+
+    #[test]
+    fn flush_outgoing_flushes_pending_read_up_to_seen_seq_when_newer_message_arrived() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        snapshot(&mut client, a, 5);
+        add_read_test_conversation(&mut client, b, None, 0);
+        client.mark_read(&a.to_string(), 5, 0.);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(a,6)}),
+        );
+        assert_eq!(client.unread_count(a), 1);
+        client.select_conversation(&b.to_string());
+        let rid = assert_read_frame(read_frames(client.flush_pending_reads()), a, 5);
+        assert!(!client.pending_reads.contains_key(&a));
+        assert_eq!(client.in_flight_reads[&rid], (a, 5));
+        assert_eq!(client.unread_count(a), 1);
+        assert!(read_frames(client.tick(600., 600.)).is_empty());
+    }
+
+    #[test]
+    fn tick_does_not_strand_pending_read_when_new_message_arrived() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        snapshot(&mut client, a, 5);
+        client.mark_read(&a.to_string(), 5, 0.);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(a,6)}),
+        );
+        assert!(read_frames(client.tick(499., 499.)).is_empty());
+        let rid = assert_read_frame(read_frames(client.tick(500., 500.)), a, 5);
+        assert!(!client.pending_reads.contains_key(&a));
+        assert_eq!(client.in_flight_reads[&rid], (a, 5));
+        assert_eq!(client.unread_count(a), 1);
+        assert!(read_frames(client.tick(600., 600.)).is_empty());
+    }
+
+    #[test]
+    fn seen_seq_then_switch_flushes() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        assert!(snapshot(&mut client, a, 0).is_empty());
+        add_read_test_conversation(&mut client, b, None, 0);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(a,1)}),
+        );
+        assert_eq!(client.unread_count(a), 1);
+        client.set_seen_seq(&a.to_string(), 1, 0.);
+        client.select_conversation(&b.to_string());
+        assert_read_frame(read_frames(client.flush_pending_reads()), a, 1);
+        assert!(read_frames(client.tick(600., 600.)).is_empty());
+    }
+
+    #[test]
+    fn tick_preserves_queued_switch_read_if_new_message_arrives() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        assert!(snapshot(&mut client, a, 0).is_empty());
+        add_read_test_conversation(&mut client, b, None, 0);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(a,1)}),
+        );
+        client.set_seen_seq(&a.to_string(), 1, 0.);
+        client.select_conversation(&b.to_string());
+        assert_eq!(client.flushed_reads.len(), 1);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(a,2)}),
+        );
+        let rid = assert_read_frame(read_frames(client.tick(600., 600.)), a, 1);
+        assert_eq!(client.in_flight_reads[&rid], (a, 1));
+        assert_eq!(client.unread_count(a), 1);
+        receive(
+            &mut client,
+            json!({"type":"read_state_updated","request_id":rid,"conversation_id":a,"read_seq":1,"version":1}),
+        );
+        assert!(client.in_flight_reads.is_empty());
+        assert_eq!(client.reducer.state.read_seq(a), 1);
+        assert_eq!(client.unread_count(a), 1);
+    }
+
+    #[test]
+    fn inactive_history_and_live_messages_wait_until_pane_reopens() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let thread = Uuid::from_u128(3);
+        let frames = snapshot(&mut client, a, 1);
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("expected history");
+        };
+        add_read_test_conversation(&mut client, b, None, 0);
+        add_read_test_conversation(&mut client, thread, Some(a), 1);
+        client.select_conversation(&b.to_string());
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(a,1)],"has_more":false}),
+        );
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(a,2)}),
+        );
+        assert_eq!(client.unread_count(a), 2);
+        assert!(client.pending_reads.is_empty());
+        assert!(client.select_conversation(&a.to_string()).is_none());
+        assert_eq!(client.unread_count(a), 2);
+        client.set_seen_seq(&a.to_string(), 2, 0.);
+        assert_eq!(client.unread_count(a), 0);
+
+        let history = client.open_thread(&thread.to_string()).unwrap();
+        let ClientMessage::History { request_id, .. } = serde_json::from_str(&history).unwrap()
+        else {
+            panic!("expected thread history");
+        };
+        client.close_thread();
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(thread,1)],"has_more":false}),
+        );
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"message_created","data":message(thread,2)}),
+        );
+        assert_eq!(client.unread_count(thread), 2);
+        assert!(client.has_unread_threads(a));
+        assert!(client.open_thread(&thread.to_string()).is_none());
+        assert_eq!(client.unread_count(thread), 2);
+        client.set_seen_seq(&thread.to_string(), 2, 0.);
+        assert_eq!(client.unread_count(thread), 0);
+        assert!(!client.has_unread_threads(a));
+    }
+
+    #[test]
+    fn rejected_reads_preserve_only_outstanding_optimism() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        snapshot(&mut client, id, 2);
+        client.mark_read(&id.to_string(), 2, 0.);
+        let old = assert_read_frame(read_frames(client.tick(500., 500.)), id, 2);
+        client.reducer.state.observe_seq(id, 3);
+        client.mark_read(&id.to_string(), 3, 501.);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":old,"code":"forbidden","message":"denied"}),
+        );
+        assert_eq!(client.unread_count(id), 0);
+        let middle = assert_read_frame(read_frames(client.tick(1001., 1001.)), id, 3);
+        client.reducer.state.observe_seq(id, 5);
+        client.mark_read(&id.to_string(), 5, 1002.);
+        let newest = assert_read_frame(read_frames(client.tick(1502., 1502.)), id, 5);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":middle,"code":"forbidden","message":"denied"}),
+        );
+        assert_eq!(client.unread_count(id), 0);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":newest,"code":"internal","message":"failed"}),
+        );
+        assert_eq!(client.unread_count(id), 5);
+    }
+
+    #[test]
+    fn switching_flushes_debounce_but_respects_retry_deadline() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let thread = Uuid::from_u128(3);
+        snapshot(&mut client, a, 3);
+        add_read_test_conversation(&mut client, b, None, 0);
+        add_read_test_conversation(&mut client, thread, Some(a), 2);
+        client.mark_read(&a.to_string(), 3, 0.);
+        let rid = assert_read_frame(read_frames(client.tick(500., 500.)), a, 3);
+        client.receive(&json!({"type":"error","request_id":rid,"code":"rate_limited","message":"slow down","retry_after_ms":1000}).to_string(), 600., 600.);
+        client.reducer.state.observe_seq(a, 5);
+        client.mark_read(&a.to_string(), 5, 700.);
+        client.open_thread(&thread.to_string());
+        client.mark_read(&thread.to_string(), 2, 701.);
+        client.select_conversation(&b.to_string());
+        assert_read_frame(read_frames(client.flush_pending_reads()), thread, 2);
+        assert!(read_frames(client.tick(1599., 1599.)).is_empty());
+        assert_read_frame(read_frames(client.tick(1600., 1600.)), a, 5);
+    }
+
+    #[test]
+    fn read_handoff_validates_tuple_and_access_loss_retires_all_stages() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let thread = Uuid::from_u128(3);
+        snapshot(&mut client, a, 1);
+        add_read_test_conversation(&mut client, b, None, 0);
+        add_read_test_conversation(&mut client, thread, Some(a), 1);
+        client.mark_read(&a.to_string(), 1, 0.);
+        let frames = read_frames(client.tick(500., 500.));
+        let frame = encode(&frames[0]);
+        let rid = assert_read_frame(frames, a, 1);
+        assert!(client.can_hand_off(&frame, 500., 500.));
+        for (conversation_id, read_seq) in [(b, 1), (a, 2)] {
+            assert!(!client.can_hand_off(
+                &encode(&ClientMessage::MarkRead {
+                    request_id: rid,
+                    conversation_id,
+                    read_seq
+                }),
+                500.,
+                500.
+            ));
+        }
+        client.open_thread(&thread.to_string());
+        client.mark_read(&thread.to_string(), 1, 501.);
+        client.close_thread();
+        client.reducer.state.observe_seq(a, 2);
+        client.mark_read(&a.to_string(), 2, 502.);
+        assert_eq!(client.flushed_reads.len(), 1);
+        assert_eq!(client.pending_reads.len(), 1);
+        assert_eq!(client.in_flight_reads.len(), 2);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":a},"version":2,"data":{}}),
+        );
+        assert!(client.pending_reads.is_empty());
+        assert!(client.flushed_reads.is_empty());
+        assert!(client.in_flight_reads.is_empty());
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_upserted","entity":{"type":"conversation","key":a},"version":3,"data":{"id":a,"kind":"channel","community_id":Uuid::from_u128(100),"name":"general","version":3,"last_seq":5}}),
+        );
+        assert!(client.access.contains_key(&a));
+        assert!(!client.can_hand_off(&frame, 600., 600.));
+        assert_eq!(client.unread_count(a), 5);
+        assert!(read_frames(client.tick(2000., 2000.)).is_empty());
+    }
+
+    #[test]
+    fn late_mark_read_error_after_access_loss_does_not_set_global_error() {
+        for code in ["forbidden", "rate_limited"] {
+            let mut client = BrowserClient::new();
+            let a = Uuid::from_u128(1);
+            snapshot(&mut client, a, 1);
+            client.mark_read(&a.to_string(), 1, 0.);
+            let rid = assert_read_frame(read_frames(client.tick(500., 500.)), a, 1);
+            receive(
+                &mut client,
+                json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":a},"version":2,"data":{}}),
+            );
+            assert!(client.in_flight_reads.is_empty());
+            assert!(client.retired_read_requests.contains(&rid));
+            assert!(receive(
+                &mut client,
+                json!({"type":"error","request_id":rid,"code":code,"message":"read failed","retry_after_ms":200}),
+            ).is_empty());
+            assert!(client.error.is_empty());
+            assert!(!client.session_lost);
+            assert!(!client.take_reconnect());
+            assert!(client.pending_reads.is_empty());
+            assert!(client.retired_read_requests.is_empty());
+            assert!(read_frames(client.tick(2000., 2000.)).is_empty());
+        }
+    }
+
+    #[test]
+    fn late_mark_read_error_after_replacement_snapshot_does_not_set_global_error() {
+        for already_retired in [false, true] {
+            let mut client = BrowserClient::new();
+            let a = Uuid::from_u128(1);
+            let b = Uuid::from_u128(2);
+            snapshot(&mut client, a, 1);
+            add_read_test_conversation(&mut client, b, None, 0);
+            client.mark_read(&a.to_string(), 1, 0.);
+            let rid = assert_read_frame(read_frames(client.tick(500., 500.)), a, 1);
+            assert!(client.in_flight_reads.contains_key(&rid));
+            if already_retired {
+                receive(
+                    &mut client,
+                    json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":a},"version":2,"data":{}}),
+                );
+                assert!(client.retired_read_requests.contains(&rid));
+            }
+
+            snapshot(&mut client, b, 0);
+            assert!(client.synchronized);
+            assert_eq!(client.active_conversation, Some(b));
+            assert!(!client.access.contains_key(&a));
+            assert!(client.in_flight_reads.is_empty());
+            assert!(
+                receive(
+                    &mut client,
+                    json!({"type":"error","request_id":rid,"code":"forbidden","message":"denied"}),
+                )
+                .is_empty()
+            );
+            assert!(client.error.is_empty());
+            assert!(!client.session_lost);
+            assert!(!client.take_reconnect());
+            assert!(client.retired_read_requests.is_empty());
+        }
+    }
+
+    #[test]
+    fn disconnect_clears_retired_read_requests() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        snapshot(&mut client, a, 1);
+        client.mark_read(&a.to_string(), 1, 0.);
+        let rid = assert_read_frame(read_frames(client.tick(500., 500.)), a, 1);
+        snapshot(&mut client, b, 0);
+        assert!(client.retired_read_requests.contains(&rid));
+        client.disconnected();
+        assert!(client.retired_read_requests.is_empty());
+    }
+
+    #[test]
+    fn late_mark_read_session_error_after_access_loss_is_fatal() {
+        for code in ["session_revoked", "session_expired"] {
+            let mut client = BrowserClient::new();
+            let a = Uuid::from_u128(1);
+            snapshot(&mut client, a, 1);
+            client.mark_read(&a.to_string(), 1, 0.);
+            let rid = assert_read_frame(read_frames(client.tick(500., 500.)), a, 1);
+            receive(
+                &mut client,
+                json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":a},"version":2,"data":{}}),
+            );
+            assert!(client.retired_read_requests.contains(&rid));
+            assert!(
+                receive(
+                    &mut client,
+                    json!({"type":"error","request_id":rid,"code":code,"message":"session lost"}),
+                )
+                .is_empty()
+            );
+            assert!(client.session_lost);
+            assert!(client.take_reconnect());
+            assert!(client.retired_read_requests.is_empty());
+        }
+    }
+
+    #[test]
+    fn access_loss_marks_cached_fallback_read_once() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let frames = snapshot(&mut client, a, 4);
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("expected history request");
+        };
+        add_read_test_conversation(&mut client, b, None, 0);
+        client.select_conversation(&b.to_string());
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(a,1),message(a,2),message(a,3),message(a,4)],"has_more":false}),
+        );
+        assert_eq!(client.unread_count(a), 4);
+        assert!(client.pending_reads.is_empty());
+        assert!(client.caches[&a].initialized);
+        assert_eq!(client.caches[&a].cursor, 4);
+        let frames = receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":b},"version":2,"data":{}}),
+        );
+        assert_eq!(client.active_conversation, Some(a));
+        assert!(frames.is_empty());
+        assert!(client.pending_reads.is_empty());
+        client.set_seen_seq(&a.to_string(), 4, 100.);
+        assert!(read_frames(client.tick(100., 100.)).is_empty());
+        assert_eq!(client.pending_reads[&a].due, Some(600));
+        assert_eq!(client.pending_reads[&a].seq, 4);
+        let view = client.view_json();
+        assert_eq!(
+            view["active_conversation"]["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(view["active_conversation"]["unread_count"], 0);
+        assert_eq!(client.unread_count(a), 0);
+        assert!(read_frames(client.tick(599., 599.)).is_empty());
+        let rid = assert_read_frame(read_frames(client.tick(600., 600.)), a, 4);
+        client.receive(
+            &json!({"type":"error","request_id":rid,"code":"internal","message":"failed"})
+                .to_string(),
+            601.,
+            601.,
+        );
+        assert_eq!(client.unread_count(a), 4);
+        assert!(client.pending_reads.is_empty());
+        assert!(read_frames(client.tick(1101., 1101.)).is_empty());
+    }
+
+    #[test]
+    fn access_loss_marks_live_only_fallback_read() {
+        let mut client = BrowserClient::new();
+        let fallback = Uuid::from_u128(1);
+        let active = Uuid::from_u128(2);
+        assert!(snapshot(&mut client, fallback, 0).is_empty());
+        add_read_test_conversation(&mut client, active, None, 0);
+        assert!(client.select_conversation(&active.to_string()).is_none());
+        for seq in 1..=4 {
+            assert!(
+                receive(
+                    &mut client,
+                    json!({"type":"event","kind":"message_created","data":message(fallback,seq)}),
+                )
+                .is_empty()
+            );
+        }
+        assert_eq!(client.unread_count(fallback), 4);
+        assert!(client.pending_reads.is_empty());
+        assert!(read_frames(client.tick(100., 100.)).is_empty());
+        let frames = receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":active},"version":2,"data":{}}),
+        );
+        assert_eq!(client.active_conversation, Some(fallback));
+        assert!(
+            frames.is_empty(),
+            "contiguous live rows from an empty cache need no history"
+        );
+        let cache = &client.caches[&fallback];
+        assert!(cache.initialized);
+        assert_eq!(cache.cursor, 4);
+        let view = client.view_json();
+        assert_eq!(
+            view["active_conversation"]["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(view["active_conversation"]["unread_count"], 4);
+        assert!(client.pending_reads.is_empty());
+        client.set_seen_seq(&fallback.to_string(), 4, 100.);
+        assert!(read_frames(client.tick(100., 100.)).is_empty());
+        assert_eq!(client.pending_reads[&fallback].due, Some(600));
+        assert!(read_frames(client.tick(599., 599.)).is_empty());
+        assert_read_frame(read_frames(client.tick(600., 600.)), fallback, 4);
+    }
+
+    #[test]
+    fn access_loss_recovers_live_only_fallback_gap_before_marking_read() {
+        let mut client = BrowserClient::new();
+        let fallback = Uuid::from_u128(1);
+        let active = Uuid::from_u128(2);
+        assert!(snapshot(&mut client, fallback, 0).is_empty());
+        add_read_test_conversation(&mut client, active, None, 0);
+        assert!(client.select_conversation(&active.to_string()).is_none());
+        for seq in [1, 3, 4] {
+            assert!(
+                receive(
+                    &mut client,
+                    json!({"type":"event","kind":"message_created","data":message(fallback,seq)}),
+                )
+                .is_empty()
+            );
+        }
+        assert_eq!(client.unread_count(fallback), 4);
+        assert!(client.pending_reads.is_empty());
+        let frames = receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_removed","entity":{"type":"conversation","key":active},"version":2,"data":{}}),
+        );
+        let [
+            ClientMessage::History {
+                request_id,
+                conversation_id,
+                after_seq: Some(1),
+                ..
+            },
+        ] = frames.as_slice()
+        else {
+            panic!("expected history to fill the gap");
+        };
+        assert_eq!(*conversation_id, fallback);
+        assert_eq!(client.active_conversation, Some(fallback));
+        assert_eq!(client.unread_count(fallback), 4);
+        assert!(client.pending_reads.is_empty());
+        assert!(receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[message(fallback,2)],"has_more":false}),
+        ).is_empty());
+        assert_eq!(client.caches[&fallback].cursor, 4);
+        assert_eq!(client.unread_count(fallback), 4);
+        client.set_seen_seq(&fallback.to_string(), 4, 100.);
+        assert!(read_frames(client.tick(100., 100.)).is_empty());
+        assert_eq!(client.unread_count(fallback), 0);
+        assert!(read_frames(client.tick(599., 599.)).is_empty());
+        let rid = assert_read_frame(read_frames(client.tick(600., 600.)), fallback, 4);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":rid,"code":"internal","message":"failed"}),
+        );
+        assert_eq!(client.unread_count(fallback), 4);
+        assert!(client.pending_reads.is_empty());
+        assert!(read_frames(client.tick(1200., 1200.)).is_empty());
+    }
+
+    #[test]
+    fn set_seen_seq_starts_debounce_immediately() {
+        let mut client = BrowserClient::new();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        snapshot(&mut client, a, 1);
+        add_read_test_conversation(&mut client, b, None, 5);
+        client.caches.insert(
+            b,
+            ConversationCache {
+                initialized: true,
+                cursor: 5,
+                ..Default::default()
+            },
+        );
+        client.select_conversation(&b.to_string());
+        assert!(client.pending_reads.is_empty());
+        let elapsed = 50.;
+        client.set_seen_seq(&b.to_string(), 5, elapsed);
+        assert_eq!(client.pending_reads[&b].due, Some(550));
+        assert_eq!(client.unread_count(b), 0);
+        assert!(read_frames(client.tick(elapsed + 300., elapsed + 300.)).is_empty());
+        let frames = read_frames(client.tick(elapsed + 600., elapsed + 600.));
+        assert!(client.can_hand_off(&encode(&frames[0]), 650., 650.));
+        let rid = assert_read_frame(frames, b, 5);
+        client.disconnected();
+        assert!(!client.can_hand_off(
+            &encode(&ClientMessage::MarkRead {
+                request_id: rid,
+                conversation_id: b,
+                read_seq: 5
+            }),
+            650.,
+            650.
+        ));
+        assert!(client.in_flight_reads.is_empty());
+    }
+
+    #[test]
+    fn read_state_updated_reconciles() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        snapshot(&mut client, id, 3);
+        client.mark_read(&id.to_string(), 3, 0.);
+        let rid = assert_read_frame(read_frames(client.tick(500., 500.)), id, 3);
+        client.reducer.state.observe_seq(id, 5);
+        client.mark_read(&id.to_string(), 5, 501.);
+        receive(
+            &mut client,
+            json!({"type":"read_state_updated","request_id":rid,"conversation_id":id,"read_seq":3,"version":1}),
+        );
+        assert!(!client.in_flight_reads.contains_key(&rid));
+        assert_eq!(client.effective_read_seq(id), 5);
+        let rid = assert_read_frame(read_frames(client.tick(1001., 1001.)), id, 5);
+        receive(
+            &mut client,
+            json!({"type":"read_state_updated","request_id":rid,"conversation_id":id,"read_seq":5,"version":2}),
+        );
+        assert!(!client.in_flight_reads.contains_key(&rid));
+        assert!(!client.pending_reads.contains_key(&id));
+        assert_eq!(client.reducer.state.read_seq(id), 5);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"read_state_upserted","entity":{"type":"read_state","key":id},"version":1,"data":{"conversation_id":id,"read_seq":3,"version":1}}),
+        );
+        assert_eq!(client.effective_read_seq(id), 5);
+    }
+
+    #[test]
+    fn unread_counts_and_catch_up_through_soft_deleted_row() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::from_u128(1);
+        let deleted_id = Uuid::from_u128(42);
+        let other = Uuid::from_u128(2);
+        let frames = snapshot(&mut client, id, 3);
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("expected history request");
+        };
+        assert_eq!(client.unread_count(id), 3);
+        add_read_test_conversation(&mut client, other, None, 0);
+        client.select_conversation(&other.to_string());
+        // History arrives while the conversation is inactive, including an unread tombstone.
+        receive(
+            &mut client,
+            json!({
+                "type":"history_page","request_id":request_id,
+                "messages":[
+                    {"message_id":Uuid::from_u128(1),"conversation_id":id,"seq":1,"author_account_id":Uuid::from_u128(1),"body":"a","created_at":"2026-12-24T00:00:00Z"},
+                    {"message_id":deleted_id,"conversation_id":id,"seq":2,"author_account_id":Uuid::from_u128(1),"body":"","created_at":"2026-12-24T00:00:00Z","deleted_at":"2026-12-24T00:00:00Z","version":2},
+                    {"message_id":Uuid::from_u128(3),"conversation_id":id,"seq":3,"author_account_id":Uuid::from_u128(1),"body":"c","created_at":"2026-12-24T00:00:00Z"},
+                ],
+                "has_more":false,
+            }),
+        );
+        assert_eq!(client.unread_count(id), 3);
+        assert!(client.pending_reads.is_empty());
+        let cache = &client.caches[&id];
+        assert!(cache.initialized);
+        assert_eq!(cache.cursor, 3);
+        assert_eq!(
+            cache.messages.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert!(cache.messages[&2].deleted_at.is_some());
+        assert!(cache.messages[&2].body.is_empty());
+
+        assert!(client.select_conversation(&id.to_string()).is_none());
+        assert_eq!(client.unread_count(id), 3);
+        client.set_seen_seq(&id.to_string(), 3, 100.);
+        assert_eq!(client.unread_count(id), 0);
+        // Catch-up through the tombstone: the cache stays caught up and retains every row
+        // through the watermark, including the deleted one.
+        let view = client.view_json();
+        let messages = view["active_conversation"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(view["active_conversation"]["unread_count"], 0);
+        assert_eq!(client.caches[&id].cursor, 3);
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["seq"] == 2 && m["deleted"] == true)
+        );
+        assert!(messages.iter().any(|m| m["seq"] == 3));
+        assert!(read_frames(client.tick(100., 100.)).is_empty());
+        let rid = assert_read_frame(read_frames(client.tick(600., 600.)), id, 3);
+        receive(
+            &mut client,
+            json!({"type":"read_state_updated","request_id":rid,"conversation_id":id,"read_seq":3,"version":1}),
+        );
+        assert_eq!(client.reducer.state.read_seq(id), 3);
+        assert_eq!(client.unread_count(id), 0);
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub struct SnapshotState {
     entities: BTreeMap<Key, Value>,
     versions: BTreeMap<Key, i64>,
     last_seq: BTreeMap<Uuid, i64>,
+    read_seq: BTreeMap<Uuid, i64>,
 }
 
 impl SnapshotState {
@@ -23,6 +24,21 @@ impl SnapshotState {
             .contains_key(&("conversation".into(), conversation.to_string()))
             .then(|| self.last_seq.get(&conversation).copied())
             .flatten()
+    }
+
+    pub fn read_seq(&self, conversation: Uuid) -> i64 {
+        self.read_seq.get(&conversation).copied().unwrap_or(0)
+    }
+
+    pub fn apply_read_state(&mut self, state: ReadState) {
+        let key = ("read_state".into(), state.conversation_id.to_string());
+        if state.version <= self.versions.get(&key).copied().unwrap_or(0).max(0) {
+            return;
+        }
+        self.versions.insert(key.clone(), state.version);
+        self.entities
+            .insert(key, serde_json::to_value(&state).unwrap());
+        self.read_seq.insert(state.conversation_id, state.read_seq);
     }
 
     pub fn observe_seq(&mut self, conversation: Uuid, seq: i64) {
@@ -44,9 +60,22 @@ impl SnapshotState {
         } else {
             None
         };
-        if self.versions.get(&key).is_none_or(|known| version > *known) {
+        let read = if kind == "read_state" {
+            Some((
+                uuid(&data["conversation_id"])?,
+                data["read_seq"].as_i64().ok_or(SnapshotError)?,
+            ))
+        } else {
+            None
+        };
+        if (read.is_none() || version > 0)
+            && self.versions.get(&key).is_none_or(|known| version > *known)
+        {
             self.versions.insert(key.clone(), version);
             self.entities.insert(key, data);
+            if let Some((conversation, seq)) = read {
+                self.read_seq.insert(conversation, seq);
+            }
         }
         if let Some((conversation, seq)) = sequence {
             self.observe_seq(conversation, seq);
@@ -147,6 +176,9 @@ impl SnapshotState {
                 }
                 "role_scope" => {
                     serde_json::from_value::<RoleScope>(data.clone()).map_err(|_| SnapshotError)?;
+                }
+                "read_state" => {
+                    serde_json::from_value::<ReadState>(data.clone()).map_err(|_| SnapshotError)?;
                 }
                 "join_request" => {
                     serde_json::from_value::<JoinRequest>(data.clone())
@@ -289,6 +321,67 @@ impl SnapshotReducer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn read_seq_defaults_to_zero() {
+        assert_eq!(SnapshotState::default().read_seq(Uuid::nil()), 0);
+    }
+
+    #[test]
+    fn apply_read_state_highest_version_wins() {
+        let conversation_id = Uuid::from_u128(1);
+        let mut state = SnapshotState::default();
+        for (version, read_seq) in [(0, 9), (2, 4), (1, 9), (2, 8), (0, 7)] {
+            state.apply_read_state(ReadState {
+                conversation_id,
+                read_seq,
+                version,
+            });
+        }
+        assert_eq!(state.read_seq(conversation_id), 4);
+        assert_eq!(state.entities().next().unwrap().1["version"], 2);
+    }
+
+    fn read_event(id: Uuid, version: i64, seq: i64) -> ServerMessage {
+        serde_json::from_value(json!({
+            "type":"event","kind":"read_state_upserted","entity":{"type":"read_state","key":id},
+            "version":version,"data":{"conversation_id":id,"read_seq":seq,"version":version}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn read_state_upserted_event_populates_read_seq() {
+        let mut reducer = SnapshotReducer::default();
+        let id = Uuid::from_u128(1);
+        reducer.receive(read_event(id, 2, 4)).unwrap();
+        assert_eq!(reducer.state.read_seq(id), 4);
+    }
+
+    #[test]
+    fn read_state_out_of_order_reconciliation() {
+        let mut reducer = SnapshotReducer::default();
+        let id = Uuid::from_u128(1);
+        let snapshot = Uuid::from_u128(2);
+        for frame in [
+            json!({"type":"snapshot_begin","snapshot_id":snapshot,"account":{"account_id":id,"username":"ada","display_name":"Ada","is_instance_owner":false}}),
+            json!({"type":"snapshot_chunk","snapshot_id":snapshot,"index":0,"read_states":[{"conversation_id":id,"read_seq":4,"version":2}]}),
+            json!({"type":"snapshot_end","snapshot_id":snapshot,"chunk_count":1}),
+        ] {
+            reducer
+                .receive(serde_json::from_value(frame).unwrap())
+                .unwrap();
+        }
+        assert_eq!(reducer.state.read_seq(id), 4);
+        reducer.state.apply_read_state(ReadState {
+            conversation_id: id,
+            read_seq: 6,
+            version: 3,
+        });
+        reducer.receive(read_event(id, 1, 1)).unwrap();
+        assert_eq!(reducer.state.read_seq(id), 6);
+        assert_eq!(reducer.state.entities().next().unwrap().1["version"], 3);
+    }
 
     #[test]
     fn replacement_and_tombstones() {

@@ -180,6 +180,7 @@ async fn main() -> Result<()> {
         let mut frames = 0;
         let mut last_report = Instant::now();
         let mut previous_id = None;
+        let mut last_published_ms = None;
         loop {
             let frame = if cfg.frames_stdin {
                 let mut data = vec![0; I420::len(config.size())?];
@@ -188,7 +189,7 @@ async fn main() -> Result<()> {
                     Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                         println!(
                             "{}",
-                            json!({"kind":"end","time":epoch_ms(),"bytes":bytes,"frames":frames})
+                            json!({"kind":"end","time":epoch_ms(),"bytes":bytes,"frames":frames,"last_published_ms":last_published_ms})
                         );
                         break;
                     }
@@ -217,6 +218,7 @@ async fn main() -> Result<()> {
                 bytes += encoded.payload.len();
                 frames += 1;
                 publisher.publish(&encoded)?;
+                last_published_ms = Some(epoch_ms());
             }
             if last_report.elapsed() >= Duration::from_secs(1) {
                 last_report = Instant::now();

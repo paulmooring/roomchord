@@ -83,3 +83,36 @@ The native publisher is currently built with the upstream OpenH264
 backend. The separate attribution probe uses NVIDIA's FFmpeg backend
 and an independent libx264 software control. The S4 browser watcher
 still measures the upstream Hang/WebTransport path.
+
+## F2c cancellation and combined display measurement
+
+The host portal Registry requires a desktop entry for a registered app ID.
+Use a temporary, valid reverse-DNS ID for each cancellation attempt:
+
+```sh
+id=org.spec009.Cancel.t$(date +%s)
+desktop_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$desktop_dir"
+desktop_file="$desktop_dir/$id.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Spec009 Cancel Probe\nExec=/bin/false\nNoDisplay=true\n' > "$desktop_file"
+trap 'unlink "$desktop_file"' EXIT
+portal-probe/target/release/portal-probe cancel --app-id "$id"
+```
+
+Run from the media experiment directory with an unlocked KDE desktop.
+Cancel the picker; the expected response is ashpd
+`Response(Cancelled)` (portal code 1). The client closes the session
+without opening a PipeWire remote, even on an unexpected grant.
+
+For the combined live run, set `OPENSSL` to the same OpenSSL 3
+executable and run `./fedora-f2b.sh f2c`. The wrapper registers a
+new temporary application ID and removes its desktop entry at exit.
+Select DP-3 and share; wait for the third fresh watcher join and
+`STEADY COMPLETE` before stopping sharing from KDE. The run scores
+120 seconds after the final join (or the available shorter interval
+if sharing ends early), and waits for revoke up to the portal client's
+210-second deadline measured from the first publisher stats. The
+publisher records its last successful publish call timestamp;
+the portal logs both monotonic and epoch timestamps for Closed or
+client-close, and the watcher is sampled for three seconds after exit.
+The capture-worker exit preceding Closed is labeled separately.

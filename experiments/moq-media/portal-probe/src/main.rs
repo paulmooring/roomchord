@@ -4,7 +4,11 @@ use ashpd::desktop::{
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
 use futures_util::StreamExt;
-use std::{os::fd::AsRawFd, process::Stdio, time::Duration};
+use std::{
+    os::fd::AsRawFd,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[tokio::main]
@@ -16,6 +20,14 @@ async fn main() -> Result<()> {
         matches!(mode.as_str(), "monitor" | "window" | "cancel" | "live"),
         "invalid mode"
     );
+    let mut args = std::env::args().skip(2);
+    if let Some(flag) = args.next() {
+        ensure!(flag == "--app-id", "expected --app-id");
+        let app_id: ashpd::AppID = args.next().context("missing app ID")?.parse()?;
+        ensure!(args.next().is_none(), "unexpected arguments");
+        ashpd::register_host_app(app_id.clone()).await?;
+        println!("registered host app_id={app_id}");
+    }
     let proxy = Screencast::new().await?;
     println!("portal version={} mode={mode}", proxy.version());
     let session = proxy.create_session(Default::default()).await?;
@@ -122,11 +134,15 @@ async fn main() -> Result<()> {
                 tokio::select! {
                     biased;
                     Some(_) = closed_signal.next() => {
-                        println!("portal user-revoke monotonic_ns={}", monotonic_ns());
+                        println!("portal user-revoke monotonic_ns={} epoch_ms={}", monotonic_ns(), epoch_ms());
                         break tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
                     }
                     status = child.wait() => {
-                        println!("capture-worker exited before portal notification");
+                        if let Ok(Some(_)) = tokio::time::timeout(Duration::from_secs(2), closed_signal.next()).await {
+                            println!("portal user-revoke-after-worker-exit monotonic_ns={} epoch_ms={}", monotonic_ns(), epoch_ms());
+                        } else {
+                            println!("capture-worker exited before portal notification");
+                        }
                         break status?;
                     }
                     Ok(()) = &mut ready_rx, if !published => {
@@ -134,7 +150,7 @@ async fn main() -> Result<()> {
                         deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(seconds));
                     }
                     _ = &mut deadline => {
-                        println!("portal client-close monotonic_ns={}", monotonic_ns());
+                        println!("portal client-close monotonic_ns={} epoch_ms={}", monotonic_ns(), epoch_ms());
                         session.close().await?;
                         break tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
                     }
@@ -167,4 +183,11 @@ fn monotonic_ns() -> u64 {
         libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     }
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+fn epoch_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("wall clock")
+        .as_millis()
 }

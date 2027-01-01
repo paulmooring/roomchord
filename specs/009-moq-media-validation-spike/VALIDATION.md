@@ -2284,9 +2284,13 @@ readiness; it does not resolve the outstanding Fedora reference cells.
 
 **F3 / G3 — Wayland display/window video (§5.3)**
 
-- [ ] KDE portal display and window picker consent, cancel/deny, revoke and
-  explicit re-consent/restart; capture/publish stop ≤1 s after revoke and
-  no automatic recapture.
+- [x] KDE portal display and window picker consent and repeated grants
+  (F2a PASS for acquisition; window performance FAIL).
+- [ ] Picker cancel/deny (F2c BLOCKED: fresh registered application
+  timed out after 180 s with the desktop locked; F2a unexpected grants
+  remain recorded).
+- [ ] User revoke and capture/publish stop ≤1 s; no automatic recapture
+  (F2c BLOCKED: no consented live session).
 - [ ] PipeWire capture of actual 1920×1080 60 Hz display and window with
   moving counter/chart; record effective geometry, rate and portal events.
 - [ ] VAAPI/NVIDIA hardware encode/decode attribution where available,
@@ -2563,3 +2567,94 @@ the synthetic RAM segment are removed. DP-3 remains at its original
 Live F2b requires the unlocked graphical session and two explicit
 DP-3 grants (revoke trial and fresh steady trial). No production
 changes or commit.
+
+
+### Fedora G3 F2c — fresh application identity and combined live display trial (2027-01-01)
+
+**BLOCKED by the locked KDE session.** Two fresh application IDs
+were registered successfully, but neither Start request received a
+portal response within 180 seconds. The prior F2a display consent
+and capture PASS and window capture FAIL stand. The operator had
+been scheduled for the two picker interactions; during the actual
+attempts logind reported `LockedHint=yes` and KDE's
+`org.freedesktop.ScreenSaver.GetActive` returned true.
+
+**Cancel/deny.** The probe accepts `--app-id` and calls ashpd 0.14.3's
+host Registry before constructing the ScreenCast proxy (same shared
+D-Bus connection). A direct registration without a desktop entry
+failed at 10:05:44 PST: `ZBus Error: org.freedesktop.portal.Error.Failed:
+Could not register app ID: App info not found for
+'org.spec009.Cancel.t1798826744'`. A temporary local desktop entry
+allowed registration of `org.spec009.Cancel.t1798826752` with portal
+version 6. With `PersistMode::DoNot` and no restore token, the request
+waited from 10:05:52 to 10:08:52 PST. Exact terminal result:
+`session close: Ok(())`, then `Error: deadline has elapsed`.
+No success (0), Cancelled (1), or Other (2) response arrived; no
+PipeWire remote was opened and no capture worker started. There was
+no unexpected grant in this attempt, so the conditional grant retry
+was unnecessary. The registration setup failure preceded any picker.
+
+The portal uses application identity for permission lookup; the
+local screencast and kde-authorized permission-store files existed,
+but both modification timestamps were unchanged across F2c.
+`flatpak permission-show` returned no rows for either new registered
+ID. Whether KDE remembered a grant in F2a remains unresolved; the
+fresh-ID timeout cannot establish remembered-grant behavior or a
+real Cancel/deny response. **Cancel/deny acceptance BLOCKED**, with
+successful local session cleanup and no acquisition observed.
+[Cancel evidence](../../experiments/moq-media/results/fedora-f2c-cancel.log).
+
+**Combined live trial.** At 10:09:06 PST the loopback relay and
+fullscreen DP-3 chart started using OpenSSL 3.5.9 from the installed
+GNOME runtime. The live probe registered
+`org.spec009.Live.t1798826946` and issued the 180-second picker
+request. The request ended at 10:12:08 PST with
+`session close: Ok(())` and `Error: deadline has elapsed` (client
+exit code 1). The runner reported `capture failed before first chart
+frame`. No live grant, capture, encoded frames, watcher launch, or
+revoke notification occurred. No user or client-close-after-publication
+revoke measurement exists.
+
+The combined harness is prepared to scale the original
+2560×1440@59.95 DP-3 capture to 1920×1080 I420, encode through the
+existing native-video OpenH264 stdin path, send Hang video over the
+standalone loopback relay, and score three fresh Chromium joins and
+120 seconds of steady distinct binary-cell paints. Its post-steady
+revoke wait is bounded by 210 s from first publisher stats. It records
+the last successful publisher call wall-clock timestamp and both
+wall-clock and monotonic portal notification timestamps, together
+with capture end and watcher observations. These live measurements
+remain unexercised. Draw-to-canvas-paint is same-host software timing.
+[Live aggregate](../../experiments/moq-media/results/fedora-f2c-live.json).
+
+| DESIGN §5.3 display metric | Bar | F2c result |
+| --- | --- | --- |
+| Presented distinct FPS | ≥57 average | BLOCKED, no frames |
+| 1 s windows ≥55 FPS | ≥95% | BLOCKED |
+| Missing/late | ≤5% | BLOCKED |
+| Fresh joins / p95 | ≥3 / ≤3 s | BLOCKED, zero joins |
+| GTK draw-to-canvas-paint p95 | ≤300 ms | BLOCKED |
+| Steady interval | ≥120 s | BLOCKED, 0 s |
+| Steady encoded payload | 5–10 Mb/s at 8 Mb/s target | BLOCKED |
+| Capture+publish CPU / RSS | ≤2 cores / ≤750 MiB | BLOCKED, zero samples |
+| Watcher CPU / RSS | ≤2 cores / ≤750 MiB | BLOCKED, zero samples |
+| User revoke to last published frame / watcher freeze | ≤1 s publish stop | BLOCKED, no revoke |
+| Hardware encode | Independent actual backend evidence | F2b synthetic NVENC PASS; NVENC-in-publish-path unintegrated |
+
+**Remaining G3 display blockers:** real picker cancel/deny and
+consented end-to-end display publish, steady quality and resources,
+and user revoke. The native/Tauri renderer, hardware decode and camera
+control are also still open under the full Gate 3 DESIGN. Window mode
+was skipped; F2a window rate, compliance and missing/late FAIL remain.
+No full G3 pass is claimed.
+
+**Effort and cleanup.** F2c ran from 10:05:32 to 10:12:15 PST
+(including both 180 s waits and setup). The first live setup attempt
+hit the existing OpenSSL 3 version guard with system OpenSSL 4.0.4;
+the installed GNOME runtime executable resolved it before picker #2.
+Both locked release builds, Clippy with warnings denied, JavaScript
+and shell syntax checks passed. Both portal sessions closed successfully;
+the relay, GTK counter and runner exited. No capture worker, publisher
+or watcher started. The temporary desktop entries and certificates
+were removed, TCP/UDP 4443 and TCP 5179 were clear, and DP-3 remained
+2560×1440@59.95 throughout. No production changes or commit.

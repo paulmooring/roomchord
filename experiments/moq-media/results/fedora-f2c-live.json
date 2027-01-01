@@ -1,0 +1,57 @@
+{
+  "mode": "f2c",
+  "portal": [
+    "registered host app_id=org.spec009.Live.t1798826946",
+    "portal version=6 mode=live",
+    "waiting for KDE picker (180 seconds)",
+    "session close: Ok(())"
+  ],
+  "exited": {
+    "code": 1,
+    "signal": null,
+    "time": 1798827128601
+  },
+  "joins": [],
+  "joinP95": null,
+  "stopOutcome": null,
+  "publisherEndAfterCaptureEndMs": null,
+  "seconds": 0,
+  "actualEnd": 1798827128601,
+  "distinct": 0,
+  "distinctFps": null,
+  "windows": [],
+  "windowCompliance": null,
+  "missingLatePercent": null,
+  "latencyP95": null,
+  "payloadMbps": null,
+  "publisherResources": {
+    "samples": 0,
+    "cores": {
+      "n": 0,
+      "median": null,
+      "p95": null,
+      "max": null,
+      "mean": null
+    },
+    "peakRSSMiB": null,
+    "processCounts": []
+  },
+  "watcherResources": {
+    "samples": 0,
+    "cores": {
+      "n": 0,
+      "median": null,
+      "p95": null,
+      "max": null,
+      "mean": null
+    },
+    "peakRSSMiB": null,
+    "processCounts": []
+  },
+  "configs": [],
+  "watcherErrors": [],
+  "portalError": "Error: deadline has elapsed",
+  "sessionLockedHint": "yes",
+  "screenSaverActive": true,
+  "pickerTimeoutSeconds": 180
+}

@@ -1,0 +1,14 @@
+[listen]
+bind = "127.0.0.1:4443"
+
+[listen.tls]
+cert = "certs/localhost.pem"
+key = "certs/localhost.key"
+
+[web.https]
+listen = "127.0.0.1:4443"
+cert = "certs/localhost.pem"
+key = "certs/localhost.key"
+
+[auth]
+public = "spike"

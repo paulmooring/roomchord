@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "moq-media-smoke"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+moq-net = "=0.22.6"
+moq-tokio = "=0.22.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+url = "2"
+

@@ -1,0 +1,147 @@
+{
+  "started": "2027-01-01T01:00:35-0800",
+  "topologies": {},
+  "scale": [],
+  "groups": [
+    {
+      "group": 0,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 250,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 8393504,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 500,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 12590256,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 750,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 16787008,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 1000,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 20983760,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 1250,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 25180512,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 1500,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 29377264,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 1750,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 33574016,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 2000,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 32525088,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 2250,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 30427328,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 2500,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 33575456,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 2750,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 32526528,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    }
+  ],
+  "immediateRefetch": {
+    "group": 0,
+    "status": 200,
+    "bytes": 4194304
+  },
+  "settled": {
+    "moq_relay_cache_used_bytes": 3147824,
+    "moq_relay_cache_pinned_bytes": 1744,
+    "moq_relay_cache_capacity_bytes": 33554432
+  },
+  "oldAfterGrace": {
+    "group": 0,
+    "status": 404,
+    "bytes": 0
+  },
+  "latestAfterGrace": {
+    "group": 2750,
+    "status": 200,
+    "bytes": 4194304
+  }
+}

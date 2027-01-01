@@ -1,0 +1,75 @@
+{
+  "voiceExit": 0,
+  "measuredVoiceSeconds": 300.0,
+  "involuntaryResyncs": 1,
+  "committedMessages": 335,
+  "scratchDatabaseDropped": true,
+  "baseline": {
+    "samples": 30,
+    "success": 30,
+    "p95Ms": 5.882,
+    "medianMs": 5.1275,
+    "messageAttempts": 30,
+    "messageAcks": 30,
+    "ackMs": {
+      "p95": 17.28308293968439,
+      "max": 17.31845794711262
+    },
+    "recipientMs": {
+      "p95": 17.60537503287196,
+      "max": 17.631666967645288
+    },
+    "relay": {
+      "peakRSSMiB": 15.34375,
+      "meanCores": 0.0003121389364408171
+    },
+    "chat": {
+      "peakRSSMiB": 43.421875,
+      "meanCores": 0.005930639792375527
+    }
+  },
+  "voice": {
+    "samples": 279,
+    "success": 279,
+    "p95Ms": 4.984,
+    "medianMs": 3.765,
+    "messageAttempts": 279,
+    "messageAcks": 279,
+    "ackMs": {
+      "p95": 15.616916003637016,
+      "max": 24.75287509150803
+    },
+    "recipientMs": {
+      "p95": 15.812375000678003,
+      "max": 25.10908304248005
+    },
+    "relay": {
+      "peakRSSMiB": 32.984375,
+      "meanCores": 0.033648981983184854
+    },
+    "chat": {
+      "peakRSSMiB": 43.375,
+      "meanCores": 0.004419567782866071
+    }
+  },
+  "relayKilled": {
+    "samples": 10,
+    "success": 10,
+    "p95Ms": 5.916,
+    "medianMs": 4.9704999999999995,
+    "messageAttempts": 10,
+    "messageAcks": 10,
+    "ackMs": {
+      "p95": 13.770167017355561,
+      "max": 13.770167017355561
+    },
+    "recipientMs": {
+      "p95": 13.932667090557516,
+      "max": 13.932667090557516
+    },
+    "chat": {
+      "peakRSSMiB": 24.40625,
+      "meanCores": 0.004859976654800004
+    }
+  }
+}

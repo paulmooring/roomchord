@@ -1,0 +1,538 @@
+{
+  "transports": [
+    [
+      "webtransport"
+    ],
+    [
+      "webtransport"
+    ]
+  ],
+  "protocols": [
+    [
+      "moq-lite-07"
+    ],
+    [
+      "moq-lite-07"
+    ]
+  ],
+  "fixture": "S2 numbered impulses",
+  "measuredSeconds": 304.0528388671875,
+  "before": {
+    "start": 1798793498230.9001,
+    "end": 1798793550356.087,
+    "status": "PASS",
+    "measurementBlocked": false,
+    "directions": [
+      {
+        "from": "B",
+        "to": "A",
+        "joinMs": 266.879150390625,
+        "latencyMs": {
+          "n": 105,
+          "median": 120.70751953125,
+          "p95": 125.4453125,
+          "max": 127.9326171875
+        },
+        "expected": 105,
+        "late": 0,
+        "missing": 0,
+        "lateMissingPct": 0,
+        "outOfOrder": 0,
+        "duplicates": 0,
+        "rejected": 1,
+        "stallsOver1s": 0,
+        "clockUncertaintyMs": 6.8787841796875
+      },
+      {
+        "from": "A",
+        "to": "B",
+        "joinMs": 239.716552734375,
+        "latencyMs": {
+          "n": 105,
+          "median": 120.58837890625,
+          "p95": 125.2548828125,
+          "max": 126.750732421875
+        },
+        "expected": 105,
+        "late": 0,
+        "missing": 0,
+        "lateMissingPct": 0,
+        "outOfOrder": 0,
+        "duplicates": 0,
+        "rejected": 2,
+        "stallsOver1s": 0,
+        "clockUncertaintyMs": 6.8785400390625
+      }
+    ],
+    "payload": [
+      {
+        "peer": "A",
+        "sendKbps": 25.716653822962687,
+        "receiveKbps": 26.206480196738976
+      },
+      {
+        "peer": "B",
+        "sendKbps": 26.206530518056997,
+        "receiveKbps": 25.716703203722933
+      }
+    ]
+  },
+  "during": {
+    "start": 1798793552356.087,
+    "end": 1798793670411.6252,
+    "status": "PASS",
+    "measurementBlocked": false,
+    "directions": [
+      {
+        "from": "B",
+        "to": "A",
+        "joinMs": 266.879150390625,
+        "latencyMs": {
+          "n": 234,
+          "median": 139.128173828125,
+          "p95": 159.790771484375,
+          "max": 179.8955078125
+        },
+        "expected": 236,
+        "late": 0,
+        "missing": 2,
+        "lateMissingPct": 0.847457627118644,
+        "outOfOrder": 0,
+        "duplicates": 0,
+        "rejected": 1,
+        "stallsOver1s": 0,
+        "clockUncertaintyMs": 7.095947265625
+      },
+      {
+        "from": "A",
+        "to": "B",
+        "joinMs": 239.716552734375,
+        "latencyMs": {
+          "n": 234,
+          "median": 128.909423828125,
+          "p95": 173.45068359375,
+          "max": 225.471435546875
+        },
+        "expected": 236,
+        "late": 0,
+        "missing": 2,
+        "lateMissingPct": 0.847457627118644,
+        "outOfOrder": 0,
+        "duplicates": 0,
+        "rejected": 2,
+        "stallsOver1s": 0,
+        "clockUncertaintyMs": 7.1956787109375
+      }
+    ],
+    "payload": [
+      {
+        "peer": "A",
+        "sendKbps": 25.94484091531907,
+        "receiveKbps": 23.945307565485912
+      },
+      {
+        "peer": "B",
+        "sendKbps": 23.94569732450892,
+        "receiveKbps": 25.94529733780147
+      }
+    ]
+  },
+  "after": {
+    "start": 1798793672411.6252,
+    "end": 1798793792230.9001,
+    "status": "PASS",
+    "measurementBlocked": false,
+    "directions": [
+      {
+        "from": "B",
+        "to": "A",
+        "joinMs": 266.879150390625,
+        "latencyMs": {
+          "n": 239,
+          "median": 122.412109375,
+          "p95": 127.0244140625,
+          "max": 127.990966796875
+        },
+        "expected": 239,
+        "late": 0,
+        "missing": 0,
+        "lateMissingPct": 0,
+        "outOfOrder": 0,
+        "duplicates": 0,
+        "rejected": 1,
+        "stallsOver1s": 0,
+        "clockUncertaintyMs": 7.295654296875
+      },
+      {
+        "from": "A",
+        "to": "B",
+        "joinMs": 239.716552734375,
+        "latencyMs": {
+          "n": 239,
+          "median": 121.9794921875,
+          "p95": 127.5634765625,
+          "max": 129.1923828125
+        },
+        "expected": 239,
+        "late": 0,
+        "missing": 0,
+        "lateMissingPct": 0,
+        "outOfOrder": 0,
+        "duplicates": 0,
+        "rejected": 2,
+        "stallsOver1s": 0,
+        "clockUncertaintyMs": 7.295654296875
+      }
+    ],
+    "payload": [
+      {
+        "peer": "A",
+        "sendKbps": 26.12675320135961,
+        "receiveKbps": 26.078619280628892
+      },
+      {
+        "peer": "B",
+        "sendKbps": 26.07855297073583,
+        "receiveKbps": 26.12668676907682
+      }
+    ]
+  },
+  "transitions": [
+    {
+      "kind": "shape",
+      "time": 1798793551356.087,
+      "queues": [
+        {
+          "handle": "10:",
+          "bytes": 457,
+          "packets": 4,
+          "drops": 0,
+          "overlimits": 0,
+          "requeues": 0
+        },
+        {
+          "handle": "20:",
+          "bytes": 0,
+          "packets": 0,
+          "drops": 0,
+          "overlimits": 0,
+          "requeues": 0
+        }
+      ]
+    },
+    {
+      "kind": "restore",
+      "time": 1798793671411.6252,
+      "queues": [
+        {
+          "handle": "10:",
+          "bytes": 3064617,
+          "packets": 29985,
+          "drops": 302,
+          "overlimits": 0,
+          "requeues": 0
+        },
+        {
+          "handle": "20:",
+          "bytes": 1949574,
+          "packets": 15657,
+          "drops": 150,
+          "overlimits": 0,
+          "requeues": 0
+        }
+      ]
+    }
+  ],
+  "recoveryConfirmedAtSeconds": 6,
+  "recoveryCriterion": "two adjacent five-second windows with <=1% late/missing and p95 <= min(200ms, baseline p95+25ms); confirmation at end of second window",
+  "recoveryWindows": [
+    {
+      "second": 0,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 123.674560546875,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.712158203125
+        },
+        {
+          "p95Ms": 125.234130859375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.7119140625
+        }
+      ]
+    },
+    {
+      "second": 1,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 123.674560546875,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.712158203125
+        },
+        {
+          "p95Ms": 125.234130859375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.7119140625
+        }
+      ]
+    },
+    {
+      "second": 2,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 122.765869140625,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.74560546875
+        },
+        {
+          "p95Ms": 122.775634765625,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.7454833984375
+        }
+      ]
+    },
+    {
+      "second": 3,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 122.6494140625,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.74560546875
+        },
+        {
+          "p95Ms": 124.988037109375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.7454833984375
+        }
+      ]
+    },
+    {
+      "second": 4,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 123.753662109375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.74560546875
+        },
+        {
+          "p95Ms": 124.988037109375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.7454833984375
+        }
+      ]
+    },
+    {
+      "second": 5,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 126.1328125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 6.1290283203125
+        },
+        {
+          "p95Ms": 124.988037109375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 6.10400390625
+        }
+      ]
+    },
+    {
+      "second": 6,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 126.1328125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 6.1290283203125
+        },
+        {
+          "p95Ms": 127.70458984375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 6.10400390625
+        }
+      ]
+    },
+    {
+      "second": 7,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 126.1328125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.6788330078125
+        },
+        {
+          "p95Ms": 127.70458984375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.65380859375
+        }
+      ]
+    },
+    {
+      "second": 8,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 126.1328125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.995361328125
+        },
+        {
+          "p95Ms": 127.70458984375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.970458984375
+        }
+      ]
+    },
+    {
+      "second": 9,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 126.1328125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.6287841796875
+        },
+        {
+          "p95Ms": 127.70458984375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.603759765625
+        }
+      ]
+    },
+    {
+      "second": 10,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 125.087158203125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.5291748046875
+        },
+        {
+          "p95Ms": 127.70458984375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.529052734375
+        }
+      ]
+    },
+    {
+      "second": 11,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 125.087158203125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 6.0625
+        },
+        {
+          "p95Ms": 125.709228515625,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 6.062255859375
+        }
+      ]
+    },
+    {
+      "second": 12,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 125.087158203125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.262451171875
+        },
+        {
+          "p95Ms": 125.709228515625,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.212158203125
+        }
+      ]
+    },
+    {
+      "second": 13,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 125.087158203125,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.262451171875
+        },
+        {
+          "p95Ms": 125.709228515625,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 5.212158203125
+        }
+      ]
+    },
+    {
+      "second": 14,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 124.99951171875,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.295654296875
+        },
+        {
+          "p95Ms": 124.363037109375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.2955322265625
+        }
+      ]
+    },
+    {
+      "second": 15,
+      "meetsBaseline": true,
+      "directions": [
+        {
+          "p95Ms": 124.99951171875,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.8289794921875
+        },
+        {
+          "p95Ms": 124.363037109375,
+          "missing": 0,
+          "expected": 10,
+          "clockUncertaintyMs": 4.828857421875
+        }
+      ]
+    }
+  ]
+}

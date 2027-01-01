@@ -1,0 +1,142 @@
+{
+  "started": "2027-01-01T00:59:43-0800",
+  "topologies": {},
+  "scale": [],
+  "groups": [
+    {
+      "group": 0,
+      "status": 200,
+      "bytes": 4194304,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 1,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 2,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 3,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 4,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 5,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 6,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 7,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 8,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 9,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 10,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    },
+    {
+      "group": 11,
+      "status": 404,
+      "bytes": 0,
+      "gauges": {
+        "moq_relay_cache_used_bytes": 4196752,
+        "moq_relay_cache_pinned_bytes": 1744,
+        "moq_relay_cache_capacity_bytes": 33554432
+      }
+    }
+  ],
+  "settled": {
+    "moq_relay_cache_used_bytes": 4196752,
+    "moq_relay_cache_pinned_bytes": 1744,
+    "moq_relay_cache_capacity_bytes": 33554432
+  },
+  "oldAfterGrace": {
+    "group": 0,
+    "status": 404,
+    "bytes": 0
+  },
+  "latestAfterGrace": {
+    "group": 11,
+    "status": 404,
+    "bytes": 0
+  }
+}

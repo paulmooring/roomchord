@@ -512,3 +512,122 @@ from `nettop -n -P -x -L 1 -J bytes_in,bytes_out -p <pid>` per native
 process and relay during steady time. Store each JSONL record with
 `role`, `time` (epoch ms) and `nettop` (CSV text) in the run's
 `network.jsonl`; the sanitizer reports counter deltas separately.
+
+## S7 — host relay policy, isolation and load diagnostics
+
+Run only with ports 4443–4445, 4451–4452, 4460, 4463, 4465, 5179 and
+55439 free. The standalone is the S1-installed 0.22.6 binary. The
+`embedded-relay` workspace member links the published 0.22.6 library,
+uses the same TOML/env/CLI loader, retains the upstream media listener and
+additionally serves an independent Axum health listener on 4451.
+SIGUSR1 initiates media-only drain; the canary lives for two seconds after
+the media task returns. Failure of the shared process kills both listeners.
+
+Python 3.14+ (UUIDv7 support), `websocket-client`, Docker Desktop, the
+existing S2 router image and an existing Spec 007-compatible chat binary
+are required for the chat diagnostic. No root build or server source change
+is needed. Use a fresh run directory; the fixed S7 raw names are refused
+if they already exist. Archive previous raw folders before repetition.
+Do not use the regular project database or server.
+
+```sh
+cargo build --release --workspace --locked --bins
+OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl ./generate-certs.sh
+python3 -u s7-measure.py
+python3 summarize-s7-host.py
+python3 -u s7-revoke.py
+S7_CHAT_BINARY=/absolute/path/to/existing/server python3 -u s7-chat-step.py
+node summarize-s7-step.mjs
+python3 -u s7-cache.py
+S7_CACHE_ID=s7-cache-embedded S7_CACHE_EMBED=1 python3 -u s7-cache.py
+python3 -u s7-shutdown.py
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+The measurement scripts own only the processes they start. They write raw
+logs, config, resource samples and metrics under `results/raw/s7-*`.
+The scratch chat container is named `moq-s7-chat-db`, exposes PostgreSQL
+only on 127.0.0.1:55439 and is removed after explicitly dropping
+`s7_chat`. The chat listener uses the generated leaf on 4452, separate
+from the media and canary sockets. The chat driver uses the existing
+login, invite/register/approve, connect-ticket and WSS v2 interfaces.
+One message per health sample alternates between two disposable users
+and records sender acknowledgement and recipient event. The full
+DESIGN §6 load reference requires 20 messages/s plus the Linux mixed
+media scenario. This run is a light host control.
+
+The native `s7-peer` uses the S3 synthetic PCM source and Opus producer.
+Publisher join records handshake elapsed; watcher counters record decoded
+frames and received Opus payload bytes per exact path. The scale row uses
+10, 25 and 50 independent publishing sessions with two independent
+watchers, each requesting every publisher. Resources are single relay
+process cumulative CPU-time deltas and peak resident memory. The default
+60 sample intervals per row produce a short diagnostic (actual wall
+duration recorded); set `S7_SCALE_SECONDS=300` for longer voice-only rows.
+The 50-publisher topology has 100 directed subscriptions, distinct from
+the design's grouped 80 subscriptions and separate video mix. The
+per-client announcement limit is two, with one deliberately over-limit
+session. A static anonymous `spike` grant demonstrates cross-audience
+access; two disjoint relay instances with `spike/A` and `spike/B` grants
+demonstrate the compensating deployment control. The fixed synthetic
+principal strings in the loopback HTTP auth decider are test fixtures
+only. Revalidation every second and expiry exercise upstream lease
+handling. No production credentials or policy system are used.
+
+The S2 browser probe's opt-in `VOICE_STEP=1` changes the existing
+NET_ADMIN router at approximately 60 s (20 ms and 1% random loss per UDP
+direction) and restores it at 180 s. The transition log records command
+completion and both queue counters before removal. The S2 callback scorer
+partitions the unchanged digital timing measurements into before/during/
+after windows; recovery requires two consecutive overlapping five-second
+windows at baseline callback latency/missing bounds. The browser voice
+rendition remains fixed. No video adaptation is inferred.
+
+For the optional host high-resolution control, start the S1 relay
+with the same certs and run the existing S4 counter/paint harness with
+explicit 1440p30/10 Mb/s and 4K30/18 Mb/s configurations:
+
+```sh
+bin/bin/moq-relay relay.toml >logs/s7-quality-relay.log 2>&1 &
+relay_pid=$!
+trap 'kill -TERM "$relay_pid" 2>/dev/null || true; wait "$relay_pid" 2>/dev/null || true' EXIT
+VIDEO_ID=s7-quality VIDEO_TRIAL=probe VIDEO_SECONDS=30 node video-matrix.mjs s7-1440
+VIDEO_ID=s7-quality VIDEO_TRIAL=probe VIDEO_SECONDS=30 node video-matrix.mjs s7-4k
+node summarize-s7-quality.mjs
+kill -TERM "$relay_pid"
+wait "$relay_pid"
+trap - EXIT
+```
+
+These short runs prove only the observed geometry, paint and source rate.
+They do not exercise a simulcast ladder or network adaptation.
+
+For the targeted setup and shutdown retries, use
+`S7_CHAT_SETUP_ONLY=1` with the same chat binary and
+`S7_SHUTDOWN_ID=s7-shutdown-retry` with the shutdown script.
+The cache retry ID can likewise be selected using `S7_CACHE_ID`.
+
+The cache fixture uses timestamp-keyed fetches in its millisecond timescale.
+The cache diagnostic configures 32 MiB target and a one-second idle window,
+advertises a two-second track max age and sends bounded 4 MiB fixture
+groups over the upstream library. Explicit HTTPS group fetches and the
+internal cache-byte gauges observe retained data and eviction. Cache bytes
+are independent of RSS. Only loopback ops endpoints are enabled.
+
+After all selected runs, delete the generated certs and verify no owned
+listening sockets or disposable containers and networks remain. Preserve
+any unrelated PostgreSQL development/test container.
+
+```sh
+for file in localhost.pem localhost.key wrong.pem wrong.key openssl.cnf; do
+  if [ -f "certs/$file" ]; then unlink "certs/$file"; fi
+done
+rmdir certs
+lsof -nP -iTCP:4443 -iUDP:4443 -iTCP:4444 -iUDP:4444 -iTCP:4445 -iUDP:4445 \
+  -iTCP:4451 -iTCP:4452 -iUDP:4452 -iTCP:4460 -iTCP:4463 -iTCP:4465 \
+  -iTCP:5179 -iTCP:55439
+docker ps -a --filter name=moq-s7-chat-db --filter name=moq-s2-router
+docker network ls --filter name=moq-s2-private
+test ! -e certs
+```

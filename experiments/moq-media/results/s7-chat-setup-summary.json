@@ -1,0 +1,55 @@
+{
+  "involuntaryResyncs": 1,
+  "resyncEvents": [
+    {
+      "time": 1798794007.423533,
+      "sequence": 1
+    }
+  ],
+  "committedMessages": 3,
+  "scratchDatabaseDropped": true,
+  "baseline": {
+    "samples": 3,
+    "success": 3,
+    "p95Ms": 5.1659999999999995,
+    "medianMs": 5.074000000000001,
+    "messageAttempts": 3,
+    "messageAcks": 3,
+    "ackMs": {
+      "p95": 15.904541942290962,
+      "max": 15.904541942290962
+    },
+    "recipientMs": {
+      "p95": 16.215499956160784,
+      "max": 16.215499956160784
+    },
+    "relay": {
+      "peakRSSMiB": 15.25,
+      "meanCores": 0.0
+    },
+    "chat": {
+      "peakRSSMiB": 43.140625,
+      "meanCores": 0.004257197710374217
+    }
+  },
+  "voice": {
+    "samples": 0,
+    "success": 0,
+    "p95Ms": null,
+    "medianMs": null,
+    "messageAttempts": 0,
+    "messageAcks": 0,
+    "ackMs": null,
+    "recipientMs": null
+  },
+  "relayKilled": {
+    "samples": 0,
+    "success": 0,
+    "p95Ms": null,
+    "medianMs": null,
+    "messageAttempts": 0,
+    "messageAcks": 0,
+    "ackMs": null,
+    "recipientMs": null
+  }
+}

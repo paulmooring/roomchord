@@ -124,8 +124,22 @@ async function trial(name, steadySeconds = 0) {
     const warmup = steadySeconds ? (diagnostic ? 2 : 30) : 0;
     const end = start + (warmup+steadySeconds)*1000;
     const deadline = steadySeconds ? end+1500 : start+10000;
+    const step = process.env.VOICE_STEP === "1";
+    if (step && (!router || !diagnostic || steadySeconds < 240)) throw new Error("step requires router and >=240s probe");
+    const transitions = [];
     let nextSample=now();
     while (now() < deadline) {
+      if (step && transitions.length === 0 && now() >= start+60000) {
+        execFileSync("./voice-router.sh", ["shape"]);
+        transitions.push({ kind:"shape", time:now(), counters:routerCounters() });
+        write(name+"-transitions.jsonl", transitions.at(-1));
+      }
+      if (step && transitions.length === 1 && now() >= start+180000) {
+        const counters=routerCounters();
+        execFileSync("./voice-router.sh", ["unshape"]);
+        transitions.push({ kind:"restore", time:now(), counters });
+        write(name+"-transitions.jsonl", transitions.at(-1));
+      }
       await sample(now() < start+warmup*1000 ? "warmup" : now() < end ? "steady" : "tail");
       const hasPlayout = samples.every(items=>items.some(s=>s.events.some(e=>e.type==="played" && e.confidence.every(c=>c>2))));
       if (!steadySeconds && row !== "bad-cert" && hasPlayout) break;
@@ -134,6 +148,7 @@ async function trial(name, steadySeconds = 0) {
       await sleep(Math.max(0,nextSample-now()));
     }
     const result = { name, steadySeconds, completedAt:new Date().toISOString(), actualSeconds:(now()-start)/1000, measuredStart:start+warmup*1000, measuredEnd:end, networkBefore,networkAfter:routerCounters(), directions:[], participants:[], transports:samples.map(s=>[...new Set(s.map(x=>x.transport).filter(Boolean))]), protocols:samples.map(s=>[...new Set(s.map(x=>x.protocol).filter(Boolean))]), failures:samples.map(s=>[...new Set(s.flatMap(x=>[x.failure,...x.errors]).filter(Boolean))]), attempts:samples.map((s,i)=>[...s.at(-1).attempts,...socketAttempts[i]]) };
+    if (step) result.transitions = transitions;
     measureVoice(row, result, samples);
     summary.push(result);
     writeFileSync(join(dir,"summary.json.tmp"),JSON.stringify(summary,null,2)+"\n");

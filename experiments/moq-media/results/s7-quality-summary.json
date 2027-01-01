@@ -1,0 +1,202 @@
+{
+  "s7-1440": {
+    "config": {
+      "publisher": "native",
+      "fps": 30,
+      "width": 2560,
+      "height": 1440,
+      "bitrate": 10000000,
+      "codec": "avc1",
+      "paintedObserver": true
+    },
+    "completed": true,
+    "seconds": 30,
+    "joinMs": 56.25830078125,
+    "expectedFrames": 900,
+    "generated": 900,
+    "distinct": 900,
+    "distinctFps": 30,
+    "windowCompliance": 1,
+    "missingLatePercent": 0.22222222222222365,
+    "latencyMs": {
+      "n": 898,
+      "median": 121.687255859375,
+      "p95": 127.01708984375,
+      "max": 135.302490234375
+    },
+    "clockBoundMs": {
+      "n": 61,
+      "median": 1.111083984375,
+      "p95": 1.234130859375,
+      "max": 1.2901611328125
+    },
+    "clockAlignment": [
+      {
+        "lower": -1.0238037109375,
+        "upper": 1.0635986328125,
+        "intersection": true,
+        "wallDelta": 0.666748046875,
+        "maxPerSampleBound": 1.2901611328125
+      }
+    ],
+    "payloadMbps": 0.5845632947767863,
+    "receiveMbps": 0.5934989395638612,
+    "publisherResources": {
+      "samples": 30,
+      "cores": {
+        "n": 29,
+        "median": 0.06003341703878141,
+        "p95": 0.07007332379535798,
+        "max": 0.07010527772541264,
+        "mean": 0.06345105889696301
+      },
+      "peakRSSMiB": 107.09375,
+      "processCounts": [
+        1
+      ]
+    },
+    "watcherResources": {
+      "samples": 30,
+      "cores": {
+        "n": 29,
+        "median": 0.4591636182237375,
+        "p95": 0.5082224621599373,
+        "max": 0.5097962557444708,
+        "mean": 0.4585873642398965
+      },
+      "peakRSSMiB": 1035.3125,
+      "processCounts": [
+        4
+      ]
+    },
+    "observedGeometry": [
+      "2560x1440"
+    ],
+    "transport": [
+      "Some(WebTransport)",
+      "webtransport"
+    ],
+    "protocol": [
+      "moq-lite-07",
+      "moq-lite-07"
+    ],
+    "errors": [
+      null,
+      null
+    ],
+    "hardwareLog": [
+      "2027-01-01T08:57:18.771433Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=2560 height=1440 hardware=Some(true)",
+      "2027-01-01T08:57:18.816305Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=2560 height=1440 hardware=Some(true)"
+    ],
+    "decoderProperties": [
+      {
+        "name": "kVideoDecoderName",
+        "value": "FFmpegVideoDecoder"
+      },
+      {
+        "name": "kIsPlatformVideoDecoder",
+        "value": "false"
+      }
+    ]
+  },
+  "s7-4k": {
+    "config": {
+      "publisher": "native",
+      "fps": 30,
+      "width": 3840,
+      "height": 2160,
+      "bitrate": 18000000,
+      "codec": "avc1",
+      "paintedObserver": true
+    },
+    "completed": true,
+    "seconds": 30,
+    "joinMs": 44.661376953125,
+    "expectedFrames": 900,
+    "generated": 900,
+    "distinct": 900,
+    "distinctFps": 30,
+    "windowCompliance": 1,
+    "missingLatePercent": 0.22222222222222365,
+    "latencyMs": {
+      "n": 898,
+      "median": 132.2373046875,
+      "p95": 141.829833984375,
+      "max": 146.377685546875
+    },
+    "clockBoundMs": {
+      "n": 61,
+      "median": 1.0965576171875,
+      "p95": 1.1275634765625,
+      "max": 1.1458740234375
+    },
+    "clockAlignment": [
+      {
+        "lower": -1.005126953125,
+        "upper": 1.0562744140625,
+        "intersection": true,
+        "wallDelta": 0.646240234375,
+        "maxPerSampleBound": 1.1458740234375
+      }
+    ],
+    "payloadMbps": 1.1476147353638106,
+    "receiveMbps": 1.152867754200449,
+    "publisherResources": {
+      "samples": 30,
+      "cores": {
+        "n": 29,
+        "median": 0.08000337904896869,
+        "p95": 0.09007065356687251,
+        "max": 0.09999506860257344,
+        "mean": 0.08310237787380331
+      },
+      "peakRSSMiB": 178.140625,
+      "processCounts": [
+        1
+      ]
+    },
+    "watcherResources": {
+      "samples": 30,
+      "cores": {
+        "n": 29,
+        "median": 1.0286910308464923,
+        "p95": 1.0794460459988533,
+        "max": 1.0800010546885355,
+        "mean": 1.0300075440005663
+      },
+      "peakRSSMiB": 1200.625,
+      "processCounts": [
+        4
+      ]
+    },
+    "observedGeometry": [
+      "3840x2160"
+    ],
+    "transport": [
+      "Some(WebTransport)",
+      "webtransport"
+    ],
+    "protocol": [
+      "moq-lite-07",
+      "moq-lite-07"
+    ],
+    "errors": [
+      null,
+      null
+    ],
+    "hardwareLog": [
+      "2027-01-01T08:58:21.819979Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=3840 height=2160 hardware=Some(true)",
+      "2027-01-01T08:58:21.869505Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=3840 height=2160 hardware=Some(true)"
+    ],
+    "decoderProperties": [
+      {
+        "name": "kVideoDecoderName",
+        "value": "FFmpegVideoDecoder"
+      },
+      {
+        "name": "kIsPlatformVideoDecoder",
+        "value": "false"
+      }
+    ]
+  }
+}

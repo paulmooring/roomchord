@@ -59,13 +59,21 @@ pub struct Status {
     pub events: Vec<Event>,
 }
 
-struct Source {
+pub struct Source {
     frame: usize,
     seed: u32,
     peer: usize,
 }
 impl Source {
-    fn chunk(&mut self, source: u8) -> Vec<f32> {
+    pub fn new(peer: usize) -> Self {
+        Self {
+            frame: 0,
+            seed: 12345 + peer as u32,
+            peer,
+        }
+    }
+
+    pub fn chunk(&mut self, source: u8) -> Vec<f32> {
         (0..CHUNK)
             .map(|_| {
                 let pos = self.frame % (RATE / 2);

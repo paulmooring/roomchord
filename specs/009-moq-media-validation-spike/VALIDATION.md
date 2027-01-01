@@ -1426,3 +1426,413 @@ from their metadata, not inferred from search dates.
 - M47 — [Swift mirror latest-release query](https://api.github.com/repos/moq-dev/moq-swift/releases/latest) (404), [FFI mirror latest-release query](https://api.github.com/repos/moq-dev/moq-swift-ffi/releases/latest) (404).
 - M48 — [Monorepo moq-video tag query](https://api.github.com/repos/moq-dev/moq/git/matching-refs/tags/moq-video-v0.22.11), [standalone release tag query](https://api.github.com/repos/moq-dev/moq/releases/tags/moq-video-v0.22.11) (404).
 - M49 — [Monorepo release inventory](https://api.github.com/repos/moq-dev/moq/releases?per_page=30), [source tree inventory](https://api.github.com/repos/moq-dev/moq/git/trees/main?recursive=1).
+
+## S7 — quality, relay policy, isolation and load (2027-01-01 PST)
+
+Host controls only, prior gate verdicts unchanged. Baseline S6 `80de32d`,
+branch `roomchord/spec-009-moq-media-spike`. Apple M6, 12 logical
+cores, 32 GiB RAM, macOS 27.3.1 (26C91), arm64, Rust 1.100.1,
+Node 26.15.1. Docker Desktop 29.10.2 arm64 (12 VM logical CPUs,
+7.75 GiB VM memory). Source is the existing S3 synthetic 48 kHz mono
+PCM/Opus voice fixture, with distinct broadcast paths. No device capture,
+real network or production integration. See the
+[S7 experiment runbook](../../experiments/moq-media/README.md#s7--host-relay-policy-isolation-and-load-diagnostics)
+and [host aggregates](../../experiments/moq-media/results/s7-host-summary.json);
+raw per-process JSONL, generated TOML and relay ops scrapes are gitignored.
+The TLS trust is the S1 short-lived, loopback-scoped generated leaf, no
+system trust changes. Both native variants negotiated WebTransport /
+moq-lite-07.
+
+### 1. Standalone versus embed (DESIGN §3)
+
+Same upstream version `moq-relay = 0.22.6`. The S1 standalone binary
+was installed with its published lockfile; the embed binary uses the
+experiment lockfile and existing transport/media pins. Transitive
+versions differ (for example Tokio 1.54.2 standalone vs 1.55.1 embed);
+these are one-launch host observations, not an isolated estimate of
+library-linkage overhead. Both release executables loaded the same
+configuration with distinct media ports and the same certificate.
+
+| Observation | Standalone | Embedded |
+| --- | ---: | ---: |
+| Loopback HTTPS readiness from process spawn | 196.0 ms | 519.8 ms |
+| Idle mean / peak CPU (11 cumulative-time samples) | 0.000 / 0.000 core | 0.000 / 0.000 core |
+| Idle peak RSS | 17.89 MiB | 18.09 MiB |
+| Media port TCP + UDP | 4443 | 4445 |
+| Independent same-process application health | N/A | 4451, HTTP 200 / `ok` |
+| Config surface | TOML, CLI, `MOQ_*` env | Same via `Config::load`; typed `Config` / `Config::parse`, `Relay::load` |
+| Logging / ops | Upstream tracing, loopback `/metrics`, `/health`, `/sessions`, `/sessions/revalidate` | Same; cloned `stats()`, `sessions()`, `shutdown_trigger()`, `auth()`, `admissions()`, route-extension hooks |
+| Graceful media drain (upstream default 10 s) | 10.005 s, exit 0 | ~10 s media drain; exit 0 after 12.009 s including deliberate 2 s canary retention |
+
+**PASS (embed API, same-process scheduling and separate media socket
+feasibility).** The independent Axum canary responded after the offender
+was rejected, during drain and after the embedded relay task returned
+on the lease run. The latter was an explicit SIGUSR1 media-task stop.
+The full-process 12.009 s includes an intentional two-second diagnostic
+canary hold and is 9 ms over the proposed 12 s process-exit bar; media
+drain itself was within the bar. Process shutdown under active workload
+and the new-admission cutoff are measured in the supplementary control below. The
+relay's published API allows its own listeners alongside chat on a
+different port/TLS setup. DESIGN §3 expressly requires this separate
+listener topology, so no change to the chat listener is necessary for
+embedding. Crash containment remains a process boundary: an embedded
+process crash also loses its canary. The 0.20 MiB idle RSS difference
+and 324 ms single-launch startup difference are small host diagnostics;
+the differing dependency graph and first-load/cache effects limit
+attribution. S8 can consider embedding feasible at the API level,
+subject to policy, load and all prior gate findings.
+
+### 2. Relay admission, quotas and cache (DESIGN §6)
+
+The actual pinned binary CLI and published crate source expose
+`--limits-client-announces` / `MOQ_LIMITS_CLIENT_ANNOUNCES` /
+`[limits.client] announces = 2` (default 1000), tracks, announcement
+path bytes, live edges, distinct peer limits, transport stream and
+receive/send-window controls. There is no exposed aggregate active
+client-session or total publisher-count ceiling in the CLI/config
+registry. Admission must count such leases elsewhere. The published
+`moq_auth::Grant` supports per-grant publish/subscribe path and rate caps
+in bps (object form); no global bandwidth quota was found in the relay
+config. Those caps were inspected, not exercised as a rate enforcement
+test. Pixel-level limits need trusted source settings or application
+metadata/admission policy because the relay forwards media payload
+without decoding pixels.
+
+Set `[limits.client] announces = 2` and connected healthy A and B
+publishers plus a watcher, then a separate offending session announcing
+three broadcasts. **PASS (announcement quota)** on both topologies.
+Client reached WT setup then closed with
+`Err(MoqNet(Session(ProtocolViolation)))`; relay logged
+`too many requests` on the offending session. Healthy watcher bytes
+continued after rejection: shared A/B 15,029/15,029 -> 26,666/26,806
+standalone and 18,618/18,811 -> 30,716/30,784 embedded. Subsequent
+scale rows admitted up to 52 concurrent sessions, each publisher with
+one announcement, illustrating the per-client scope of the quota.
+
+The upstream internal metrics endpoint exposes actual cache gauges
+`moq_relay_cache_used_bytes`, `moq_relay_cache_pinned_bytes`,
+`moq_relay_cache_capacity_bytes`. Both relay variants configured
+capacity 32 MiB and idle window 1 s (upstream documentation says idle
+sweeps can retain up to twice this window; track max age is independent).
+Under the small quota control, standalone cache used/pinned
+101,629/67,907 bytes and embedded 92,184/70,636 against 33,554,432
+capacity. These are gauge observations below pressure, not a byte-bound
+eviction proof. The source also documents target capacity, live-edge
+and pin exceptions and a five-second retention floor under pressure.
+No RSS substitution for cache bytes.
+
+**PASS (scoped admission and active revocation host diagnostic)** on
+both variants via the actual loopback HTTP auth decider, with one
+second upstream revalidation and 30 s expiry. The
+[lease aggregates](../../experiments/moq-media/results/s7-revoke-summary.json)
+record pre-revoke decoded bytes in both directions, explicitly forbidden
+B path, revalidation and end events. Static disposable test principal
+grants restrict publish to a named path and subscribe to `spike/A/**`.
+The revocable principal's revalidate was refused at 954.6 ms standalone /
+953.5 ms embedded after the trigger; the auth end event with reason
+`forbidden` was received at 955.7 / 954.8 ms. Both directions ended
+with unauthorized; retry ~4.1 s after revocation was denied at admission
+(nonzero client exit). Receiver callbacks are sampled at roughly one
+second, so precise last-frame drain is not established. New session
+admission and live revocation were tested against the upstream lease
+mechanism without a relay fork or custom media proxy.
+
+### 3. Audience isolation (DESIGN §6)
+
+**FAIL (unscoped shared anonymous configuration)** for application
+community isolation, as expected. A explicitly requested B's actual
+broadcast path and received B's bytes on the shared relay; B was also
+an active distinct publisher. A's valid A subscription was a positive
+control. This is the S1 grant of anonymous access to all of `spike`.
+
+**PASS (compensating spike-level deployment control).** Two disjoint
+standalone instances on 4443 and 4445 use static public prefixes
+`spike/A` and `spike/B` respectively. A's request for
+`spike/B/voice` on A's relay returned unauthorized and delivered zero
+B payload, while A received 26,504 bytes from its local path and B's
+own watcher received 26,806 bytes from B. Separate instances do not
+share origin or routes. This demonstrates the configured deployment
+boundary and relay grant hook; a peer with access to B's endpoint and
+anonymous grant could still access B. A real service must issue
+authenticated session grants from application authorization, bind
+admission to the principal/audience, and revoke on policy change.
+Endpoint separation alone is not a production authorization system.
+The live scoped grant control above shows a viable upstream lease path
+for S8 review; neither topology supplies Roomchord community RBAC
+without that policy layer.
+
+### 4. Host participant scale (DESIGN §6 / decision 012)
+
+**PASS (bounded host voice-only load diagnostic); BLOCKED (full
+reference mix and sizing).** The native publish-only S3 fixture runs
+one process/session per publisher, plus two multi-subscription watcher
+processes, both watching every publisher. Voice target 32 kb/s, actual
+decoded payload ~30 kb/s. The row used 10 s startup/warmup then 61
+resource samples (60 nominal one-second intervals, actual cadence
+1.08–1.15 s due to sampling overhead). One independent run per count.
+
+| Native publishers | Successful joins / live sessions | Join median / p95 / max (handshake ms) | Watcher tracks each | Egress payload Mb/s | Relay mean / p95 / peak cores | Relay peak RSS MiB |
+| ---: | --- | --- | ---: | ---: | --- | ---: |
+| 10 | 10/10; 12 | 8.93 / 11.84 / 11.84 | 10 | 0.599 | 0.184 / 0.199 / 0.207 | 34.97 |
+| 25 | 25/25; 27 | 5.08 / 11.32 / 11.81 | 25 | 1.517 | 0.339 / 0.400 / 0.444 | 46.63 |
+| 50 | 50/50; 52 | 5.33 / 18.50 / 20.01 | 50 | 3.003 | 0.399 / 0.494 / 0.509 | 64.61 |
+
+The N=50 interval lasted 66.0 s. All 100 directed tracks delivered
+decoded audio; relay stale-byte counters remained zero at every
+checkpoint. The relay's cumulative role payload counters at N=50
+were 52,477,049 publisher and 26,263,959 subscriber bytes (include
+earlier rows and protocol/catalog payload). Join timing here stops
+at negotiated session, not first playout. No calibrated pulse-missing/
+late proof or complete 5 min RSS-growth/delivery-coverage proof at
+this scale. Cache used 2,751,117 bytes at N=50. CPU uses logical cores,
+RSS is host process resident memory; no Docker CPU/memory limits were
+applied to this host relay. The measured mean/peak and peak RSS fit
+the proposed <=3 core / <=512 MiB numerical guards, but the workload
+and runtime differ from the reference.
+
+**Extrapolation, not reference measurement:** subtract 17.92 MiB
+standalone idle peak RSS and negligible measured idle CPU from N=50.
+The resulting 46.69 MiB / 50 = 0.934 MiB incremental RSS and
+0.399 / 50 = 0.00797 core per publisher including its contribution to
+two watchers. The measured N=50 relay uses 3.32% of the 12 logical
+cores and 0.197% of 32 GiB memory, peak CPU 4.24% of the host.
+Using the observed 30.03 kb/s per directed voice subscription, 80
+directed voice subscriptions would be approximately 2.40 Mb/s
+application payload in the DESIGN §6 grouped voice mix, excluding
+transport overhead. The separate 180 Mb/s video egress reference
+is 60x this measured 3 Mb/s voice egress and does not justify linear
+CPU/RSS extrapolation across codecs, track counts or network paths.
+Production Fedora/Linux sizing remains TBD. Full Linux/arm64 Docker
+<=4 vCPU/4 GiB, both five-minute grouped voice and mixed voice/video
+rows with 50 total fixture peers, 20 msg/s chat, delivery and growth
+bars remain BLOCKED as unexecuted reference workload.
+
+### 5. Mid-run adaptation under synthetic impairment
+
+**PASS (single-rendition browser voice impairment and recovery).**
+One five-minute S2-style Chromium WT session, two distinct profiles,
+with the independent scratch chat activity co-running. The existing
+Docker S2 tc router forwarded both directions of UDP and the HTTPS
+certificate control on loopback 4444. The step applied at
+60 s and removed at 180 s (actual interval 120.06 s). Configured
+20 ms delay and 1% random loss per direction; measured netem
+counter deltas before removal: outbound 29,981 packets, 302 drops;
+return 15,657 packets, 150 drops. Both WT sessions remained on
+moq-lite-07. No hardware device output involved.
+
+| S2 digital callback metric | Before | During | After |
+| --- | ---: | ---: | ---: |
+| B -> A p95 latency | 125.45 ms | 159.79 ms | 127.02 ms |
+| A -> B p95 latency | 125.25 ms | 173.45 ms | 127.56 ms |
+| Late/missing numbered pulses each direction | 0/105 (0%) | 2/236 (0.85%) | 0/239 (0%) |
+| Stalls >1 s (pulse-gap proxy), both | 0 | 0 | 0 |
+| A/B sender payload | 25.72 / 26.21 kb/s | 25.94 / 23.95 kb/s | 26.13 / 26.08 kb/s |
+| A/B received payload | 26.21 / 25.72 kb/s | 23.95 / 25.95 kb/s | 26.08 / 26.13 kb/s |
+| Max clock uncertainty across directions | 6.88 ms | 7.20 ms | 7.30 ms |
+
+The first five seconds after removal already met the clean baseline
+criterion, confirmed at 6 s by a second overlapping five-second
+window (both directions <= baseline p95 + 25 ms and <=200 ms,
+<=1% late/missing). The before/during/after phase measurements
+passed the S2 clean/shaped callback bars of <=200/300 ms p95,
+<=1/3% late/missing and 20–64 kb/s voice. The measurement excluded
+one second at each step boundary for the steady phase summaries.
+Raw events, transition completion timestamps and queue counters
+are retained under `results/raw/s7-step-probe`; the
+[sanitized step aggregate](../../experiments/moq-media/results/s7-step-summary.json)
+includes the phase metrics and recovery windows. This is fixed
+single-rendition voice continuity, with no automatic simulcast
+downswitch or bitrate adaptation inference.
+
+**BLOCKED (DESIGN §6 automatic video adaptation and broader quality
+matrix):** 360p/720p/1080p ladder with two simultaneous publisher/rung
+selections, unselected-video drain, watcher-only 3 Mb/s/1%/80 ms RTT
+downswitch within 5 s and restoration within 15 s, independent 3 Mb/s
+encoder uplink adaptation or audio-preserving suspend/resume, and two
+second egress outage/recovery within 5 s were outside this bounded
+voice-step control. Actual cellular handoff, WAN congestion, Fedora
+portal/device/capture and physical output remain blocked; real network
+and production sizing are not claimed. Higher-rung host controls are
+reported separately below.
+
+### Chat coexistence and process isolation (DESIGN §3 / §6)
+
+Unmodified Spec 007 debug server binary from existing worktree at
+`78ecea7`, SHA-256
+`901310065f81bf5b5afba5bb8525beec24d1e30e0b885d8d0d4bfd9fe080a1a0`.
+Scratch PostgreSQL 19.0 container `moq-s7-chat-db` mapped to
+127.0.0.1:55439, database `s7_chat`; chat on its own loopback
+4452 TCP HTTPS/WSS and UDP WebTransport sockets. Existing HTTP auth,
+invite/registration/approval and v2 WSS protocol used for two distinct
+disposable users in the same `#general` conversation. Each sample
+alternates the sender and waits for the committed acknowledgement and
+the matching recipient event. One health request and roughly one
+message/s during baseline and co-run, rather than the full 20/s
+reference. Chat ran alone for 30 samples with media relay idle; then
+the 300 s browser voice run above; then the standalone relay was
+SIGKILLed with both chat sockets still open and sending messages.
+
+| Measure | Chat baseline | Browser voice (300 s) | Relay killed (10 samples) |
+| --- | ---: | ---: | ---: |
+| Health HTTP 204 | 30/30 | 279/279 | 10/10 |
+| Health p95 (curl TLS+HTTP) | 5.882 ms | 4.984 ms | 5.916 ms |
+| Message ack / recipient event count | 30/30 | 279/279 | 10/10 |
+| Message send -> ack p95 | 17.28 ms | 15.62 ms | 13.77 ms |
+| Recipient event p95 | 17.61 ms | 15.81 ms | 13.93 ms |
+| Relay CPU mean / peak RSS | 0.0003 core / 15.34 MiB | 0.0336 core / 32.98 MiB | exited |
+| Chat CPU mean / peak RSS | 0.0059 core / 43.42 MiB | 0.0044 core / 43.38 MiB | 0.0049 core / 24.41 MiB |
+
+Health p95 delta -0.898 ms; ack p95 delta -1.67 ms (-9.6%).
+All 335 attempted messages across baseline, voice, transition and
+post-kill phases were acknowledged, received and present in the
+database before the scratch database was explicitly dropped. The
+ack p95 satisfied <=250 ms and <=max(1.25x baseline, baseline + 25 ms)
+numerically. The chat health and existing WSS message path survived
+standalone relay process termination. **PASS (light host chat
+latency, delivery and standalone process isolation).** One
+`resync_required` indication was counted over the complete chat
+session; the original counter did not retain its phase. The strict
+zero-resync criterion cannot be declared passed, and attribution to
+voice load is blocked. This is separate from the successful delivery
+and latency result. **BLOCKED (DESIGN full 20/s reference and 5 min
+chat-only baseline; full mixed-media reference).** See
+[chat aggregate](../../experiments/moq-media/results/s7-chat-summary.json).
+
+A separate three-message scratch setup replay without browser voice
+reproduced exactly one `resync_required`, consumed while waiting for
+the first message after the membership approval. The next two messages
+had no resync indication. All three committed and the scratch database
+was dropped. This establishes a plausible setup-related cause of the
+original single indication, with the original phase still unrecorded.
+[Setup replay](../../experiments/moq-media/results/s7-chat-setup-summary.json).
+
+### Supplementary cache, shutdown and high-resolution controls
+
+**PASS (bounded cache pressure and expiration) on both relay
+topologies.** Published 12 distinct 4 MiB groups using the upstream
+timed-group API: 48 MiB total fixture payload, one track with 2 s
+advertised max age, capacity 32 MiB and 1 s idle window. The initial
+standalone attempt requested ordinal group numbers, which is invalid
+for this millisecond-timescale track; it fetched group zero but returned
+404 for the other ordinal requests. The corrected retry requested the
+actual group starts (0, 250, ..., 2750 ms). All twelve fetches returned
+HTTP 200 and exactly 4,194,304 payload bytes, including a successful
+immediate refetch of group zero. Peak measured charged cache bytes
+33,575,456 (32.02 MiB) on each build, below the proposed 36 MiB
+target-plus-one-group bar. After 2.1 s grace, used bytes fell to
+3,148,128 standalone / 3,147,824 embedded (~3 MiB), with 1,744 bytes
+pinned and 33,554,432 bytes of capacity on both. Explicit group zero
+fetch yielded HTTP 404 with zero bytes; latest group 2750 yielded
+HTTP 200 and 4 MiB. This measures actual cache gauge and fetch behavior
+under one bounded track/configuration. It does not establish aggregate
+live-edge bounds for arbitrary publishers or all cache/pin/floor
+exceptions.
+[Initial diagnostic](../../experiments/moq-media/results/s7-cache-summary.json),
+[standalone retry](../../experiments/moq-media/results/s7-cache-retry-summary.json),
+[embedded cache](../../experiments/moq-media/results/s7-cache-embedded-summary.json).
+
+**FAIL (strict new-admission cutoff during graceful shutdown); PASS
+(bounded drain and canary availability).** In the first shutdown
+diagnostic the client returned a connection handle with no negotiated
+transport/protocol after GOAWAY. The relay log nevertheless showed new
+session acceptance immediately followed by drain. The embedded watcher
+also raced publication and returned unroutable, so the first attempt
+was retained as diagnostic. Retry waited for a live source before
+starting the watcher (positive received-byte controls 11,584 standalone /
+11,789 embedded), required negotiated transport/version for client
+join, and attempted new sessions at about 0.4 s and 1.3 s after shutdown
+signal. The relay still logged admission and negotiated MoQ at 399 /
+1,379 ms standalone and 425 / 1,311 ms embedded, followed immediately
+by draining the session. All four newcomer clients failed to obtain a
+usable negotiated connection and exited 1. Thus no new usable media
+session was observed, but the strict upstream acceptance cutoff
+<=1 s is missed on both. Standalone process exited cleanly in 3.61 s;
+embedded media task returned at 3.57 s, independent canary still
+responded, and process exited 0 at 5.61 s including its intentional
+two-second canary observation. Upstream TLS echo also returned
+`ok`. S8 needs an admission gate on the application's auth lease
+source during shutdown if this strict cutoff is retained. The
+standalone relay's process kill did not affect chat in the separate
+co-run. Repeated slow-subscriber failure cases and precise revocation
+receiver-drain timestamps remain unexecuted/BLOCKED.
+[Initial shutdown](../../experiments/moq-media/results/s7-shutdown-summary.json),
+[shutdown retry](../../experiments/moq-media/results/s7-shutdown-retry-summary.json).
+
+**PASS (explicit high-resolution host configuration and short playback
+controls), BLOCKED (full high-bitrate quality/adaptation matrix).**
+The existing S4 publisher/paint-observer harness ran one 30 s warmup
+and one 30 s measured native-to-browser interval per requested
+configuration. Chromium used FFmpegVideoDecoder with
+`kIsPlatformVideoDecoder=false`; native VideoToolbox logged
+`hardware=Some(true)` at both geometries. The simple moving chart
+does not saturate the configured bitrate target.
+
+| Configured rung | Observed canvas | Distinct fps | Missing/late | One join | Callback paint p95 | Actual sent / received Mb/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1440p30 / 10 Mb/s | 2560x1440 | 30.0 | 0.22% | 56.26 ms | 127.02 ms | 0.585 / 0.593 |
+| 4K30 / 18 Mb/s | 3840x2160 | 30.0 | 0.22% | 44.66 ms | 141.83 ms | 1.148 / 1.153 |
+
+Both observed ≥29 fps and ≤5% late/missing with qualified paint-clock
+alignment for this short control. Native publisher peak RSS
+107.09 / 178.14 MiB and mean CPU 0.063 / 0.083 core; browser watcher
+peak process-tree RSS 1,035.31 / 1,200.63 MiB and mean CPU 0.459 /
+1.030 cores respectively (shared mappings included). A single join
+per row cannot establish the ten-join p95 bar. The configured
+10/18 Mb/s rates are operator/test maximum settings, not measured
+high-motion offered load. There is no resolution ceiling imposed by
+the relay in these controls. Full multirung selection and policy
+enforcement under constrained links, high-motion target payload at
+these geometries, target devices and reference-length trials remain
+blocked. [Quality aggregate](../../experiments/moq-media/results/s7-quality-summary.json).
+
+### S7 outcome and remaining evidence for S8
+
+| Requested item | Host result | DESIGN reference |
+| --- | --- | --- |
+| Standalone/embed comparison | PASS API/listeners, both transport/media controls and clean drain | FAIL strict new-session admission cutoff; same-process crash isolation unavailable |
+| Relay quotas and cache | PASS two-announcement quota, bounded 4 MiB group pressure and expiration, one-second scoped lease revalidation/rejoin refusal | BLOCKED aggregate principals/bandwidth enforcement and precision receiver drain, slow-subscriber repetition |
+| Audience isolation | FAIL broad anonymous shared scope; PASS disjoint prefix-scoped instances and live scoped auth | Application authorization required, deployment isolation alone insufficient |
+| Chat coexistence / relay kill | PASS measured light health, messages, latency and process isolation | BLOCKED zero-resync attribution and full 20/s, 5 min chat-only + mixed reference |
+| 10/25/50 publisher scale | PASS 52 live sessions and 100 delivered directed voice tracks, short resource control | BLOCKED Linux Docker 4-vCPU/4-GiB five-minute grouped and mixed-video reference, pulse loss and growth bars |
+| Fixed voice under tc step | PASS measured clean/shaped/clean bars, recovered within 6 s confirmation | BLOCKED independent uplink/downlink automatic video adaptation, outage and real network handoff |
+| High-resolution configuration | PASS 1440p30 and 4K30 short geometry and paint controls | BLOCKED high-motion target-rate, 10 joins, full ladder and selection matrix |
+
+S7 reference outcome **FAIL plus BLOCKED coverage** (strict shutdown
+admission cutoff miss on both topologies; broad anonymous control
+demonstrates expected isolation gap). The measured compensation,
+quota and live-grant enforcement support a feasible policy path.
+Embed startup, idle and canary evidence supports the library topology
+as an option with separate application-owned listener/TLS; the
+decision about same-process failure exposure, production admission
+coordination and deployment remains S8 work. Do not treat the short
+voice-load numbers as an estimate of mixed high-motion video capacity.
+No prior G1–G5 verdict is amended in this slice. No production server,
+root manifest or root lockfile changed.
+
+### Effort and teardown
+
+PST, 2027-01-01: 00:42–00:44 design/project and S1/source review,
+embedded listener and S3 fixture peer build; 00:44:21–00:50:15
+standalone/embedded quota, isolation and 10/25/50 scale runs;
+00:50:15–00:50:44 lease revocation controls; 00:50:44–00:56:57
+scratch chat and 300 s stepped voice measurement; 00:57–00:59:34
+shutdown diagnostics and 1440p/4K short controls; 00:59:43–01:00:49
+cache key correction/retry, embedded cache, shutdown cutoff retry
+and chat setup replay; final verification/cleanup from 01:01.
+Approximately 20 minutes elapsed including automated measurements
+and concurrent documentation. Narrow glue consists of the published
+relay API listener/canary and the test loopback auth decider;
+the remaining harnesses are synthetic fixture and measurement code.
+
+Experiment locked Cargo check and Clippy (`--workspace --all-targets
+--locked`, Clippy `-D warnings`) passed after correcting the new
+cache fixture API types. `cargo fmt --all --check` passed. Root
+locked metadata contains only chat-core, client-transport and server;
+the independent experiment metadata contains embedded-relay and
+moq-media-smoke. Raw logs are gitignored. Scratch DBs dropped
+explicitly on both chat runs; the disposable PostgreSQL container,
+S2 router and S2 private Docker network removed. All experiment
+processes stopped, generated PEM/key identities removed, TCP/UDP
+4443/4444/4445, TCP 4451/4452/4460/4463/4465/5179/55439 and UDP 4452
+clear. The pre-existing `roomchord-test-postgres-1` remains on 5433
+as before. No system trust-store changes were made.

@@ -15,6 +15,8 @@ const variants = {
   "native-browser": {publisher:"native", fps:60,width:1920,height:1080,bitrate:8000000,codec:"avc1"},
   "camera": {publisher:"native", fps:30,width:1920,height:1080,bitrate:4000000,codec:"avc1"},
   "vp8": {publisher:"browser", fps:30,width:1280,height:720,bitrate:2000000,codec:"vp8"},
+  "s7-1440": {publisher:"native", fps:30,width:2560,height:1440,bitrate:10000000,codec:"avc1"},
+  "s7-4k": {publisher:"native", fps:30,width:3840,height:2160,bitrate:18000000,codec:"avc1"},
 };
 const config = variants[row];
 if(config)config.paintedObserver=process.env.VIDEO_PAINT_OBSERVER!=="0";

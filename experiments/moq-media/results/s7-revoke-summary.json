@@ -1,0 +1,310 @@
+{
+  "started": "2027-01-01T00:50:15-0800",
+  "topologies": {},
+  "scale": [],
+  "standalone": {
+    "before": {
+      "allowed": {
+        "spike/A/revocable": 18618
+      },
+      "revocable": {
+        "spike/A/source": 18618
+      }
+    },
+    "revokedAt": 1798793420.4546502,
+    "after": {
+      "allowed": {
+        "spike/A/revocable": 18618
+      },
+      "revocable": {
+        "spike/A/source": 18618
+      }
+    },
+    "revocableEvents": [
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793415392.79,
+        "frames": 1,
+        "bytes": 94
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793416394.063,
+        "frames": 51,
+        "bytes": 3740
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793417394.205,
+        "frames": 101,
+        "bytes": 7411
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793418413.524,
+        "frames": 152,
+        "bytes": 11157
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793419413.809,
+        "frames": 202,
+        "bytes": 14833
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793420433.516,
+        "frames": 253,
+        "bytes": 18618
+      },
+      {
+        "kind": "subscription-ended",
+        "path": "spike/A/source",
+        "result": "Err(moq: unauthorized\n\nCaused by:\n    unauthorized)"
+      },
+      {
+        "kind": "closed",
+        "result": "Err(MoqNet(Session(Unauthorized)))"
+      }
+    ],
+    "retryEvents": [],
+    "retryExit": 1,
+    "revocableExit": 0,
+    "authEvents": [
+      {
+        "afterRevokeMs": -5065.322399139404,
+        "principal": "revocable",
+        "event": "connect",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -4061.474084854126,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -3058.51411819458,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -2056.206226348877,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -1051.6090393066406,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -47.98626899719238,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": 954.6217918395996,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": false,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": 955.7418823242188,
+        "principal": "revocable",
+        "event": "end",
+        "allowed": false,
+        "reason": "forbidden",
+        "bytes": {
+          "sent": 8638,
+          "received": 8658
+        }
+      },
+      {
+        "afterRevokeMs": 4099.05481338501,
+        "principal": "revocable",
+        "event": "connect",
+        "allowed": false,
+        "reason": null,
+        "bytes": null
+      }
+    ]
+  },
+  "embedded": {
+    "before": {
+      "allowed": {
+        "spike/A/revocable": 15029
+      },
+      "revocable": {
+        "spike/A/source": 15029
+      }
+    },
+    "revokedAt": 1798793433.1464,
+    "after": {
+      "allowed": {
+        "spike/A/revocable": 18811
+      },
+      "revocable": {
+        "spike/A/source": 18811
+      }
+    },
+    "revocableEvents": [
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793428086.954,
+        "frames": 1,
+        "bytes": 94
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793429087.347,
+        "frames": 51,
+        "bytes": 3740
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793430106.7551,
+        "frames": 102,
+        "bytes": 7515
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793431126.727,
+        "frames": 153,
+        "bytes": 11260
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793432146.793,
+        "frames": 204,
+        "bytes": 15029
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/source",
+        "time": 1798793433166.884,
+        "frames": 255,
+        "bytes": 18811
+      },
+      {
+        "kind": "subscription-ended",
+        "path": "spike/A/source",
+        "result": "Err(moq: unauthorized\n\nCaused by:\n    unauthorized)"
+      },
+      {
+        "kind": "closed",
+        "result": "Err(MoqNet(Session(Unauthorized)))"
+      }
+    ],
+    "retryEvents": [],
+    "retryExit": 1,
+    "revocableExit": 0,
+    "authEvents": [
+      {
+        "afterRevokeMs": -5063.374042510986,
+        "principal": "revocable",
+        "event": "connect",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -4059.9849224090576,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -3056.999921798706,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -2055.154800415039,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -1053.0061721801758,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": -50.14181137084961,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": true,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": 953.4521102905273,
+        "principal": "revocable",
+        "event": "revalidate",
+        "allowed": false,
+        "reason": null,
+        "bytes": null
+      },
+      {
+        "afterRevokeMs": 954.8330307006836,
+        "principal": "revocable",
+        "event": "end",
+        "allowed": false,
+        "reason": "forbidden",
+        "bytes": {
+          "sent": 8646,
+          "received": 8692
+        }
+      },
+      {
+        "afterRevokeMs": 4098.206996917725,
+        "principal": "revocable",
+        "event": "connect",
+        "allowed": false,
+        "reason": null,
+        "bytes": null
+      }
+    ],
+    "canaryAfterRelayTaskReturn": "ok"
+  }
+}

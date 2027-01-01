@@ -11,5 +11,9 @@
   "devDependencies": {
     "playwright": "1.66.1",
     "vite": "8.4.1"
+  },
+  "scripts": {
+    "voice": "node browser-voice.mjs",
+    "smoke": "node browser-smoke.mjs"
   }
 }

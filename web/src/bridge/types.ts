@@ -1,0 +1,88 @@
+export type ActionKind = "settings" | "mod" | "remove" | "leave" | "transfer";
+export type Member = {
+  account_id: string;
+  name: string;
+  owner: boolean;
+  moderator: boolean;
+  toggle_mod: boolean;
+  remove: boolean;
+  transfer: boolean;
+};
+export type Request = { id: string; username: string; display_name: string };
+export type ViewState = {
+  synchronized: boolean;
+  generation: number;
+  state: "connecting" | "member" | "pending" | "rejected" | "lobby";
+  account_id?: string;
+  community?: { id: string; name: string; settings: { approval_required?: boolean } };
+  owner?: boolean;
+  settings?: boolean;
+  leave?: boolean;
+  invite?: boolean;
+  review?: boolean;
+  roster?: Member[];
+  queue?: Request[];
+  feedback: string;
+  action_busy: boolean;
+  categories: Category[];
+  uncategorized_channels: Conversation[];
+  dms: Conversation[];
+  group_dms: Conversation[];
+  active_conversation: Pane | null;
+  active_thread: ThreadPane | null;
+  users: Participant[];
+  can_manage_channels: boolean;
+  roles: { id: string; name: string; system_kind?: string; community_id: string }[];
+  role_scopes: { role_id: string; scope_type: string; scope_id: string; permissions: string[] }[];
+  error: string;
+};
+
+export type Participant = { account_id: string; display_name: string };
+export type Category = {
+  id: string; name: string; position: number; access_mode: string; can_manage: boolean; channels: Conversation[];
+};
+export type Conversation = {
+  id: string; kind: "channel" | "dm" | "group_dm" | "thread"; name: string | null;
+  label: string; category_id?: string | null; position: number; access_mode?: string;
+  participants: Participant[]; archived: boolean; can_send: boolean; can_manage: boolean;
+  read_seq: number; unread_count: number; has_unread: boolean; has_unread_threads: boolean;
+};
+export type Message = {
+  message_id: string; seq: number; author_display_name: string; body: string;
+  edited: boolean; deleted_at: string | null; deleted: boolean; can_edit: boolean; can_delete: boolean;
+  can_start_thread: boolean; thread: { id: string; name: string; reply_count: number; archived: boolean; unread_count: number; has_unread: boolean } | null;
+};
+export type Pane = Conversation & {
+  messages: Message[]; pending: { id: string; body: string; status: string }[];
+};
+export type ThreadPane = Pane & {
+  parent_archived: boolean; can_archive: boolean;
+  parent_message_preview: { body: string; deleted_at: string | null; deleted: boolean } | null;
+};
+export type CommandPayload = { type: string; [key: string]: unknown };
+export type Command = (payload: CommandPayload) => boolean | Promise<boolean>;
+
+export type ViewListener = (view: ViewState) => void;
+export type SessionLostListener = () => void;
+export type BootstrapState = { instance_url: string | null; has_token: boolean; ephemeral: boolean };
+export type LoginCredentials = { username: string; password: string; device_label?: string };
+export type RegisterCredentials = LoginCredentials & { signup_code?: string; invite_token?: string };
+export type AuthResult = { ok: boolean; status?: number; code?: string; has_token?: boolean; ephemeral?: boolean };
+
+/** One chat session. Create a new bridge after disconnecting. */
+export interface CoreBridge {
+  connect(ticket: string, sessionLost: SessionLostListener): Promise<void>;
+  disconnect(): void;
+  reconnect(): Promise<void>;
+  subscribe(listener: ViewListener): () => void;
+  command: Command;
+  action(kind: ActionKind, target?: string, enabled?: boolean): void;
+  selectConversation(id: string): void;
+  openThread(id: string): void;
+  closeThread(): void;
+  setSeenSeq(id: string, seq: number): void;
+  markRead(id: string, seq: number): void;
+  loadOlder(id: string): void;
+  sendMessage(id: string, body: string): boolean | Promise<boolean>;
+  sendAgain(id: string, confirm: () => boolean): void;
+}

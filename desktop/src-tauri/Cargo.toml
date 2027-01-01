@@ -1,0 +1,28 @@
+[package]
+name = "roomchord-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tauri = { version = "2", features = [] }
+chat-core = { path = "../../chat-core" }
+client-transport = { path = "../../client-transport" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+anyhow = "1"
+directories = "6"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[workspace]

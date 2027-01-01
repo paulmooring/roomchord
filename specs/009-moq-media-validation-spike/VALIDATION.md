@@ -3037,3 +3037,115 @@ Evidence: [portal aggregate](../../experiments/moq-media/results/fedora-f6-live.
 [synthetic aggregate](../../experiments/moq-media/results/fedora-f6-synthetic.json),
 [mic aggregate](../../experiments/moq-media/results/fedora-f6-mic.json),
 [runbook](../../experiments/moq-media/portal-probe/README.md).
+
+
+## Fedora phase rollup + decision
+
+2027-01-01 PST · F1–F6 evidence through `33a9ca4`. Mac and Fedora
+reference phases executed. Final spike closeout records Paul's accepted
+selection and the remaining engineering gates. The [S8 recommendation](#trigger-analysis-and-recommendation-proposed)
+is retained as the historical proposal.
+
+| Gate | Final verdict | Evidence and outstanding coverage |
+| --- | --- | --- |
+| G1 — browser voice | **PASS** (synthetic) | [S2](#gate-1-results), unchanged. |
+| G2 — native/Tauri voice | **FAIL** (essential AGC) | 0.00 dB spread reduction on [Mac](#processing-probe-and-fail-condition-evidence) and [Fedora F4](#fedora-g2-f4--real-device-voice-and-tauri-onboarding-smoke-2027-01-01). Fedora OS device switch and duplex routing and Tauri connect-screen GUI PASS; acoustic evidence BLOCKED by digitally silent HyperX mic. App-level voice interop, playout recovery and hotplug remain BLOCKED. |
+| G3 — Wayland screen/video | **FAIL** at the original 60 fps target; **partial** 30 fps evidence | [F2a](#fedora-g3-f2a--wayland-portal-capture-only-2027-01-01) display capture and display/window consent PASS; window fps FAIL. Safe abort on unexpected grant PASS (no remote opened); actual picker cancel/deny trial FAIL, semantics BLOCKED. [F2d](#fedora-g3-f2d--unlocked-desktop-cancellation-and-live-display-trial-2027-01-01) revoke PASS, 60 fps end-to-end FAIL: 54 distinct fps, watcher RSS 1,682.61 MiB, 20 s of planned 120 s. [F6](#fedora-g3-f6--1080p30-cap-confirmation-2027-01-01) browser publisher sustained 30 fps (geometry, bitrate and RSS misses); native OpenH264 21.84 encoded fps FAIL; portal-live BLOCKED after consent timeouts in F2b/F2c/F6. |
+| G4 — Wayland game audio | **BLOCKED** (combined A/V deferred) | [F3](#fedora-g4-f3--pipewire-selected-application-audio-2027-01-01) PipeWire selected-app capture, unwanted-source isolation and node lifecycle PASS; combined A/V end-to-end delivery, skew and matched resources BLOCKED/deferred. [S5](#mac-sub-results-vs-design-54-bars) synthetic transport PASS. |
+| G5 — mobile | **BLOCKED** (desk research only) | [S6](#sourced-mobile-feasibility-matrix) artifacts and feasibility documented; native Android integration and physical-device tests remain open. |
+
+Original priority-gate tally: 1 PASS, 2 FAIL, 2 BLOCKED. The
+first-pass 30 fps target changes the launch scope; the original
+measurement verdicts stand. S7 cross-cutting failures and blocked
+coverage also stand.
+
+### Accepted decision and first-pass engineering gates
+
+Paul (2027-01-01):
+
+> launch on moq with a 30fps cap for now and lock in that as the goal for our first pass add voice/video
+>
+> we'll lock in moq only for now, but might reconsider livekit when we add mobile support
+
+[Decision 022 as amended](../../docs/decisions.md#decision-022-amendment-accepted-2027-01-01)
+records moq.dev as the selected first-pass voice/video stack following
+the first usable text-chat release. This supersedes the S8 proposed
+trigger for a separately authorized ≤1-day LiveKit comparison. The
+first pass caps video renditions at 30 fps, maximum 1080p30. Decision
+021's 1080p30 camera target stands; 1080p60 screen share is a later goal.
+The cap defines the implementation goal; full 1080p30 qualification
+is still outstanding.
+
+The following are first-pass engineering gates carried forward from
+the spike:
+
+- **AGC:** integrate an existing APM-class processing library and meet
+  the essential level-spread reduction requirement (≥6 dB for inputs
+  12 dB apart). Pinned moq-audio gave 0.00 dB on
+  [Mac S3](#processing-probe-and-fail-condition-evidence) and
+  [Fedora F4](#fedora-g2-f4--real-device-voice-and-tauri-onboarding-smoke-2027-01-01).
+- **Native hardware encode:** integrate a supported hardware encoder
+  in the native publisher and qualify the 1080p30 path. Independent
+  [F2b NVENC](#fedora-g3-f2b--live-display-publish-and-revoke-2027-01-01)
+  synthetic throughput was 544.89 fps; [F6](#fedora-g3-f6--1080p30-cap-confirmation-2027-01-01)
+  OpenH264 encoded 21.84 fps.
+- **Authorization, isolation and admission:** implement application-scoped
+  grants, revocation and admission policy including quotas. The bare
+  anonymous relay forwarded unintended audience payload in
+  [S7 isolation](#3-audience-isolation-design-6); scoped compensation
+  passed, while [admission/quotas](#2-relay-admission-quotas-and-cache-design-6)
+  remain incomplete.
+- **Live portal 1080p30 re-proof:** qualify capture through publication
+  and playback at the capped target, including sustained delivery,
+  geometry, bitrate, timing and endpoint resources. [F2a](#fedora-g3-f2a--wayland-portal-capture-only-2027-01-01)
+  passed display capture-only; [F2c](#fedora-g3-f2c--fresh-application-identity-and-combined-live-display-trial-2027-01-01)
+  and [F6](#fedora-g3-f6--1080p30-cap-confirmation-2027-01-01) consent
+  retries timed out.
+
+LiveKit remains unadopted; reconsider at mobile support or sooner if
+the AGC or 1080p30 gates fail.
+
+### Effort
+
+The [Mac accounting](#effort-and-budget-accounting) gives 3 h 52 min
+gross elapsed slice effort, including known overlap. The Fedora
+recorded clock span from F1 relay start (09:45:33 PST) through F6's
+last mic sample (11:48:35 PST) is 2 h 03 min, including inter-slice
+gaps and waits (including the roughly one-hour gap before F6). Combined documented elapsed proxy is approximately
+**5 h 55 min against the 36 h Mac-spike design budget** (30 h 05 min
+difference). Fedora setup before F1 relay start and documentation
+after F6 are outside those timestamps, including F5 closeout;
+active engineering effort is not precisely recorded. The 36 h
+total and 8 h glue caps were the original Mac-spike design budget.
+The combined figure is reported for transparency; no separate
+Fedora glue timesheet exists.
+
+### Remaining open items
+
+- Retry portal-live 1080p30 with confirmed consent and actual cancel/deny
+  responses; qualify both display and window paths, including native
+  rendering, resource/bitrate targets and combined game-audio A/V.
+- Integrate NVENC in native publishing and verify active backend and
+  end-to-end performance.
+- Select and integrate an existing APM-class AGC library.
+- Isolate the window-mode capture fps shortfall recorded in F2a.
+- Paul to check HyperX hardware mute and repeat acoustic mic/AEC/NS
+  tests once signal is present; app-level voice recovery and hotplug
+  proofs remain outstanding.
+- Test physical iOS/Android devices and revisit the LiveKit option when
+  mobile support is added.
+- Complete the outstanding S7 policy, quality adaptation, admission,
+  resource/load and deployment checks before production use.
+
+### F5 cleanup verification
+
+Read-only checks found no remaining spike processes or listeners on
+TCP/UDP 4443, 4444, 4445, 4451, 4452, 4460, 4463, 4465, 5179 or 55439.
+No generated spike certificate directory, PEM/key/certificate files
+in the experiment (excluding dependency and build trees), or temporary
+portal desktop entries remain. The local NSS trust database had no
+certificate entries; the Fedora system trust-anchor directory was empty.
+The effective default audio source is the original HyperX mono input
+and DP-3 is at its original 2560×1440@59.95 mode. F5 changes only the
+decision log, spec documentation and roadmap. No new media measurements
+were taken.

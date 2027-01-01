@@ -44,7 +44,7 @@ function draw(ctx, width, height, id, time) {
     ctx.fillRect(bit * 16, 0, 16, 16);
   }
 }
-window.startVideo = async ({ run, url, hash, publisher, width, height, fps, bitrate, codec, paintedObserver = true }) => {
+window.startVideo = async ({ run, url, hash, publisher, width, height, fps, bitrate, codec, paintedObserver = true, cellWidth = 16, cellHeight = 16 }) => {
   started = now();
   try {
     canvas.width = width;
@@ -89,10 +89,10 @@ window.startVideo = async ({ run, url, hash, publisher, width, height, fps, bitr
       const readCounter = timestamp => {
         if (stopped || timestamp === undefined) return;
         try {
-          const pixels = ctx.getImageData(0, 8, 896, 1).data;
+          const pixels = ctx.getImageData(0, Math.floor(cellHeight/2), Math.ceil(56*cellWidth), 1).data;
           let id = 0, stamp = 0;
           for (let bit = 0; bit < 56; bit++) {
-            const on = pixels[(bit * 16 + 8) * 4] > 128 ? 1 : 0;
+            const on = pixels[Math.floor((bit + 0.5) * cellWidth) * 4] > 128 ? 1 : 0;
             if (bit < 24) id |= on << bit;
             else stamp |= on << (bit - 24);
           }

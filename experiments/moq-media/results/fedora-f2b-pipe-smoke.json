@@ -1,0 +1,59 @@
+{
+  "source": "generated I420 binary-cell fixture; no portal",
+  "backend": {
+    "kind": "backend",
+    "name": "openh264",
+    "applied": "Applied { preset: Some(LowLatency), controls: \"low complexity, QP 22-51\", cut: true, frame_drops: Allowed }"
+  },
+  "catalog": {
+    "kind": "catalog",
+    "catalog": {
+      "codec": "avc3.42c02a",
+      "codedWidth": 1920,
+      "codedHeight": 1080,
+      "color": {
+        "primaries": 1,
+        "transfer": 1,
+        "matrix": 1,
+        "range": "limited"
+      },
+      "bitrate": 8000000,
+      "framerate": 60,
+      "reorder": 0,
+      "container": {
+        "kind": "legacy"
+      }
+    }
+  },
+  "connection": {
+    "kind": "connection",
+    "transport": "Some(WebTransport)",
+    "protocol": "moq-lite-07"
+  },
+  "end": {
+    "kind": "end",
+    "time": 1798826458660.4197,
+    "bytes": 116945,
+    "frames": 600
+  },
+  "rendered": 594,
+  "firstPaint": {
+    "kind": "rendered",
+    "id": 0,
+    "stamp": 3530118932,
+    "time": 1798826448716.3,
+    "pts": 10350217,
+    "width": 1920,
+    "height": 1080
+  },
+  "lastPaint": {
+    "kind": "rendered",
+    "id": 593,
+    "stamp": 3530128814,
+    "time": 1798826458648,
+    "pts": 20229476,
+    "width": 1920,
+    "height": 1080
+  },
+  "errors": []
+}

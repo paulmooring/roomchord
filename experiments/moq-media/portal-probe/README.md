@@ -33,3 +33,53 @@ IDs. No encoded or rendered receiver path is exercised.
 The portal session stays alive while its consent-scoped PipeWire remote FD
 is inherited by the capture worker. Cancel never opens a remote. Session
 close is attempted after every outcome.
+
+## F2b live publish
+
+From the media experiment directory, build both locked release binaries.
+Use the S1-compatible OpenSSL 3 executable through `OPENSSL` and installed
+Google Chrome (Playwright's `chrome` channel). Run on the graphical Wayland
+session with the DP-3 output at its original 2560×1440 mode.
+
+```sh
+cargo build --release --locked --bin native-video
+cargo build --release --locked --manifest-path portal-probe/Cargo.toml
+segment=$(mktemp /dev/shm/f2b-chart.XXXXXX)
+F2B_SEGMENT="$segment" ./fedora-f2b.sh revoke
+./fedora-f2b.sh steady
+```
+
+Grant DP-3 explicitly for each run. During the first run, stop sharing
+from KDE after the publisher becomes active. The second run needs a
+fresh grant and three fresh watcher joins, followed by 300 seconds of
+steady measurement. The capture client closes its session at the end
+of the bounded run if no portal Closed notification arrives.
+
+The consented worker scales PipeWire frames to 1920×1080 I420, passes
+complete raw frames over stdin to the existing native-video encoder,
+and logs chart metadata. The GTK counter uses wall-clock milliseconds
+in this mode. Its original 16×16 cells become 12×12 at 1080p. The S4
+canvas renderer samples those cells after its paint callback. This
+measures GTK draw entry to browser canvas paint on one machine. Missing
+and late frames are scored against the scheduled 60 Hz rate. The
+publisher process tree includes the portal client, GI worker and
+native-video process. The watcher tree includes its Chrome children.
+The 120-frame encode-control segment is optional, held in a private
+temporary RAM file and limited to frames with valid chart metadata.
+
+For the independent hardware/software comparison, run the following
+from the media experiment directory with a libx264-enabled FFmpeg
+binary and its library directory (Fedora's stock FFmpeg lacks libx264).
+Both paths replay the same segment with 8 Mb/s target, 60-frame GOP,
+zero B-frames and low-latency presets. GPU samples use NVIDIA's device
+and encoder utilization counters.
+
+```sh
+/usr/bin/python3 fedora-f2b-encode.py "$segment" "$x264_ffmpeg" "$x264_library_path"
+unlink "$segment"
+```
+
+The native publisher is currently built with the upstream OpenH264
+backend. The separate attribution probe uses NVIDIA's FFmpeg backend
+and an independent libx264 software control. The S4 browser watcher
+still measures the upstream Hang/WebTransport path.

@@ -5,6 +5,7 @@ use moq_mux::catalog::{self, Stream};
 use moq_video::{Frame, FrameRate, I420, Size, Surface, decode, encode};
 use serde::Deserialize;
 use serde_json::json;
+use std::io::Read;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
@@ -18,6 +19,8 @@ struct Config {
     bitrate: u64,
     #[serde(default)]
     audio: Vec<usize>,
+    #[serde(default)]
+    frames_stdin: bool,
     #[serde(default)]
     audio_only: bool,
     #[serde(default)]
@@ -166,25 +169,49 @@ async fn main() -> Result<()> {
         );
         let mut tick = tokio::time::interval(Duration::from_secs_f64(1. / cfg.fps as f64));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let backgrounds = backgrounds(config.size())?;
+        let backgrounds = if cfg.frames_stdin {
+            Vec::new()
+        } else {
+            backgrounds(config.size())?
+        };
+        let mut stdin = std::io::stdin().lock();
         let base = Instant::now();
         let mut bytes = 0;
         let mut frames = 0;
         let mut last_report = Instant::now();
         let mut previous_id = None;
         loop {
-            tick.tick().await;
-            let time = epoch_ms();
-            let id = (base.elapsed().as_secs_f64() * cfg.fps as f64).round() as u32;
-            if previous_id == Some(id) {
-                continue;
-            }
-            previous_id = Some(id);
-            let frame = Frame::new(
-                catalog.timestamp(None)?,
-                chart(config.size(), id, time, &backgrounds)?,
-            );
-            println!("{}", json!({"kind":"sent","id":id,"time":time}));
+            let frame = if cfg.frames_stdin {
+                let mut data = vec![0; I420::len(config.size())?];
+                match stdin.read_exact(&mut data) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        println!(
+                            "{}",
+                            json!({"kind":"end","time":epoch_ms(),"bytes":bytes,"frames":frames})
+                        );
+                        break;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+                Frame::new(
+                    catalog.timestamp(None)?,
+                    Surface::I420(I420::new(config.size(), data)?),
+                )
+            } else {
+                tick.tick().await;
+                let time = epoch_ms();
+                let id = (base.elapsed().as_secs_f64() * cfg.fps as f64).round() as u32;
+                if previous_id == Some(id) {
+                    continue;
+                }
+                previous_id = Some(id);
+                println!("{}", json!({"kind":"sent","id":id,"time":time}));
+                Frame::new(
+                    catalog.timestamp(None)?,
+                    chart(config.size(), id, time, &backgrounds)?,
+                )
+            };
             encoder.encode(frame).await?;
             while let Some(encoded) = encoder.receive()? {
                 bytes += encoded.payload.len();

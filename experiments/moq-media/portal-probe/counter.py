@@ -13,7 +13,7 @@ epoch = time.monotonic_ns()
 def draw(area, cr, width, height):
     now = time.monotonic_ns()
     seq = (now - epoch) * 60 // 1_000_000_000
-    stamp = now // 1_000_000 & 0xffffffff
+    stamp = (time.time_ns() if "--epoch" in sys.argv else now) // 1_000_000 & 0xffffffff
     phase = seq // 2 % 7
     for y in range(0, height, 64):
         for x in range(0, width, 64):

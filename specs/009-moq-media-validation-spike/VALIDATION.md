@@ -2443,3 +2443,123 @@ Isolate and resolve the window delivery shortfall. Both capture modes
 have been exercised; native publishing/rendering, end-to-end timing,
 join, bitrate and resource measurements, independent NVENC attribution
 and hardware decoding, and camera-shaped control remain unverified.
+
+### Fedora G3 F2b — live display publish and revoke (2027-01-01)
+
+**BLOCKED on interactive portal consent.** F2a's display capture-only
+PASS and window delivery FAIL remain the relevant live-capture evidence.
+This slice adds experiment-only glue for the live path. The independent
+encoder and pipe-input transport controls below ran successfully.
+
+**Implementation and method.** DP-3 remains 2560×1440@59.95, scale 1.
+The ashpd 0.14.3 portal client makes a fresh single-monitor request
+with no persisted grant. The inherited PipeWire remote feeds GStreamer
+`pipewiresrc` → `videoscale`/`videoconvert` → 1920×1080 I420 appsink.
+The worker feeds raw frames through stdin to the existing
+`native-video` encoder, catalog and Hang publisher, and the standalone
+loopback relay serves the S4 Chromium canvas watcher. The GTK chart's
+16×16 cells scale to 12×12. The timestamp is wall-clock milliseconds
+modulo 2³² at GTK drawing entry, matched to source metadata at
+browser canvas paint (same host; software timing, no physical display
+instrumentation). Score distinct frame IDs against 60 Hz, including
+missing and >300 ms late frames. The user-revoke test records portal
+Closed, last PipeWire arrival and worker/publisher end; a bounded
+session close is labeled client-close. The steady run requests three
+fresh watcher joins and 300 s of measurement. Resource samples include
+the portal/GI/native publisher tree and the isolated Chrome watcher tree.
+The runner and reproducible commands are in the
+[portal probe README](../../experiments/moq-media/portal-probe/README.md).
+
+**Consent attempt.** At 09:56:22 PST the first portal Start request
+waited 180 s. No grant or response arrived; the client reported
+`Error: deadline has elapsed` and `session close: Ok(())` at 09:59:22.
+There was no consent-scoped PipeWire remote, capture, publish, watcher
+join or revoke opportunity. This was a grant-only request. At 10:02:26
+the active Wayland session was confirmed to report `LockedHint=yes`.
+A fresh grant request was issued at 10:01 PST after the independent
+controls. Cancel/deny trials belong to F2c.
+
+**Independent hardware attribution (synthetic diagnostic).** The
+missing grant prevented acquisition of a matched captured chart
+segment. As a diagnostic, both encoders received the identical FFmpeg
+`testsrc2` 1920×1080 I420 60 fps segment (120 frames, repeated 20 times
+unpaced, 2,400 frames per path). Both targeted 8 Mb/s, 60-frame GOP,
+zero B-frames and 8 Mb VBV buffer. NVENC used p4/ull/CBR; libx264 used
+veryfast/zerolatency with a constrained rate. Stock Fedora FFmpeg 9.0.3
+exposes h264_nvenc but lacks libx264; the software control used the
+pre-existing Flatpak Freedesktop 26.08 FFmpeg and codecs-extra
+libraries via a process-local library path. GPU samples are device-wide
+`nvidia-smi` GPU/encoder utilization and memory, with a pre-run baseline.
+CPU and RSS are GNU time's encoder process user+system time / harness
+elapsed and maximum RSS. FPS includes startup and sampling overhead.
+The unpaced CPU figures therefore describe encode throughput headroom.
+
+| Encoder actually engaged | Frames | Effective fps | Mean cores | Peak RSS MiB | GPU / encoder utilization | GPU memory MiB | Payload |
+| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| FFmpeg h264_nvenc | 2,400 | 544.89 | 0.50 | 363.00 | 0/0% baseline; up to 9/50% during encode | 2,884 → 3,189 | 8.00 Mb/s |
+| FFmpeg libx264 | 2,400 | 564.92 | 5.99 | 181.85 | 0/0% throughout settled encode (first sample retains prior NVENC utilization) | 2,884 | 8.08 Mb/s |
+
+NVENC log reports `Loaded Nvenc version 13.1`, `Nvenc initialized
+successfully`, NVIDIA RTX 4080 SUPER and `supports NVENC`; output
+reported 2,400 encoded frames / 40,001,927 bytes. libx264 reported
+2,400 frames / 40,409,491 bytes with encoder-specific I/P statistics.
+Both exited zero. This establishes functional NVIDIA encode on the
+reference machine for generated video. The matched **captured** segment
+comparison remains BLOCKED. VAAPI remains unavailable from F1's
+`vainfo` failure; no additional VAAPI work was attempted.
+[Encoder aggregate](../../experiments/moq-media/results/fedora-f2b-encode-synthetic.json).
+
+**Pipe-input publisher control.** A separate ten-second 600-frame
+generated I420 binary-cell fixture passed through the new stdin mode
+and standalone loopback WebTransport (`moq-lite-07`) to Chromium.
+Catalog reports H.264 `avc3.42c02a`, 1920×1080, 60 fps, 8 Mb/s
+configured. Publisher reported 600 encoded frames and 116,945 bytes
+at EOF. The watcher observed 594 distinct canvas paints at
+1920×1080, with no reported browser errors. This low-motion smoke
+fixture is a functional transport control, and has no live-capture
+quality verdict. The actual native encoder reports OpenH264,
+LowLatency, low complexity, QP 22–51. The release binary has the
+`openh264` feature enabled; moq-video 0.22.11 also exposes an upstream
+`nvidia` feature, whose integration remains untested in this slice.
+[Pipe smoke aggregate](../../experiments/moq-media/results/fedora-f2b-pipe-smoke.json).
+
+| DESIGN §5.3 Fedora live metric | Bar | F2b result |
+| --- | --- | --- |
+| Display distinct presented FPS | ≥57 | BLOCKED |
+| 1 s windows at ≥55 FPS | ≥95% | BLOCKED |
+| Missing / late | ≤5% | BLOCKED |
+| Fresh joins / p95 | ≥3 / ≤3 s | BLOCKED (0 live joins) |
+| Draw-to-canvas-paint p95 | ≤300 ms | BLOCKED |
+| Steady duration | ≥120 s (target 300 s) | BLOCKED (0 s) |
+| Steady payload | 5–10 Mb/s at 8 Mb/s target | BLOCKED |
+| Capture+encode+publish mean CPU / peak RSS | ≤2 cores / ≤750 MiB | BLOCKED |
+| Watcher mean CPU / peak RSS | ≤2 cores / ≤750 MiB | BLOCKED |
+| User-revoke notification to capture and publication stop | ≤1 s | BLOCKED (no granted session) |
+| Hardware encode attribution | Verified backend and GPU use | PASS synthetic diagnostic; captured comparison BLOCKED |
+| Window delivery and render | Same display bars | F2a capture FAIL retained; F2b window not run |
+
+KWin window capture damage/update rate versus GTK counter redraw cadence
+is a possible contributor to F2a's window shortfall; the component
+remains unisolated. Fedora Tauri native rendering, hardware decode,
+camera control and consent lifecycle remain open. F2c owns cancel/deny.
+
+**Retry, effort and cleanup.** The second grant request also reached
+its 180 s deadline at 10:04:23 PST, with `session close: Ok(())`.
+The Wayland login remained locked at cleanup. Both grant attempts
+therefore ended before publication. Neither is a user-revoke nor a
+client-close-after-publication result. Evidence:
+[first timeout](../../experiments/moq-media/results/fedora-f2b-revoke-picker-timeout.json)
+and [retry timeout](../../experiments/moq-media/results/fedora-f2b-revoke-picker-timeout-retry.json).
+The synthetic encode diagnostic ran at 09:59:39–09:59:47; the
+successful pipe-input smoke at 10:00:48–10:00:58. F2b effort
+09:54:36–10:04:27 PST (approximately ten minutes including both picker
+waits). The locked release builds and Clippy checks passed, as did
+JavaScript syntax checks and Git whitespace validation. The counter,
+portal client, capture worker, publisher, watcher and relay are stopped;
+ports 4443 TCP/UDP and 5179 TCP are clear. Generated certificates and
+the synthetic RAM segment are removed. DP-3 remains at its original
+2560×1440@59.95 mode and neither output was reconfigured.
+
+Live F2b requires the unlocked graphical session and two explicit
+DP-3 grants (revoke trial and fresh steady trial). No production
+changes or commit.

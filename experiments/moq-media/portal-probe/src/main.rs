@@ -3,20 +3,23 @@ use ashpd::desktop::{
     PersistMode,
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
-use std::{os::fd::AsRawFd, time::Duration};
+use futures_util::StreamExt;
+use std::{os::fd::AsRawFd, process::Stdio, time::Duration};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let mode = std::env::args()
         .nth(1)
-        .context("monitor, window or cancel")?;
+        .context("monitor, window, cancel or live")?;
     ensure!(
-        matches!(mode.as_str(), "monitor" | "window" | "cancel"),
+        matches!(mode.as_str(), "monitor" | "window" | "cancel" | "live"),
         "invalid mode"
     );
     let proxy = Screencast::new().await?;
     println!("portal version={} mode={mode}", proxy.version());
     let session = proxy.create_session(Default::default()).await?;
+    let mut closed_signal = Box::pin(session.receive_closed().await?);
     let result = async {
         proxy
             .select_sources(
@@ -77,7 +80,11 @@ async fn main() -> Result<()> {
         println!("opened consent-scoped PipeWire remote fd={fd}");
         let mut command = tokio::process::Command::new("/usr/bin/python3");
         command
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/capture.py"))
+            .arg(if mode == "live" {
+                concat!(env!("CARGO_MANIFEST_DIR"), "/live.py")
+            } else {
+                concat!(env!("CARGO_MANIFEST_DIR"), "/capture.py")
+            })
             .arg(fd.to_string())
             .arg(node.to_string())
             .kill_on_drop(true);
@@ -90,7 +97,54 @@ async fn main() -> Result<()> {
                 Ok(())
             });
         }
-        let status = command.status().await?;
+        let status = if mode == "live" {
+            let mut child = command.stdout(Stdio::piped()).spawn()?;
+            let seconds: u64 = std::env::var("F2B_SECONDS")?.parse()?;
+            let stdout = child.stdout.take().context("capture stdout")?;
+            let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel();
+            let forwarding = tokio::spawn(async move {
+                let mut ready = Some(ready_tx);
+                let mut lines = BufReader::new(stdout).lines();
+                while let Some(line) = lines.next_line().await? {
+                    if line.contains("\"kind\":\"stats\"")
+                        && let Some(tx) = ready.take()
+                    {
+                        let _ = tx.send(());
+                    }
+                    println!("{line}");
+                }
+                Ok::<_, std::io::Error>(())
+            });
+            let deadline = tokio::time::sleep(Duration::from_secs(20));
+            tokio::pin!(deadline);
+            let mut published = false;
+            let status = loop {
+                tokio::select! {
+                    biased;
+                    Some(_) = closed_signal.next() => {
+                        println!("portal user-revoke monotonic_ns={}", monotonic_ns());
+                        break tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+                    }
+                    status = child.wait() => {
+                        println!("capture-worker exited before portal notification");
+                        break status?;
+                    }
+                    Ok(()) = &mut ready_rx, if !published => {
+                        published = true;
+                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(seconds));
+                    }
+                    _ = &mut deadline => {
+                        println!("portal client-close monotonic_ns={}", monotonic_ns());
+                        session.close().await?;
+                        break tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+                    }
+                }
+            };
+            forwarding.await??;
+            status
+        } else {
+            command.status().await?
+        };
         ensure!(status.success(), "capture exited {status}");
         Ok(())
     }
@@ -98,6 +152,19 @@ async fn main() -> Result<()> {
     let closed = session.close().await;
     println!("session close: {closed:?}");
     result?;
-    closed?;
+    if mode != "live" {
+        closed?;
+    }
     Ok(())
+}
+
+fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }

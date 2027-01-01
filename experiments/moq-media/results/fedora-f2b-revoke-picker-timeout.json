@@ -1,0 +1,30 @@
+{
+  "mode": "revoke",
+  "portal": [
+    "portal version=6 mode=live",
+    "waiting for KDE picker (180 seconds)",
+    "session close: Ok(())"
+  ],
+  "exited": {
+    "code": 1,
+    "signal": null,
+    "time": 1798826362030
+  },
+  "joins": [],
+  "seconds": 0,
+  "actualEnd": 1798826362030,
+  "distinct": 0,
+  "distinctFps": null,
+  "windows": [],
+  "windowCompliance": null,
+  "missingLatePercent": null,
+  "latencyP95": null,
+  "payloadMbps": null,
+  "publisherResources": null,
+  "watcherResources": null,
+  "configs": [],
+  "watcherErrors": [],
+  "verdict": "BLOCKED",
+  "reason": "Portal Start timed out before grant; no capture or publication",
+  "revokeOutcome": "unexercised"
+}

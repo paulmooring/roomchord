@@ -223,6 +223,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd",
+ "futures-util",
  "libc",
  "tokio",
 ]

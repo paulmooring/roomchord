@@ -76,7 +76,7 @@ desktop/scripts/build-appimage-docker.sh
 
 The script builds inside `rust:1.100.1-bookworm` by default. Override the image with `SQUELCH_RUST_IMAGE` if needed. It installs the Linux build dependencies and Tauri CLI, uses a container-local Cargo target directory, and places the resulting AppImage in `desktop/dist/`. The build uses the container's native architecture (typically Linux aarch64 on Apple Silicon). Set `SQUELCH_LINUX_PLATFORM=linux/amd64` or `linux/arm64` to request a specific platform. Each artifact has a SHA-256 file and build record. Verify the checksum before installation.
 
-The `Desktop AppImage` GitHub Actions workflow can be run manually to produce a downloadable workflow artifact. The workflow requires manual dispatch and does not publish releases.
+The `Desktop AppImage candidate` GitHub Actions workflow can be dispatched manually to build and smoke-test an x86-64 candidate and record its checksum in the logs. Binary artifact upload is enabled only in private repositories. Public release publishing is gated by Spec 020.
 
 ## macOS (local unsigned build)
 

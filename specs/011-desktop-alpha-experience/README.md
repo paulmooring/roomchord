@@ -56,7 +56,7 @@ The user selected Graphite with Grove’s waveform and softer spacing. [Open the
 | [019](../019-accessibility-and-resilience/) | Accessibility, resilience and desktop integration | 016, 017, 018 |
 | [020](../020-desktop-alpha-qualification/) | Desktop alpha qualification and packaging | 019 |
 
-018 can proceed after 014 independently of conversation work. 019 brings those paths together. The implementation specs are planned. The 011 design reference records the chosen visual direction and the current review material. The parent 001 supplies the release goals.
+018 can proceed after 014 independently of conversation work. 019 brings those paths together. Specs 012–019 are implemented; Spec 020 tracks candidate qualification and the remaining release gates. The 011 design reference records the chosen visual direction and the current review material. The parent 001 supplies the release goals.
 
 ## Implementation checks
 

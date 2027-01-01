@@ -27,9 +27,9 @@ Prepare a reproducible Linux AppImage and a documented test run for the small-gr
 ## Acceptance
 
 - [ ] A fresh tester reaches #general from an invitation without coaching and can revoke a device. The group completes the week without data loss.
-- [ ] Verify acknowledged history, monotonic per-conversation order, unread convergence and resync after restart and blocked UDP. Demonstrate backup restoration to a separate database.
-- [ ] Account for every 011 checklist item and 019 blocker. Separate deferred media work and local-only Mac evidence from Linux release gates.
-- [ ] Record the release decision and unresolved license choice before any public distribution. The spec authorizes planning and verification only.
+- [x] Verify acknowledged history, monotonic per-conversation order, unread convergence and resync after restart and blocked UDP. Demonstrate backup restoration to a separate database.
+- [x] Account for every 011 checklist item and 019 blocker. Separate deferred media work and local-only Mac evidence from Linux release gates.
+- [x] Record the release decision and unresolved license choice before any public distribution. The spec authorizes planning and verification only.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).
 

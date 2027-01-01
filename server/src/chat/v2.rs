@@ -2215,7 +2215,7 @@ mod tests {
         assert_eq!(welcome["session_id"], session.to_string());
         assert_eq!(
             welcome["limits"],
-            json!({"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100})
+            json!({"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100,"group_dm_max_participants":16})
         );
         for stage in [
             "negotiate",

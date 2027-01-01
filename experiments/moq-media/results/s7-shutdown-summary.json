@@ -1,0 +1,51 @@
+{
+  "started": "2027-01-01T00:57:03-0800",
+  "topologies": {},
+  "scale": [],
+  "standalone": {
+    "echo": null,
+    "beforeBytes": {
+      "spike/shutdown/voice": 11260
+    },
+    "newAdmissionAttemptMs": 372.9143750388175,
+    "newcomerEvents": [
+      {
+        "kind": "joined",
+        "ms": 9.69384765625,
+        "transport": "None",
+        "protocol": "None"
+      },
+      {
+        "kind": "closed",
+        "result": "Ok(())"
+      }
+    ],
+    "newcomerExit": 0,
+    "relayTaskReturnMs": null,
+    "processExitMs": 2657.655084040016,
+    "processExit": 0,
+    "canaryAfterRelayTaskReturn": null
+  },
+  "embedded": {
+    "echo": "ok",
+    "beforeBytes": {},
+    "newAdmissionAttemptMs": 351.7449169885367,
+    "newcomerEvents": [
+      {
+        "kind": "joined",
+        "ms": 9.8720703125,
+        "transport": "None",
+        "protocol": "None"
+      },
+      {
+        "kind": "closed",
+        "result": "Ok(())"
+      }
+    ],
+    "newcomerExit": 0,
+    "relayTaskReturnMs": 2692.3839999362826,
+    "processExitMs": 4653.43149995897,
+    "processExit": 0,
+    "canaryAfterRelayTaskReturn": "ok"
+  }
+}

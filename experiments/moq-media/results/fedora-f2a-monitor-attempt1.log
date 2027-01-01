@@ -1,0 +1,10 @@
+portal version=6 mode=monitor
+waiting for KDE picker (180 seconds)
+grant node=114 size=Some((2560, 1440)) source=Some(SourceType(1)) position=Some((2560, 0))
+opened consent-scoped PipeWire remote fd=11
+Traceback (most recent call last):
+  File "portal-probe/capture.py", line 36, in <module>
+    raise RuntimeError(f"{error}: {debug}")
+RuntimeError: gst-resource-error-quark: stream error: no more input formats (1): ../src/gst/gstpipewiresrc.c(933): on_state_changed (): /GstPipeline:pipeline0/GstPipeWireSrc:pipewiresrc0
+session close: Ok(())
+Error: capture exited exit status: 1

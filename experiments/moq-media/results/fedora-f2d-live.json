@@ -1,0 +1,188 @@
+{
+  "mode": "f2d",
+  "portal": [
+    "registered host app_id=org.spec009.Live.t1798827740",
+    "portal version=6 mode=live",
+    "waiting for KDE picker (180 seconds)",
+    "grant node=124 size=Some((2560, 1440)) source=Some(SourceType(1)) position=Some((0, 0))",
+    "opened consent-scoped PipeWire remote fd=11",
+    "portal user-revoke monotonic_ns=3317659784566 epoch_ms=1798827769560",
+    "session close: Err(Portal(ZBus(FDO(UnknownMethod(\"Object does not exist at path \u201c/org/freedesktop/portal/desktop/session/[redacted]\u201d\")))))"
+  ],
+  "transport": "webtransport",
+  "protocol": "moq-lite-07",
+  "exited": {
+    "code": 0,
+    "signal": null,
+    "time": 1798827769712
+  },
+  "joins": [
+    81.199951171875,
+    65.300048828125,
+    65.300048828125
+  ],
+  "joinP95": 81.199951171875,
+  "stopOutcome": {
+    "kind": "user-revoke",
+    "notificationNs": 3317659784566,
+    "notificationEpochMs": 1798827769560,
+    "lastFrameMinusNotificationMs": -2.029898,
+    "workerEndMinusNotificationMs": 106.808915,
+    "lastPublishedMinusNotificationMs": 21.591064453125
+  },
+  "publisherEndAfterCaptureEndMs": 1.985107421875,
+  "seconds": 20,
+  "start": 1798827749480,
+  "actualEnd": 1798827769712,
+  "distinct": 1080,
+  "distinctFps": 54,
+  "windows": [
+    52,
+    59,
+    51,
+    58,
+    56,
+    56,
+    60,
+    50,
+    60,
+    55,
+    54,
+    59,
+    50,
+    59,
+    50,
+    53,
+    52,
+    51,
+    50,
+    45
+  ],
+  "windowCompliance": 0.45,
+  "missingLatePercent": 9.999999999999998,
+  "latencyP95": 153,
+  "payloadMbps": 6.269997607250473,
+  "publisherResources": {
+    "samples": 19,
+    "cores": {
+      "n": 18,
+      "median": 0.946969696969697,
+      "p95": 1.8957345971563981,
+      "max": 1.8957345971563981,
+      "mean": 1.2589173310952582
+    },
+    "peakRSSMiB": 169.6953125,
+    "processCounts": [
+      3
+    ]
+  },
+  "watcherResources": {
+    "samples": 19,
+    "cores": {
+      "n": 18,
+      "median": 0,
+      "p95": 1.881467544684854,
+      "max": 1.881467544684854,
+      "mean": 0.5246039240373518
+    },
+    "peakRSSMiB": 1682.60546875,
+    "processCounts": [
+      9
+    ]
+  },
+  "catalog": {
+    "codec": "avc3.42c02a",
+    "container": {
+      "kind": "legacy"
+    },
+    "codedWidth": 1920,
+    "codedHeight": 1080,
+    "color": {
+      "primaries": 1,
+      "transfer": 1,
+      "matrix": 1,
+      "range": "limited"
+    },
+    "framerate": 60,
+    "reorder": 0,
+    "bitrate": 8000000
+  },
+  "configs": [
+    {
+      "name": "VideoDecoder",
+      "config": {
+        "codec": "avc3.42c02a",
+        "optimizeForLatency": true,
+        "flip": false
+      }
+    },
+    {
+      "name": "VideoDecoder",
+      "config": {
+        "codec": "avc3.42c02a",
+        "optimizeForLatency": true,
+        "flip": false
+      }
+    },
+    {
+      "name": "VideoDecoder",
+      "config": {
+        "codec": "avc3.42c02a",
+        "optimizeForLatency": true,
+        "flip": false
+      }
+    }
+  ],
+  "watcherErrors": [],
+  "captureStart": {
+    "kind": "capture_start",
+    "time": 1798827746025.5693,
+    "monotonic_ns": 3294125281044,
+    "caps": "video/x-raw, interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)0/1, max-framerate=(fraction)59951/1000, format=(string)I420"
+  },
+  "captureEnd": {
+    "kind": "capture_end",
+    "last_frame_monotonic_ns": 3317657754668,
+    "monotonic_ns": 3317766593481,
+    "time": 1798827769666.8792,
+    "count": 1336
+  },
+  "captureBus": {
+    "kind": "capture_bus",
+    "message": "2",
+    "error": "gst-resource-error-quark: stream error: target not found (1)",
+    "monotonic_ns": 3317766562485
+  },
+  "backend": {
+    "kind": "backend",
+    "name": "openh264",
+    "applied": "Applied { preset: Some(LowLatency), controls: \"low complexity, QP 22-51\", cut: true, frame_drops: Allowed }"
+  },
+  "lastStats": {
+    "kind": "stats",
+    "time": 1798827769289.8362,
+    "bytes": 18270641,
+    "frames": 1322
+  },
+  "publisherEnd": {
+    "kind": "end",
+    "time": 1798827769668.8643,
+    "bytes": 18477095,
+    "frames": 1335,
+    "last_published_ms": 1798827769581.591
+  },
+  "lastPaint": {
+    "kind": "rendered",
+    "id": 1710,
+    "stamp": 3531439771,
+    "time": 1798827769651.7,
+    "pts": 33564647,
+    "width": 1920,
+    "height": 1080
+  },
+  "watcherObservedThrough": 1798827772790,
+  "lastPaintMinusNotificationMs": 91.7,
+  "watcherNoNewMatchedPaintMs": 3138.3,
+  "steadyTargetSeconds": 120,
+  "steadyComplete": false
+}

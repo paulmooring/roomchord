@@ -1,0 +1,19 @@
+{
+  "name": "moq-media-smoke",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@moq/hang": "0.22.2",
+    "@moq/net": "0.22.3",
+    "@moq/publish": "0.22.2",
+    "@moq/watch": "0.22.1"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1",
+    "vite": "8.4.1"
+  },
+  "scripts": {
+    "voice": "node browser-voice.mjs",
+    "smoke": "node browser-smoke.mjs"
+  }
+}

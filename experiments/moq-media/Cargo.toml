@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["embed"]
+
+[package]
+name = "moq-media-smoke"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytes = "1.12.2"
+hang = "=0.22.7"
+moq-audio = { version = "=0.22.11", features = ["filter"] }
+moq-mux = { version = "=0.22.11", features = ["async"] }
+moq-net = "=0.22.6"
+moq-tokio = "=0.22.6"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+sonora = "=0.3.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+url = "2"
+
+moq-video = { version = "=0.22.11", default-features = false, features = ["openh264"] }
+tracing-subscriber = "0.3"

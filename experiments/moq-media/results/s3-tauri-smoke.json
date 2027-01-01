@@ -1,0 +1,26 @@
+{
+  "id": "s3-tauri-recheck",
+  "aliveSeconds": 12.001282667,
+  "aliveAtEnd": true,
+  "counts": {
+    "start": 1,
+    "select": 1,
+    "stop": 1,
+    "status": 23
+  },
+  "statusHz": 1.9901296969944056,
+  "minStatusIntervalMs": 501.444091796875,
+  "metadataOnly": true,
+  "receivedBytes": 29745,
+  "detected": 16,
+  "sourceOneObserved": true,
+  "lastStatus": {
+    "time": 1798788970235.992,
+    "calls": 26,
+    "statuses": 23,
+    "running": false,
+    "value": "Some((\"WebTransport\", \"moq-lite-07\", 1, true, 30631))",
+    "error": "None"
+  },
+  "status": "PASS"
+}

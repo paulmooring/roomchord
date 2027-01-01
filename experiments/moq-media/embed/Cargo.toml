@@ -1,0 +1,12 @@
+[package]
+name = "embedded-relay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+moq-relay = "=0.22.6"
+moq-tokio = "=0.22.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }

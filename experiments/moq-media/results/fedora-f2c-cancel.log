@@ -1,0 +1,11 @@
+2027-01-01T10:05:44-08:00 initial registration without desktop entry:
+Error: ZBus Error: org.freedesktop.portal.Error.Failed: Could not register app ID: App info not found for 'org.spec009.Cancel.t1798826744'
+2027-01-01T10:05:52-08:00 registered attempt with temporary desktop entry:
+registered host app_id=org.spec009.Cancel.t1798826752
+portal version=6 mode=cancel
+waiting for KDE picker (180 seconds)
+session close: Ok(())
+Error: deadline has elapsed
+2027-01-01T10:08:52-08:00 request ended after 180 s
+During request: loginctl LockedHint=yes; org.freedesktop.ScreenSaver GetActive=true
+No consent-scoped remote opened; no capture worker started.

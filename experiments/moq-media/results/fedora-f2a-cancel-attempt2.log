@@ -1,0 +1,4 @@
+portal version=6 mode=cancel
+waiting for KDE picker (180 seconds)
+session close: Ok(())
+Error: unexpected grant during cancel probe

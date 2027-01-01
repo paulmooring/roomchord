@@ -1,0 +1,6 @@
+registered host app_id=org.spec009.Cancel.t1798827711
+portal version=6 mode=cancel
+waiting for KDE picker (180 seconds)
+portal response: Success (0), 1 stream(s); remote not opened
+session close: Ok(())
+Error: unexpected grant during cancel probe

@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "moq-voice-tauri"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+moq-media-smoke = { path = ".." }
+tauri = "=2.13.1"
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+tauri-build = "=2.8.1"

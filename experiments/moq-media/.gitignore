@@ -1,0 +1,13 @@
+/target/
+/node_modules/
+/certs/
+/bin/
+/logs/
+
+/results/raw/
+/tauri-harness/target/
+/tauri-harness/gen/
+/results/raw-f3/
+/__pycache__/
+
+/results/raw-f4/

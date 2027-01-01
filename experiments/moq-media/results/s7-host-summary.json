@@ -1,0 +1,278 @@
+{
+  "started": "2027-01-01T00:44:21-0800",
+  "topologies": {
+    "standalone": {
+      "startupMs": 196.00308395456523,
+      "idle": {
+        "samples": 11,
+        "meanCores": 0.0,
+        "peakCores": 0.0,
+        "peakRSSMiB": 17.890625,
+        "lastRSSMiB": 17.890625
+      },
+      "sharedAudienceBytes": {
+        "spike/B/voice": 15029,
+        "spike/A/voice": 15029
+      },
+      "quotaEvents": [
+        {
+          "kind": "joined",
+          "ms": 10.622802734375,
+          "transport": "Some(WebTransport)",
+          "protocol": "Some(Version(Lite(Lite07)))"
+        },
+        {
+          "kind": "closed",
+          "result": "Err(MoqNet(Session(ProtocolViolation)))"
+        }
+      ],
+      "healthyWatcherAfterQuota": {
+        "spike/B/voice": 26806,
+        "spike/A/voice": 26666
+      },
+      "cacheGauges": [
+        "moq_relay_cache_used_bytes 101629",
+        "moq_relay_cache_pinned_bytes 67907",
+        "moq_relay_cache_capacity_bytes 33554432"
+      ],
+      "canaryAfterQuota": null,
+      "canaryAfterRelayStop": null,
+      "shutdownMsIncludingCanary": 10005.04345796071,
+      "exit": 0,
+      "relayTooManyRequests": true,
+      "drainLog": "drain ended with every session gone; exiting elapsed=9.999063167s"
+    },
+    "embedded": {
+      "startupMs": 519.7664999868721,
+      "idle": {
+        "samples": 11,
+        "meanCores": 0.0,
+        "peakCores": 0.0,
+        "peakRSSMiB": 18.09375,
+        "lastRSSMiB": 18.09375
+      },
+      "sharedAudienceBytes": {
+        "spike/B/voice": 18811,
+        "spike/A/voice": 18618
+      },
+      "quotaEvents": [
+        {
+          "kind": "joined",
+          "ms": 8.823974609375,
+          "transport": "Some(WebTransport)",
+          "protocol": "Some(Version(Lite(Lite07)))"
+        },
+        {
+          "kind": "closed",
+          "result": "Err(MoqNet(Session(ProtocolViolation)))"
+        }
+      ],
+      "healthyWatcherAfterQuota": {
+        "spike/B/voice": 30784,
+        "spike/A/voice": 30716
+      },
+      "cacheGauges": [
+        "moq_relay_cache_used_bytes 92184",
+        "moq_relay_cache_pinned_bytes 70636",
+        "moq_relay_cache_capacity_bytes 33554432"
+      ],
+      "canaryAfterQuota": "ok",
+      "canaryAfterRelayStop": "ok",
+      "shutdownMsIncludingCanary": 12009.105707984418,
+      "exit": 0,
+      "relayTooManyRequests": true,
+      "drainLog": null
+    }
+  },
+  "scale": [
+    {
+      "publishers": 10,
+      "joined": 10,
+      "joinMedianMs": 8.9324951171875,
+      "joinMaxMs": 11.843017578125,
+      "subscriberTracks": [
+        10,
+        10
+      ],
+      "measuredSeconds": 70.05679291696288,
+      "egressPayloadMbps": 0.5986432186484701,
+      "relay": {
+        "samples": 61,
+        "meanCores": 0.18370857673359206,
+        "peakCores": 0.20735049594335048,
+        "peakRSSMiB": 34.96875,
+        "lastRSSMiB": 34.96875,
+        "p95Cores": 0.19922918505165108
+      },
+      "joinP95Ms": 11.843017578125,
+      "activeSessions": 12,
+      "cumulativeRelayPayloadBytes": {
+        "publisher": 6361689,
+        "subscriber": 3181482
+      },
+      "cumulativeStaleBytes": {
+        "publisher": 0,
+        "subscriber": 0
+      },
+      "cacheUsedBytes": 499682,
+      "averageSampleIntervalSeconds": 1.1482908326336958
+    },
+    {
+      "publishers": 25,
+      "joined": 25,
+      "joinMedianMs": 5.083984375,
+      "joinMaxMs": 11.81494140625,
+      "subscriberTracks": [
+        25,
+        25
+      ],
+      "measuredSeconds": 70.09567779197823,
+      "egressPayloadMbps": 1.516884854377827,
+      "relay": {
+        "samples": 61,
+        "meanCores": 0.3385532093235781,
+        "peakCores": 0.4435228060020944,
+        "peakRSSMiB": 46.625,
+        "lastRSSMiB": 46.609375,
+        "p95Cores": 0.39965170944179923
+      },
+      "joinP95Ms": 11.32470703125,
+      "activeSessions": 27,
+      "cumulativeRelayPayloadBytes": {
+        "publisher": 22259446,
+        "subscriber": 11136613
+      },
+      "cumulativeStaleBytes": {
+        "publisher": 0,
+        "subscriber": 0
+      },
+      "cacheUsedBytes": 1061951,
+      "averageSampleIntervalSeconds": 1.1490435520827305
+    },
+    {
+      "publishers": 50,
+      "joined": 50,
+      "joinMedianMs": 5.33203125,
+      "joinMaxMs": 20.009033203125,
+      "subscriberTracks": [
+        50,
+        50
+      ],
+      "measuredSeconds": 66.0360302500194,
+      "egressPayloadMbps": 3.003167320160675,
+      "relay": {
+        "samples": 61,
+        "meanCores": 0.39867458062946104,
+        "peakCores": 0.5090198558899947,
+        "peakRSSMiB": 64.609375,
+        "lastRSSMiB": 64.609375,
+        "p95Cores": 0.4943478781879603
+      },
+      "joinP95Ms": 18.501953125,
+      "activeSessions": 52,
+      "cumulativeRelayPayloadBytes": {
+        "publisher": 52477049,
+        "subscriber": 26263959
+      },
+      "cumulativeStaleBytes": {
+        "publisher": 0,
+        "subscriber": 0
+      },
+      "cacheUsedBytes": 2751117,
+      "averageSampleIntervalSeconds": 1.0826867791668822
+    }
+  ],
+  "isolation": {
+    "a": {
+      "spike/A/voice": 26504
+    },
+    "b": {
+      "spike/B/voice": 26806
+    },
+    "aEvents": [
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793130179.6292,
+        "frames": 1,
+        "bytes": 94
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793131181.597,
+        "frames": 51,
+        "bytes": 3740
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793132181.636,
+        "frames": 101,
+        "bytes": 7411
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793133200.265,
+        "frames": 152,
+        "bytes": 11157
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793134201.021,
+        "frames": 202,
+        "bytes": 14833
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793135201.112,
+        "frames": 252,
+        "bytes": 18517
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793136201.133,
+        "frames": 302,
+        "bytes": 22232
+      },
+      {
+        "kind": "received",
+        "path": "spike/A/voice",
+        "time": 1798793137219.691,
+        "frames": 353,
+        "bytes": 26504
+      }
+    ],
+    "rejectedRequests": [
+      {
+        "kind": "subscription-ended",
+        "path": "spike/B/voice",
+        "result": "Err(moq: unauthorized\n\nCaused by:\n    unauthorized)"
+      }
+    ]
+  },
+  "scaleIdle": {
+    "samples": 6,
+    "meanCores": 0.0,
+    "peakCores": 0.0,
+    "peakRSSMiB": 17.921875,
+    "lastRSSMiB": 17.921875
+  },
+  "ended": "2027-01-01T00:50:15-0800",
+  "extrapolation": {
+    "referencePublishers": 50,
+    "watchers": 2,
+    "meanCoresPerPublisherWithTwoWatcherLoad": 0.007973491612589222,
+    "incrementalRSSMiBPerPublisherWithTwoWatcherLoad": 0.93375,
+    "receivedKbpsPerDirectedSubscription": 30.03167320160675,
+    "hostLogicalCores": 12,
+    "hostMemoryMiB": 32768.0,
+    "referenceMeanCoresPercentOfHost": 3.3222881719121755,
+    "referencePeakRSSPercentOfHost": 0.1971721649169922,
+    "scope": "Mac voice-only model; mixed video workload, 4-vCPU Linux budget and production sizing remain unmeasured"
+  }
+}

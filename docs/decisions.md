@@ -39,6 +39,19 @@ All entries below reflect decisions accepted in the planning conversation, conso
 
 | 033 | Launch name | Squelch, using the user-supplied Tight Gate brand reference. Public display name Squelch, lowercase squelch for machine identifiers. Native bundle identifier gg.pwm.squelch and credential/config namespaces use squelch; the pre-alpha rename requires re-sign-in and a coordinated client/server upgrade for X-Squelch-Client. See [brand reference](brand/README.md) and [desktop alpha plan](../specs/011-desktop-alpha-experience/). |
 
+## Decision 022 amendment (ACCEPTED 2027-01-01)
+
+Paul selected moq.dev for first-pass voice/video, the Phase-1 media work following the first usable text-chat release in the [roadmap](roadmap.md). Cap first-pass video renditions at 30 fps and 1080p30 maximum. Decision 021's 1080p30 camera target stands; 1080p60 screen sharing is a later goal.
+
+The Mac and Fedora reference phases of Spec 009 have been executed. The remaining essential requirements are first-pass engineering gates and no longer block closing the spike. See the [Fedora phase rollup + decision](../specs/009-moq-media-validation-spike/VALIDATION.md#fedora-phase-rollup--decision).
+
+- Integrate AGC from an existing APM-class audio processing library. The pinned moq-audio build gave 0.00 dB level-spread reduction on both Mac and Fedora, failing the essential AGC requirement.
+- Integrate hardware encoding into the native publisher. Fedora's independent synthetic NVENC path measured 544.89 fps; the native OpenH264 software publisher encoded 21.84 fps at 1080p30.
+- Enforce application-layer authorization, audience isolation and admission policy, including scoped grants, revocation and quotas. The shared anonymous relay forwarded media across intended audiences in the measured control.
+- Re-prove live portal capture through end-to-end 1080p30 publication and playback. F2a passed display capture; consent timeouts blocked F2c and F6 live trials.
+
+LiveKit is not adopted now. Reconsider it when adding mobile support, or earlier if the AGC or 1080p30 engineering gates fail. This explicitly supersedes the S8 proposed trigger for a separately authorized comparison of up to one day.
+
 ## Cross-cutting selection principle
 
 Prefer modern and emerging technologies when they meet functional requirements and architectural simplicity. Learning and experimentation are project goals; maturity is not automatically decisive. Prefer reusable complete libraries over reinventing subsystems. Fall back to established solutions only when required by compatibility, capability or disproportionate implementation cost.

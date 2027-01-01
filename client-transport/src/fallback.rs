@@ -89,7 +89,7 @@ impl FallbackTransport {
 async fn handshake(mut session: TransportSession, ticket: &str) -> Result<TransportSession> {
     let hello = serde_json::json!({
         "type": "hello", "versions": [chat_core::v2::VERSION], "ticket": ticket,
-        "client": {"name": "roomchord-native", "version": env!("CARGO_PKG_VERSION")}
+        "client": {"name": "squelch-native", "version": env!("CARGO_PKG_VERSION")}
     });
     session.send_json(&hello).await?;
     let welcome = session.recv_json().await?;

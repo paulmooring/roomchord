@@ -99,7 +99,7 @@ All synced entity tables carry `version bigint NOT NULL DEFAULT nextval('entity_
 
 ## Bootstrap (`admin create-owner`)
 
-Extend `roomchord admin create-owner <username> [--community <name>] [--password-stdin]` (`002 DESIGN`):
+Extend `server admin create-owner <username> [--community <name>] [--password-stdin]` (`002 DESIGN`):
 
 - In the same transaction that inserts the instance owner account (`is_instance_owner = true`), create:
   1. The initial community (`name` from `--community`, defaulting to `"Home"`, `slug = "local"`, `owner_account_id = account.id`, `approval_required = true`).
@@ -226,7 +226,7 @@ The server retains the request's community and applicant IDs alongside the remov
 
 #### HTTPS endpoints (`/api/v1`)
 
-All authenticated state-changing endpoints enforce `002`'s `X-Roomchord-Client` CSRF and single-credential rules and return `003`'s `{code, message, retryable, retry_after_ms?}` error JSON.
+All authenticated state-changing endpoints enforce `002`'s `X-Squelch-Client` CSRF and single-credential rules and return `003`'s `{code, message, retryable, retry_after_ms?}` error JSON.
 
 | Endpoint | Auth / Permission | Behavior |
 | --- | --- | --- |

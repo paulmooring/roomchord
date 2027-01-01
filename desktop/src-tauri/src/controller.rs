@@ -3,7 +3,9 @@ use crate::{
         Config, allow_insecure_loopback, clear_instance_url, load_config, normalize_instance_url,
         save_instance_url,
     },
-    keyring::{EphemeralStore, TokenStore, available_store, store_token_with_fallback},
+    keyring::{
+        EphemeralStore, SecretServiceStore, TokenStore, available_store, store_token_with_fallback,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use chat_core::BrowserClient;
@@ -26,6 +28,7 @@ pub struct BootstrapState {
     instance_url: Option<String>,
     has_token: bool,
     ephemeral: bool,
+    allow_insecure_loopback: bool,
 }
 
 pub struct Coalescer {
@@ -130,7 +133,7 @@ fn request(
     );
     let mut builder = client
         .request(method, url)
-        .header("X-Roomchord-Client", "native");
+        .header("X-Squelch-Client", "native");
     if let Some(token) = token {
         builder = builder.bearer_auth(token);
     }
@@ -152,11 +155,9 @@ pub async fn health_check(instance_url: &str) -> Result<()> {
             None,
         )?)
         .await?;
-    ensure!(
-        response.status().is_success(),
-        "health check failed with HTTP {}",
-        response.status()
-    );
+    if !response.status().is_success() {
+        return Err(OnboardingError("unhealthy_instance").into());
+    }
     Ok(())
 }
 
@@ -194,7 +195,7 @@ fn login_body(cmd: &Value) -> Result<Value> {
     Ok(json!({
         "username": cmd["username"].as_str().context("missing username")?,
         "password": cmd["password"].as_str().context("missing password")?,
-        "device_label": cmd["device_label"].as_str().unwrap_or("Roomchord Desktop"),
+        "device_label": cmd["device_label"].as_str().unwrap_or("Squelch Desktop"),
     }))
 }
 
@@ -206,6 +207,66 @@ fn register_body(cmd: &Value) -> Result<Value> {
         }
     }
     Ok(body)
+}
+
+#[derive(Debug)]
+struct OnboardingError(&'static str);
+
+impl std::fmt::Display for OnboardingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for OnboardingError {}
+
+// Hyper's connector can wrap rustls beneath multiple io::Errors. The
+// standard source chain may skip those inner errors, so inspect each wrapper.
+fn is_rustls_error(cause: &(dyn std::error::Error + 'static)) -> bool {
+    cause.is::<rustls::Error>()
+        || cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .is_some_and(|source| is_rustls_error(source))
+}
+
+fn transport_issue(error: &anyhow::Error) -> &'static str {
+    if let Some(error) = error.downcast_ref::<OnboardingError>() {
+        return error.0;
+    }
+    if error.is::<client_transport::TlsError>() || error.chain().any(is_rustls_error) {
+        return "tls_failure";
+    }
+    if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+        return if error.is_timeout() {
+            "timeout"
+        } else if error.is_connect() {
+            "unreachable"
+        } else {
+            "request_failed"
+        };
+    }
+    "request_failed"
+}
+
+fn bound_origin<'a>(configured: Option<&'a str>, cmd: &Value) -> Result<&'a str> {
+    let origin = configured.ok_or(OnboardingError("instance_not_configured"))?;
+    if cmd["expected_origin"].as_str() != Some(origin) {
+        return Err(OnboardingError("instance_changed").into());
+    }
+    Ok(origin)
+}
+
+fn invite_token(cmd: &Value) -> Result<&str> {
+    let token = cmd["invite_token"].as_str().unwrap_or("");
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(OnboardingError("invalid_invite").into());
+    }
+    Ok(token)
 }
 
 fn auth_success_token(body: &Value) -> Option<String> {
@@ -283,13 +344,18 @@ pub struct Controller {
     started: Instant,
     retry_at: Option<Instant>,
     retry_delay: Duration,
+    connection_issue: Option<&'static str>,
 }
 
 impl Controller {
     pub fn new() -> Result<Self> {
         let config = load_config()?;
         let (tokens, ephemeral) = available_store(config.instance_url.as_deref());
-        Ok(Self {
+        Ok(Self::with_store(config, tokens, ephemeral))
+    }
+
+    fn with_store(config: Config, tokens: Box<dyn TokenStore>, ephemeral: bool) -> Self {
+        Self {
             client: BrowserClient::new(),
             transport: FallbackTransport::new(),
             session: None,
@@ -300,7 +366,8 @@ impl Controller {
             started: Instant::now(),
             retry_at: None,
             retry_delay: Duration::from_millis(500),
-        })
+            connection_issue: None,
+        }
     }
 
     fn clock(&self) -> (f64, f64) {
@@ -314,16 +381,51 @@ impl Controller {
         )
     }
 
-    fn bootstrap(&self) -> Result<BootstrapState> {
-        let has_token = match &self.config.instance_url {
-            Some(url) => self.tokens.get(url)?.is_some(),
-            None => false,
-        };
+    fn bootstrap(&mut self) -> Result<BootstrapState> {
+        let has_token = self.current_token().is_some();
         Ok(BootstrapState {
             instance_url: self.config.instance_url.clone(),
             has_token,
             ephemeral: self.ephemeral,
+            allow_insecure_loopback: allow_insecure_loopback(),
         })
+    }
+
+    fn current_token(&mut self) -> Option<String> {
+        let url = self.config.instance_url.as_deref()?;
+        match self.tokens.get(url) {
+            Ok(token) => token,
+            Err(_) => {
+                self.tokens = Box::new(EphemeralStore::default());
+                self.ephemeral = true;
+                None
+            }
+        }
+    }
+
+    fn clear_token(&mut self) -> bool {
+        let Some(url) = self.config.instance_url.as_deref() else {
+            return true;
+        };
+        let removed = self.tokens.delete(url).is_ok();
+        if !removed {
+            self.tokens = Box::new(EphemeralStore::default());
+            self.ephemeral = true;
+            return false;
+        }
+        // In-memory fallback may have replaced a previously accessible
+        // keyring. Confirm removal there too before reporting local cleanup.
+        !self.ephemeral || SecretServiceStore.delete(url).is_ok()
+    }
+
+    async fn reset_session(&mut self) {
+        self.close().await;
+        self.retry_at = None;
+        self.retry_delay = Duration::from_millis(500);
+        self.connection_issue = None;
+        self.client = BrowserClient::new();
+        self.transport = FallbackTransport::new();
+        self.views = Coalescer::new();
     }
 
     async fn close(&mut self) {
@@ -340,24 +442,26 @@ impl Controller {
 
     async fn lost_transport(&mut self) {
         self.close().await;
+        self.connection_issue = Some("unreachable");
         self.schedule_retry();
     }
 
     async fn connect(&mut self, manual: bool) -> Result<()> {
         self.close().await;
         self.retry_at = None;
+        self.connection_issue = None;
+        let Some(token) = self.current_token() else {
+            return Ok(());
+        };
         let url = self
             .config
             .instance_url
-            .as_ref()
+            .as_deref()
             .context("instance not configured")?;
-        let Some(token) = self.tokens.get(url)? else {
+        if !url.starts_with("https://") {
+            self.connection_issue = Some("https_required");
             return Ok(());
-        };
-        ensure!(
-            url.starts_with("https://"),
-            "native realtime transport requires HTTPS"
-        );
+        }
         let uri = url.parse()?;
         if manual {
             // The underlying reconnect method preserves its cooldown. A fresh
@@ -370,12 +474,17 @@ impl Controller {
                 Ok(())
             }
             Ok(Err(error)) if is_connect_ticket_unauthorized(&error) => {
-                self.tokens.delete(url)?;
+                self.clear_token();
                 self.transport = FallbackTransport::new();
                 self.client = BrowserClient::new();
                 Ok(())
             }
+            Ok(Err(error)) if transport_issue(&error) == "tls_failure" => {
+                self.connection_issue = Some("tls_failure");
+                Ok(())
+            }
             _ => {
+                self.connection_issue = Some("unreachable");
                 self.schedule_retry();
                 Ok(())
             }
@@ -448,75 +557,104 @@ impl Controller {
                 Ok(serde_json::to_value(self.bootstrap()?)?)
             }
             Some("disconnect") => {
-                self.close().await;
-                self.retry_at = None;
-                self.client = BrowserClient::new();
-                self.transport = FallbackTransport::new();
+                self.reset_session().await;
                 Ok(json!(true))
             }
             Some("login" | "register") => {
-                let url = self
-                    .config
-                    .instance_url
-                    .as_deref()
-                    .context("instance not configured")?;
+                let url = bound_origin(self.config.instance_url.as_deref(), &cmd)?.to_owned();
                 let (path, body) = if cmd["type"] == "login" {
                     ("/api/v1/auth/login", login_body(&cmd)?)
                 } else {
+                    if cmd.get("invite_token").is_some() {
+                        invite_token(&cmd)?;
+                    }
                     ("/api/v1/auth/register", register_body(&cmd)?)
                 };
-                let response = api(url, Method::POST, path, None, Some(&body)).await?;
+                let response = api(&url, Method::POST, path, None, Some(&body)).await?;
                 let status = response.status().as_u16();
                 let body =
                     serde_json::from_slice(&read_json_body(response).await?).unwrap_or(Value::Null);
                 let result =
-                    finish_auth(&mut self.tokens, url, &mut self.ephemeral, status, &body)?;
+                    finish_auth(&mut self.tokens, &url, &mut self.ephemeral, status, &body)?;
                 if result["ok"] == true {
-                    self.close().await;
-                    self.retry_at = None;
-                    self.client = BrowserClient::new();
-                    self.transport = FallbackTransport::new();
+                    self.reset_session().await;
                 }
                 Ok(result)
             }
-            Some("clear_instance") => {
-                self.close().await;
-                self.retry_at = None;
-                self.client = BrowserClient::new();
-                self.transport = FallbackTransport::new();
-                if let Some(url) = &self.config.instance_url {
-                    self.tokens.delete(url)?;
+            Some("accept_invitation") => {
+                let url = bound_origin(self.config.instance_url.as_deref(), &cmd)?.to_owned();
+                let invite = invite_token(&cmd)?;
+                let Some(token) = self.current_token() else {
+                    return Ok(json!({"status":401,"body":{"code":"invalid_credentials"}}));
+                };
+                let response = api(
+                    &url,
+                    Method::POST,
+                    &format!("/api/v1/invites/{invite}/accept"),
+                    Some(&token),
+                    None,
+                )
+                .await?;
+                let status = response.status().as_u16();
+                if status == 401 {
+                    self.clear_token();
+                    self.reset_session().await;
                 }
+                let body: Value =
+                    serde_json::from_slice(&read_json_body(response).await?).unwrap_or(Value::Null);
+                // Return only the outcome and known error code, never arbitrary response fields.
+                let body = if (200..300).contains(&status) {
+                    let outcome = body["status"]
+                        .as_str()
+                        .filter(|value| matches!(*value, "pending" | "member"))
+                        .ok_or(OnboardingError("request_failed"))?;
+                    json!({"status": outcome})
+                } else {
+                    auth_error(status, &body)
+                };
+                Ok(json!({"status":status,"body":body}))
+            }
+            Some("clear_instance") => {
+                self.reset_session().await;
+                let local_cleared = self.clear_token();
                 self.config = clear_instance_url()?;
                 (self.tokens, self.ephemeral) = available_store(None);
+                if !local_cleared {
+                    return Err(OnboardingError("keyring_cleanup_failed").into());
+                }
                 Ok(serde_json::to_value(self.bootstrap()?)?)
             }
             Some("logout") => {
-                self.close().await;
-                self.retry_at = None;
-                self.client = BrowserClient::new();
-                self.transport = FallbackTransport::new();
-                if let Some(url) = &self.config.instance_url {
-                    let token = self.tokens.get(url)?;
-                    self.tokens.delete(url)?;
-                    if let Some(token) = token {
-                        api(url, Method::POST, "/api/v1/auth/logout", Some(&token), None)
-                            .await?
-                            .error_for_status()?;
-                    }
-                }
-                Ok(json!(true))
+                self.reset_session().await;
+                let url = self.config.instance_url.clone();
+                let token = url.as_deref().map(|url| self.tokens.get(url)).transpose();
+                let local_cleared = self.clear_token() && token.is_ok();
+                let server_revoked = match (url, token) {
+                    (Some(url), Ok(Some(Some(token)))) => api(
+                        &url,
+                        Method::POST,
+                        "/api/v1/auth/logout",
+                        Some(&token),
+                        None,
+                    )
+                    .await
+                    .is_ok_and(|response| {
+                        response.status().is_success() || response.status().as_u16() == 401
+                    }),
+                    (_, Ok(_)) => local_cleared,
+                    _ => false,
+                };
+                Ok(json!({"local_cleared": local_cleared, "server_revoked": server_revoked}))
             }
             Some("set_instance") => {
-                let url = cmd["instance_url"]
+                let raw = cmd["instance_url"]
                     .as_str()
-                    .context("missing instance URL")?;
-                health_check(url).await?;
-                self.close().await;
-                self.retry_at = None;
-                self.client = BrowserClient::new();
-                self.transport = FallbackTransport::new();
-                self.config = save_instance_url(url)?;
+                    .ok_or(OnboardingError("invalid_instance"))?;
+                let url = normalize_instance_url(raw, allow_insecure_loopback())
+                    .map_err(|_| OnboardingError("invalid_instance"))?;
+                health_check(&url).await?;
+                self.reset_session().await;
+                self.config = save_instance_url(&url)?;
                 (self.tokens, self.ephemeral) =
                     available_store(self.config.instance_url.as_deref());
                 Ok(serde_json::to_value(self.bootstrap()?)?)
@@ -525,28 +663,29 @@ impl Controller {
                 let url = self
                     .config
                     .instance_url
-                    .as_ref()
+                    .clone()
                     .context("instance not configured")?;
-                let token = self.tokens.get(url)?.context("sign in required")?;
+                let Some(token) = self.current_token() else {
+                    self.reset_session().await;
+                    return Ok(json!({"status":401,"body":{"code":"invalid_credentials"}}));
+                };
                 let method = cmd["method"].as_str().context("missing method")?.parse()?;
                 let path = cmd["path"].as_str().context("missing path")?;
                 // Authentication flows belong to onboarding; never expose auth tokens over IPC.
                 ensure!(
-                    (path.starts_with("/api/v1/invites/")
+                    (path == "/api/v1/invites/incoming"
+                        || path.starts_with("/api/v1/invites/incoming/")
                         || path.starts_with("/api/v1/communities/"))
                         && !path.contains(['%', '\\', '?', '#'])
                         && !path.chars().any(char::is_control)
                         && !path.split('/').any(|segment| matches!(segment, "." | "..")),
                     "authentication endpoint is unavailable"
                 );
-                let response = api(url, method, path, Some(&token), cmd.get("body")).await?;
+                let response = api(&url, method, path, Some(&token), cmd.get("body")).await?;
                 let status = response.status().as_u16();
                 if status == 401 {
-                    self.tokens.delete(url)?;
-                    self.close().await;
-                    self.retry_at = None;
-                    self.client = BrowserClient::new();
-                    self.transport = FallbackTransport::new();
+                    self.clear_token();
+                    self.reset_session().await;
                 }
                 let body = if status == 204 {
                     Value::Null
@@ -568,7 +707,7 @@ impl Controller {
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break };
-                    let result = self.command(command.cmd).await.map_err(|error| error.to_string());
+                    let result = self.command(command.cmd).await.map_err(|error| transport_issue(&error).to_owned());
                     let _ = command.reply.send(result);
                 }
                 frame = async { self.session.as_mut().unwrap().recv_json().await }, if self.session.is_some() => {
@@ -579,9 +718,7 @@ impl Controller {
                             if self.client.take_session_lost() {
                                 self.close().await;
                                 self.retry_at = None;
-                                if let Some(url) = &self.config.instance_url {
-                                    let _ = self.tokens.delete(url);
-                                }
+                                self.clear_token();
                                 self.transport = FallbackTransport::new();
                                 self.client = BrowserClient::new();
                                 emit("core:session_lost", String::new());
@@ -597,7 +734,7 @@ impl Controller {
                 _ = ticks.tick() => {
                     if self.retry_at.is_some_and(|at| Instant::now() >= at) {
                         self.retry_at = None;
-                        if self.connect(false).await.is_ok() && self.session.is_none() && self.retry_at.is_none() {
+                        if self.connect(false).await.is_ok() && self.session.is_none() && self.retry_at.is_none() && self.current_token().is_none() {
                             emit("core:session_lost", String::new());
                         }
                     }
@@ -612,7 +749,10 @@ impl Controller {
                     continue;
                 }
             }
-            self.views.mark(self.client.view(), Instant::now());
+            let mut view: Value = serde_json::from_str(&self.client.view()).unwrap_or(Value::Null);
+            view["connection_issue"] = json!(self.connection_issue);
+            view["ephemeral"] = json!(self.ephemeral);
+            self.views.mark(view.to_string(), Instant::now());
         }
         self.close().await;
     }
@@ -691,6 +831,154 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn generic_membership_ipc_cannot_redeem_link_or_access_auth() {
+        let origin = "https://one.example";
+        let mut tokens = EphemeralStore::default();
+        tokens.set(origin, "test-token").unwrap();
+        let mut controller = Controller::with_store(
+            Config {
+                instance_url: Some(origin.into()),
+            },
+            Box::new(tokens),
+            false,
+        );
+        for path in [
+            "/api/v1/invites/another-instance-token/accept",
+            "/api/v1/auth/login",
+            "/api/v1/invites/incoming/../token/accept",
+        ] {
+            let error = controller
+                .command(json!({"type":"api","method":"POST","path":path}))
+                .await
+                .unwrap_err();
+            assert_eq!(transport_issue(&error), "request_failed");
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_startup_retains_saved_credential_for_retry() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let mut tokens = EphemeralStore::default();
+        tokens.set(&origin, "test-saved-token").unwrap();
+        let mut controller = Controller::with_store(
+            Config {
+                instance_url: Some(origin),
+            },
+            Box::new(tokens),
+            false,
+        );
+        assert!(controller.bootstrap().unwrap().has_token);
+        controller.connect(false).await.unwrap();
+        assert_eq!(controller.connection_issue, Some("unreachable"));
+        assert!(controller.retry_at.is_some());
+        assert!(controller.bootstrap().unwrap().has_token);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable HTTPS account"]
+    async fn onboarding_live_connect_recover_and_revoke() {
+        let origin = std::env::var("SQUELCH_TEST_ORIGIN").unwrap();
+        let username = std::env::var("SQUELCH_TEST_OWNER").unwrap();
+        let password = std::env::var("SQUELCH_TEST_PASSWORD").unwrap();
+        let mut controller = Controller::with_store(
+            Config {
+                instance_url: Some(origin.clone()),
+            },
+            Box::new(EphemeralStore::default()),
+            false,
+        );
+        let result = controller
+            .command(json!({
+                "type":"login", "expected_origin":origin, "username":username, "password":password
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result["ok"], true);
+        assert!(result.get("token").is_none());
+        assert!(controller.bootstrap().unwrap().has_token);
+        controller.connect(false).await.unwrap();
+        assert!(controller.session.is_some());
+        controller.lost_transport().await;
+        assert!(controller.retry_at.is_some());
+        assert!(controller.bootstrap().unwrap().has_token);
+        controller.connect(false).await.unwrap();
+        assert!(controller.session.is_some());
+        let token = controller.current_token().unwrap();
+        let response = api(
+            &origin,
+            Method::POST,
+            "/api/v1/auth/logout",
+            Some(&token),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(response.status().is_success());
+        controller.connect(false).await.unwrap();
+        assert!(!controller.bootstrap().unwrap().has_token);
+        assert!(controller.session.is_none());
+        assert!(controller.retry_at.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable HTTPS endpoint and an invalid-certificate endpoint"]
+    async fn onboarding_live_health_classification() {
+        let trusted = std::env::var("SQUELCH_TEST_ORIGIN").unwrap();
+        let invalid = std::env::var("SQUELCH_TEST_BAD_TLS_ORIGIN").unwrap();
+        health_check(&trusted)
+            .await
+            .expect("trusted endpoint health");
+        let error = health_check(&invalid)
+            .await
+            .expect_err("invalid certificate must fail");
+        assert_eq!(transport_issue(&error), "tls_failure");
+    }
+
+    #[test]
+    fn onboarding_binds_origin_and_validates_invite() {
+        let origin = "https://one.example";
+        let command = json!({"expected_origin":origin,"invite_token":"abc_-123"});
+        assert_eq!(bound_origin(Some(origin), &command).unwrap(), origin);
+        assert_eq!(invite_token(&command).unwrap(), "abc_-123");
+        assert_eq!(
+            transport_issue(&bound_origin(Some("https://two.example"), &command).unwrap_err()),
+            "instance_changed"
+        );
+        for token in ["", "../secret", "a/b", "%61", "a?b", "é"] {
+            assert_eq!(
+                transport_issue(&invite_token(&json!({"invite_token":token})).unwrap_err()),
+                "invalid_invite"
+            );
+        }
+        assert_eq!(
+            transport_issue(&anyhow::anyhow!("https://secret.example/invite/private")),
+            "request_failed"
+        );
+        assert_eq!(
+            transport_issue(&anyhow::Error::new(rustls::Error::General(
+                "certificate".into()
+            ))),
+            "tls_failure"
+        );
+    }
+
+    #[test]
+    fn nested_connector_tls_errors_are_fatal() {
+        let error = std::io::Error::other(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::General("certificate".into()),
+        ));
+        assert_eq!(transport_issue(&anyhow::Error::new(error)), "tls_failure");
+        let unreachable = std::io::Error::other("disconnected");
+        assert_ne!(
+            transport_issue(&anyhow::Error::new(unreachable)),
+            "tls_failure"
+        );
+    }
+
     #[test]
     fn auth_request_bodies_only_include_known_fields() {
         let cmd = json!({"username":"ada","password":"password","signup_code":"code",
@@ -706,7 +994,7 @@ mod tests {
         assert_eq!(
             register_body(&json!({"username":"ada","password":"password","invite_token":"invite"}))
                 .unwrap(),
-            json!({"username":"ada","password":"password","device_label":"Roomchord Desktop","invite_token":"invite"})
+            json!({"username":"ada","password":"password","device_label":"Squelch Desktop","invite_token":"invite"})
         );
         assert!(login_body(&json!({"username":"ada"})).is_err());
         assert!(
@@ -839,7 +1127,7 @@ mod tests {
             Some(&json!({})),
         )
         .unwrap();
-        assert_eq!(req.headers()["X-Roomchord-Client"], "native");
+        assert_eq!(req.headers()["X-Squelch-Client"], "native");
         assert_eq!(req.headers()["Authorization"], "Bearer secret");
         assert!(
             request(

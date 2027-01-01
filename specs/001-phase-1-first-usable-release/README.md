@@ -13,7 +13,7 @@ tags:
 
 ## Overview
 
-The planning docs use "phase one" for everything except the phase-two items (AI agents, E2EE). That is too broad to plan or ship as one unit. This umbrella spec narrows **Phase 1** to the first usable release: a small group of friends uses roomchord for **text chat** on one self-hosted instance, from a browser or the Linux desktop app.
+The planning docs use "phase one" for everything except the phase-two items (AI agents, E2EE). That is too broad to plan or ship as one unit. This umbrella spec narrows **Phase 1** to the first usable release: a small group of friends uses Squelch for **text chat** on one self-hosted instance, from a browser or the Linux desktop app.
 
 Builds on the completed bootstrap, transport experiments and first `#general` messaging slice (see the validation record in [docs/roadmap.md](../../docs/roadmap.md)). Accepted decisions in [docs/decisions.md](../../docs/decisions.md) remain binding.
 
@@ -29,6 +29,7 @@ Builds on the completed bootstrap, transport experiments and first `#general` me
 | [007](../007-read-state/) | Read state and unread indicators |
 | [008](../008-linux-tauri-client/) | Packaged Linux Tauri client using the native Rust transport |
 | [009](../009-moq-media-validation-spike/) | Parallel, non-blocking moq.dev media validation |
+| [011](../011-desktop-alpha-experience/) | Proposed first end-user desktop UI/UX pass and Astra handoff |
 
 Specs 002–008 gate the release. Spec 009 runs in parallel to retire the media risk early; its outcome does not block Phase 1.
 
@@ -57,5 +58,5 @@ Voice/video/screen sharing; friends, blocking and presence beyond what DMs stric
 
 ## Open decisions (needed during Phase 1)
 
-- Project name and license (required before public release).
+- Open-source license (required before public release).
 - Crate layout for protocol, client core and Tauri code.

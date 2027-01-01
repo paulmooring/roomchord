@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ActionKind, AuthResult, BootstrapState, CommandPayload, CoreBridge, LoginCredentials, RegisterCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
+import type { ActionKind, AuthResult, BootstrapState, CommandPayload, CoreBridge, LoginCredentials, LogoutResult, RegisterCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
 import { HttpError } from "./wasm";
 
 export function getBootstrapState(): Promise<BootstrapState> {
@@ -24,16 +24,24 @@ export function clearInstance(): Promise<BootstrapState> {
   return dispatch({ type: "clear_instance" });
 }
 
-export function login(creds: LoginCredentials): Promise<AuthResult> {
-  return dispatch({ ...creds, type: "login" });
+export function login(creds: LoginCredentials, expectedOrigin: string): Promise<AuthResult> {
+  return dispatch({ ...creds, expected_origin: expectedOrigin, type: "login" });
 }
 
-export function register(creds: RegisterCredentials): Promise<AuthResult> {
-  return dispatch({ ...creds, type: "register" });
+export function register(creds: RegisterCredentials, expectedOrigin: string): Promise<AuthResult> {
+  return dispatch({ ...creds, expected_origin: expectedOrigin, type: "register" });
 }
 
-export function logout(): Promise<boolean> {
+export function logout(): Promise<LogoutResult> {
   return dispatch({ type: "logout" });
+}
+
+export async function acceptInvitation(inviteToken: string, expectedOrigin: string): Promise<{status: string}> {
+  const response = await dispatch<{ status: number; body: { status: string; code?: string } }>({
+    type: "accept_invitation", invite_token: inviteToken, expected_origin: expectedOrigin
+  });
+  if (response.status < 200 || response.status >= 300) throw new HttpError(response.status, response.body?.code ?? "");
+  return response.body;
 }
 
 export async function nativeApi<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {

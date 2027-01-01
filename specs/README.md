@@ -1,6 +1,10 @@
 # Specs
 
-This directory contains [LeanSpec](https://leanspec.dev) specifications for roomchord. Specs track planned implementation work; [docs/decisions.md](../docs/decisions.md) remains authoritative for accepted decisions.
+This directory contains [LeanSpec](https://leanspec.dev) specifications for Squelch. Specs track planned implementation work; [docs/decisions.md](../docs/decisions.md) remains authoritative for accepted decisions.
+
+## Desktop alpha
+
+[Implementation sequence and dependencies for 012–020](011-desktop-alpha-experience/#implementation-sequence) · [Graphite design handoff](../docs/design/graphite/Graphite-review.md) · [Library checks](012-graphite-foundations/VALIDATION.md)
 
 ## Quick Start
 

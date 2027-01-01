@@ -4,13 +4,13 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
-const origin = process.env.ROOMCHORD_TEST_ORIGIN;
-const ownerName = process.env.ROOMCHORD_TEST_OWNER;
-const ownerPassword = process.env.ROOMCHORD_TEST_PASSWORD;
-const signupCodes = (process.env.ROOMCHORD_TEST_SIGNUP_CODES || "").split(",");
-const args = process.env.ROOMCHORD_TEST_WSS === "1" ? ["--disable-quic", "--disable-http2"] : [];
+const origin = process.env.SQUELCH_TEST_ORIGIN;
+const ownerName = process.env.SQUELCH_TEST_OWNER;
+const ownerPassword = process.env.SQUELCH_TEST_PASSWORD;
+const signupCodes = (process.env.SQUELCH_TEST_SIGNUP_CODES || "").split(",");
+const args = process.env.SQUELCH_TEST_WSS === "1" ? ["--disable-quic", "--disable-http2"] : [];
 // Opt-in diagnostics for a browser whose HTTP/2 WebSocket CONNECT gets 405.
-if (process.env.ROOMCHORD_TEST_HTTP1 === "1") args.push("--disable-http2");
+if (process.env.SQUELCH_TEST_HTTP1 === "1") args.push("--disable-http2");
 const browser = await chromium.launch({ channel: "chromium", args });
 console.log("Chromium", browser.version());
 const transports = new Set();
@@ -243,7 +243,15 @@ try {
   await visible(status(visitor, "Invalid invitation"));
   await visitor.goto(origin + "/invite/invalid/extra");
   await visible(status(visitor, "Invalid invitation"));
-  console.log("PASS: invite filtering, revocation between preview and redemption");
+  await openInvites(owner);
+  await owner.getByLabel("Expiry in seconds (optional)").fill("1");
+  const expiring = await link(owner);
+  await owner.getByLabel("Expiry in seconds (optional)").fill("");
+  // Let the server-side one-second expiration elapse before opening the link.
+  await new Promise(resolve => setTimeout(resolve, 1250));
+  await visitor.goto(expiring);
+  await visible(status(visitor, "Invalid invitation"));
+  console.log("PASS: invite filtering, expiry, revocation between preview and redemption");
 
   stage = "immediate membership";
   const waitingName = "waiting" + suffix;
@@ -259,6 +267,12 @@ try {
   const immediate = await page();
   await register(immediate, await link(owner), immediateName);
   await visible(chat(immediate));
+  await rejected.goto(await link(owner));
+  await visible(button(rejected, "Accept invitation"));
+  await hidden(chat(rejected));
+  await button(rejected, "Accept invitation").click();
+  await visible(chat(rejected));
+  console.log("PASS: rejected account accepted a fresh invitation");
 
   const existingName = "existing" + suffix;
   const existingPassword = freshPassword();
@@ -324,8 +338,8 @@ try {
   console.log("PASS: hierarchy, removal/rejoin, transfer, leave and sign-out");
   stage = "transport observation";
   assert.ok(transports.size > 0);
-  if (process.env.ROOMCHORD_TEST_WSS === "1") assert.ok(transports.has("WSS"));
-  else if (process.env.ROOMCHORD_TEST_REQUIRE_WT === "1") assert.ok(transports.has("WebTransport") && !transports.has("WSS"));
+  if (process.env.SQUELCH_TEST_WSS === "1") assert.ok(transports.has("WSS"));
+  else if (process.env.SQUELCH_TEST_REQUIRE_WT === "1") assert.ok(transports.has("WebTransport") && !transports.has("WSS"));
 } catch {
   // Playwright errors may contain current URLs or form values. Keep them private.
   console.log("FAIL:", stage);

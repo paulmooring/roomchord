@@ -36,9 +36,9 @@ Parent: [README](./README.md) · Decision 026
 | `POST /reset` | reset code | Takes username, code and new password. Returns no session; the user logs in afterwards. |
 | `POST /connect-ticket` | session | Returns `{ticket, expires_in}`. |
 
-- **Token delivery**: native clients send `Authorization: Bearer <token>` and receive the token in the response body. Browsers (`X-Roomchord-Client: web`) get it only as an `rc_session` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/api`), never in the body.
-- **One credential per request**: `X-Roomchord-Client: web` requests must use the cookie and must not carry `Authorization`; `native` requests must use the bearer token and must not carry `rc_session`. A request with both, or the wrong one for its client type, gets `400 ambiguous_credentials` and is not authenticated.
-- **CSRF**: every state-changing endpoint requires `X-Roomchord-Client` (`web` or `native`). Browsers can't send a custom header cross-site without a CORS preflight, and the server allows no cross-origin requests. Together with `SameSite=Strict`, this covers CSRF. Tests keep this policy pinned.
+- **Token delivery**: native clients send `Authorization: Bearer <token>` and receive the token in the response body. Browsers (`X-Squelch-Client: web`) get it only as an `rc_session` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/api`), never in the body.
+- **One credential per request**: `X-Squelch-Client: web` requests must use the cookie and must not carry `Authorization`; `native` requests must use the bearer token and must not carry `rc_session`. A request with both, or the wrong one for its client type, gets `400 ambiguous_credentials` and is not authenticated.
+- **CSRF**: every state-changing endpoint requires `X-Squelch-Client` (`web` or `native`). Browsers can't send a custom header cross-site without a CORS preflight, and the server allows no cross-origin requests. Together with `SameSite=Strict`, this covers CSRF. Tests keep this policy pinned.
 - The web app is served by the instance itself, so the cookie is first-party. Third-party web clients would use bearer tokens.
 
 ## Password changes and reset
@@ -83,9 +83,9 @@ The operator CLI is a separate process, so revocation must cross processes. Post
 
 ## Operator CLI
 
-- `roomchord admin create-owner <username>`: prompts for a password on a TTY, or reads it from stdin with `--password-stdin`. Fails if an owner already exists.
-- `roomchord admin signup-code [--expires 7d]`: prints a code once.
-- `roomchord admin reset-password <username>`: prints a reset code once, invalidates earlier reset codes, and revokes all of that account's sessions (with `NOTIFY`).
+- `server admin create-owner <username>`: prompts for a password on a TTY, or reads it from stdin with `--password-stdin`. Fails if an owner already exists.
+- `server admin signup-code [--expires 7d]`: prints a code once.
+- `server admin reset-password <username>`: prints a reset code once, invalidates earlier reset codes, and revokes all of that account's sessions (with `NOTIFY`).
 - The CLI never changes community, conversation or permission state. If a later CLI command does, it must use the same NOTIFY mechanism.
 - Remove the old device-token provisioning command. No compatibility is needed, because nothing has been released.
 

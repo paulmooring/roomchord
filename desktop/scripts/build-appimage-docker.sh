@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-image="${ROOMCHORD_RUST_IMAGE:-rust:1.100.1-bookworm}"
+image="${SQUELCH_RUST_IMAGE:-rust:1.100.1-bookworm}"
 
 if [[ ! -f "$repo_root/web/dist/index.html" ]]; then
   echo 'Missing web/dist/index.html. Build the frontend on the host first:' >&2
@@ -15,7 +15,7 @@ echo "Building Linux AppImage using $image"
 docker run --rm \
   --mount "type=bind,source=$repo_root,target=/work" \
   --workdir /work \
-  --env CARGO_TARGET_DIR=/tmp/roomchord-target \
+  --env CARGO_TARGET_DIR=/tmp/squelch-target \
   --env APPIMAGE_EXTRACT_AND_RUN=1 \
   "$image" bash -euo pipefail -c '
     echo "Installing Linux build dependencies"

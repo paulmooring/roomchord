@@ -477,7 +477,7 @@ async fn run_session(
             session_id: session.id,
             account_id: session.account_id,
             server: Peer {
-                name: "roomchord".into(),
+                name: "squelch".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             limits: Limits::default(),
@@ -3676,7 +3676,7 @@ mod tests {
                 .method("POST")
                 .uri(path)
                 .header("host", "localhost")
-                .header("x-roomchord-client", "native");
+                .header("x-squelch-client", "native");
             if !secret.is_empty() {
                 builder = builder.header("authorization", format!("Bearer {secret}"));
             }

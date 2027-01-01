@@ -499,7 +499,7 @@ mod tests {
             .method("POST")
             .uri("/api/v1/auth/login")
             .header("host", "localhost")
-            .header("x-roomchord-client", "web")
+            .header("x-squelch-client", "web")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Full::new(Bytes::from(
                 serde_json::json!({"username":"Ada","password":password,"device_label":"TLS test"})
@@ -518,7 +518,7 @@ mod tests {
             .method("POST")
             .uri("/api/v1/auth/connect-ticket")
             .header("host", "localhost")
-            .header("x-roomchord-client", "web")
+            .header("x-squelch-client", "web")
             .header(header::COOKIE, cookie)
             .body(Full::new(Bytes::new()))?;
         let response = client.send_request(ticket_request).await?;
@@ -556,7 +556,7 @@ mod tests {
                 .uri(path)
                 .header("host", "untrusted.example");
             if let Some((kind, secret)) = credential {
-                builder = builder.header("x-roomchord-client", kind);
+                builder = builder.header("x-squelch-client", kind);
                 if kind == "web" {
                     builder = builder.header(header::COOKIE, secret);
                 } else if !secret.is_empty() {

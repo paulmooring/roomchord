@@ -11,17 +11,17 @@ pub struct SecretServiceStore;
 
 impl TokenStore for SecretServiceStore {
     fn get(&self, instance_url: &str) -> Result<Option<String>> {
-        match keyring::Entry::new("roomchord", instance_url)?.get_password() {
+        match keyring::Entry::new("squelch", instance_url)?.get_password() {
             Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
     fn set(&mut self, instance_url: &str, token: &str) -> Result<()> {
-        Ok(keyring::Entry::new("roomchord", instance_url)?.set_password(token)?)
+        Ok(keyring::Entry::new("squelch", instance_url)?.set_password(token)?)
     }
     fn delete(&mut self, instance_url: &str) -> Result<()> {
-        match keyring::Entry::new("roomchord", instance_url)?.delete_credential() {
+        match keyring::Entry::new("squelch", instance_url)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.into()),
         }

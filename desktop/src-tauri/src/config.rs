@@ -14,8 +14,7 @@ pub struct Config {
 }
 
 pub fn allow_insecure_loopback() -> bool {
-    cfg!(debug_assertions)
-        || std::env::var("ROOMCHORD_ALLOW_INSECURE_LOOPBACK").as_deref() == Ok("1")
+    cfg!(debug_assertions) || std::env::var("SQUELCH_ALLOW_INSECURE_LOOPBACK").as_deref() == Ok("1")
 }
 
 pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Result<String> {
@@ -24,7 +23,9 @@ pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Resul
     let authority = authority_and_path.split('/').next().unwrap_or("");
     ensure!(!authority.is_empty(), "missing instance host");
     ensure!(
-        !raw.contains('\\') && !raw.chars().any(char::is_control),
+        !raw.contains('\\')
+            && !raw.contains('%')
+            && !raw.chars().any(|c| c.is_control() || c.is_whitespace()),
         "invalid instance URL"
     );
     let url = Url::parse(raw).context("invalid instance URL")?;
@@ -38,7 +39,7 @@ pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Resul
         "query and fragment are forbidden"
     );
     ensure!(
-        url.path().trim_matches('/').is_empty(),
+        authority_and_path == authority || authority_and_path == format!("{authority}/"),
         "instance URL must be an origin"
     );
     ensure!(
@@ -66,8 +67,8 @@ fn resolve_config_path(
         Platform::Linux => xdg
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| home.join(".config"))
-            .join("roomchord/config.json"),
-        Platform::Macos => config_dir.join("gg.pwm.roomchord/config.json"),
+            .join("squelch/config.json"),
+        Platform::Macos => config_dir.join("gg.pwm.squelch/config.json"),
     }
 }
 
@@ -146,7 +147,7 @@ mod tests {
     #[test]
     fn normalize() {
         assert_eq!(
-            normalize_instance_url(" https://EXAMPLE.com/// ", false).unwrap(),
+            normalize_instance_url(" https://EXAMPLE.com/ ", false).unwrap(),
             "https://example.com"
         );
         assert_eq!(
@@ -161,6 +162,9 @@ mod tests {
             "https://example.com/?x",
             "https://example.com/#x",
             "https://example.com/path",
+            "https://example.com///",
+            "https://example.com/path/..",
+            "https://example.com/%2e",
         ] {
             assert!(normalize_instance_url(raw, false).is_err(), "{raw}");
         }
@@ -177,7 +181,7 @@ mod tests {
                 home,
                 &config_dir,
             ),
-            config_dir.join("gg.pwm.roomchord/config.json")
+            config_dir.join("gg.pwm.squelch/config.json")
         );
     }
 
@@ -190,7 +194,7 @@ mod tests {
                 Path::new("/home/example"),
                 Path::new("/unused"),
             ),
-            PathBuf::from("/custom/roomchord/config.json")
+            PathBuf::from("/custom/squelch/config.json")
         );
     }
 
@@ -203,7 +207,7 @@ mod tests {
                 Path::new("/home/example"),
                 Path::new("/unused"),
             ),
-            PathBuf::from("/home/example/.config/roomchord/config.json")
+            PathBuf::from("/home/example/.config/squelch/config.json")
         );
     }
 
@@ -216,7 +220,7 @@ mod tests {
                 Path::new("/home/example"),
                 Path::new("/unused"),
             ),
-            PathBuf::from("/home/example/.config/roomchord/config.json")
+            PathBuf::from("/home/example/.config/squelch/config.json")
         );
     }
 

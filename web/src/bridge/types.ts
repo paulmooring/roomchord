@@ -35,6 +35,8 @@ export type ViewState = {
   roles: { id: string; name: string; system_kind?: string; community_id: string }[];
   role_scopes: { role_id: string; scope_type: string; scope_id: string; permissions: string[] }[];
   error: string;
+  connection_issue?: string | null;
+  ephemeral?: boolean;
 };
 
 export type Participant = { account_id: string; display_name: string };
@@ -64,7 +66,8 @@ export type Command = (payload: CommandPayload) => boolean | Promise<boolean>;
 
 export type ViewListener = (view: ViewState) => void;
 export type SessionLostListener = () => void;
-export type BootstrapState = { instance_url: string | null; has_token: boolean; ephemeral: boolean };
+export type BootstrapState = { instance_url: string | null; has_token: boolean; ephemeral: boolean; allow_insecure_loopback?: boolean };
+export type LogoutResult = { local_cleared: boolean; server_revoked: boolean };
 export type LoginCredentials = { username: string; password: string; device_label?: string };
 export type RegisterCredentials = LoginCredentials & { signup_code?: string; invite_token?: string };
 export type AuthResult = { ok: boolean; status?: number; code?: string; has_token?: boolean; ephemeral?: boolean };

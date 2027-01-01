@@ -1,4 +1,4 @@
-# Disposable PostgreSQL for the Roomchord test suite.
+# Disposable PostgreSQL for the Squelch test suite.
 #
 # Usage:
 #   docker compose -f compose.test.yaml up -d   # start postgres

@@ -1,4 +1,4 @@
-"""Roomchord test and deploy tasks.
+"""Squelch test and deploy tasks.
 
 Run with:  uv run invoke <task>
 
@@ -17,7 +17,7 @@ from typing import Optional
 from invoke import task
 
 COMPOSE_TEST = "compose.test.yaml"
-COMPOSE_PROJECT = "roomchord-test"
+COMPOSE_PROJECT = "squelch-test"
 TEST_DB_HOST = "127.0.0.1"
 TEST_DB_PORT = 5433
 TEST_DB_URL = "postgres://chat:chat@127.0.0.1:5433/chat"
@@ -96,13 +96,13 @@ def test_transport(ctx):
 
 
 @task
-def image(ctx, tag="roomchord:latest"):
+def image(ctx, tag="squelch:latest"):
     """Build the production server image from the checked commit."""
     _sh(f"docker build -t {tag} .")
 
 
 @task
-def publish(ctx, tag="roomchord:latest", registry=""):
+def publish(ctx, tag="squelch:latest", registry=""):
     """Build and push the production image, printing the digest-pinned ref."""
     ref = f"{registry}/{tag}" if registry else tag
     _sh(f"docker build -t {ref} .")
@@ -111,14 +111,14 @@ def publish(ctx, tag="roomchord:latest", registry=""):
 
 
 @task
-def smoke(ctx, tag="roomchord:latest"):
+def smoke(ctx, tag="squelch:latest"):
     """Run the image and hit /health to sanity-check startup."""
-    _sh(f"docker run --rm --name roomchord-smoke -d -p 127.0.0.1:3000:3000 {tag}")
+    _sh(f"docker run --rm --name squelch-smoke -d -p 127.0.0.1:3000:3000 {tag}")
     try:
         _wait_for_port(3000)
         _sh("curl -sf -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:3000/health")
     finally:
-        _sh("docker rm -f roomchord-smoke", echo=False)
+        _sh("docker rm -f squelch-smoke", echo=False)
 
 
 def _wait_for_port(port: int, timeout: float = 30.0) -> None:

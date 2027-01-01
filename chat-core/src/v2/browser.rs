@@ -127,7 +127,7 @@ impl BrowserClient {
             versions: vec![VERSION],
             ticket,
             client: Peer {
-                name: "roomchord web".into(),
+                name: "squelch web".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
             },
         })

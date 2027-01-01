@@ -1,4 +1,4 @@
-# .dockerignore for the Roomchord production image
+# .dockerignore for the Squelch production image
 target/
 **/node_modules/
 **/dist/

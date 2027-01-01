@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
-const origin = process.env.ROOMCHORD_TEST_ORIGIN ?? "http://127.0.0.1:4173";
+const origin = process.env.SQUELCH_TEST_ORIGIN ?? "http://127.0.0.1:4173";
 const id = n => `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 const [actor, community, role, a, b, thread, snapshot] = Array.from({ length: 7 }, (_, i) => id(i + 1));
 const messages = (conversation, count, start) => Array.from({ length: count }, (_, i) => ({
@@ -136,28 +136,25 @@ try {
 
   await page.setViewportSize({ width: 390, height: 450 });
   const mobileTopic = page.getByTitle("Mobile topic", { exact: true });
-  await mobileTopic.click();
-  await reply.waitFor();
-  assert.ok(await reply.evaluate(el => el.getBoundingClientRect().top >= window.innerHeight),
-    "the thread reply must start below the viewport");
-  // Closing without scrolling would flush any incorrectly queued read.
-  await button("Close thread").evaluate(el => el.click());
-  assert.deepEqual(reads, [[a, 20], [thread, 1]], "opening an offscreen thread must not mark it read");
-
-  await mobileTopic.click();
-  await reply.waitFor();
-  assert.ok(await reply.evaluate(el => el.getBoundingClientRect().top >= window.innerHeight));
   await page.evaluate(() => { globalThis.delayReadTimers = false; });
-  await page.waitForTimeout(700);
-  assert.deepEqual(reads, [[a, 20], [thread, 1]], "offscreen reply must remain unread");
+  await mobileTopic.click();
+  await reply.waitFor();
+  assert.equal(await page.locator(".conversation-slot").evaluate(el => el.hidden && el.inert), true,
+    "the compact thread must hide and disable the parent pane");
+  await threadTimeline.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event("scroll"));
+  });
   await reply.evaluate(el => el.scrollIntoView({ block: "center" }));
   assert.ok(await reply.evaluate(el => {
     const rect = el.getBoundingClientRect();
-    return rect.top >= 0 && rect.bottom <= (window.visualViewport?.height ?? window.innerHeight);
-  }), "the reply must fit inside the viewport after scrolling");
+    const clip = el.closest(".timeline").getBoundingClientRect();
+    return rect.bottom <= Math.min(clip.bottom, window.innerHeight) && rect.bottom > Math.max(clip.top, 0);
+  }), "the compact thread reply must reach its visible timeline bottom");
   await waitForRead(mobileRead);
   await button("Close thread").click();
   assert.deepEqual(reads, [[a, 20], [thread, 1], [mobileThread, 1]]);
+  assert.equal(await page.locator(".conversation-slot").evaluate(el => el.hidden || el.inert), false);
 
   await page.getByTitle("Tall topic", { exact: true }).click();
   await reply.waitFor();

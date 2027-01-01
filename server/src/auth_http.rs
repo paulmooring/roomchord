@@ -185,7 +185,7 @@ enum ClientKind {
 
 fn client_kind(headers: &HeaderMap) -> Result<ClientKind, ApiError> {
     let value = headers
-        .get("x-roomchord-client")
+        .get("x-squelch-client")
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "invalid_client"))?;
     match value {

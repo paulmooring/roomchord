@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Multi-stage production image for the Roomchord server.
+# Multi-stage production image for the Squelch server.
 #
-#   docker build -t ghcr.io/paulmooring/roomchord:$(git rev-parse --short HEAD) .
+#   docker build -t squelch:$(git rev-parse --short HEAD) .
 #
 # Stages:
 #   builder    - Rust toolchain: builds the server binary and the WASM core

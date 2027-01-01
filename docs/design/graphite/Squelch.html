@@ -1,0 +1,825 @@
+<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Squelch · Graphite prototype</title><style>
+*{box-sizing:border-box}body{margin:0;--bg:#15181d;--nav:#101216;--surface:#1e2229;--edge:#2b3038;--text:#e8ebef;--sub:#a2abb9;--muted:#939eae;--accent:#16ee98;--sel:#14372d;--mono:Menlo,monospace;--gap:26px;color:var(--text);background:var(--bg);font:15px -apple-system,BlinkMacSystemFont,Arial,sans-serif;letter-spacing:.02px}
+.mac,.row,header,.item,.topic,.tools,.person,.reply,.date,.input,.account,.actions,.group,.brand,.foot,.threadtitle{display:flex;align-items:center}
+.mac{justify-content:center;height:36px;font:600 13px -apple-system,BlinkMacSystemFont,Arial;color:var(--sub);background:var(--surface);border-bottom:1px solid var(--edge);position:relative}.mac:before{position:absolute;left:16px;content:'';width:12px;height:12px;border-radius:100%;background:#ff6058;box-shadow:20px 0 #ffbd44,40px 0 #28ca42}
+main{height:calc(100vh - 36px);display:grid;grid-template-columns:clamp(226px,18vw,262px) 1fr clamp(308px,26.5vw,390px)}
+aside,section{display:flex;flex-direction:column;min-width:0;min-height:0}
+aside{background:var(--nav);border-right:1px solid var(--edge);position:relative}
+.brand,header{height:66px;flex:none;border-bottom:1px solid var(--edge);padding:0 var(--gap);gap:12px}
+.brand{padding:0 19px;gap:8px}
+.logo,.word{background:none no-repeat;filter:brightness(1.14) contrast(1.17);mix-blend-mode:screen}
+.logo{width:34px;height:34px;background-size:204px auto;background-position:-34.4px -38.4px}
+.word{width:119px;height:22px;background-size:414px auto;background-position:-45px -157px}
+svg{flex:none;vertical-align:middle}
+.push{margin-left:auto}
+nav{padding:0 13px}
+.topic{padding:20px 8px 10px;gap:8px;font-weight:650;font-size:16px}
+small,.sub{color:var(--sub);font-weight:400}
+.topic small{display:block;margin-top:5px;font-size:12px}
+.group{font:600 11px var(--mono);letter-spacing:1.1px;text-transform:uppercase;margin:23px 8px 8px;gap:6px;color:var(--sub)}
+.item{font-size:14px;gap:11px;height:36px;padding:0 11px;color:#b7bfca;border-radius:6px;margin:2px 0}
+.item>svg{color:#8794a4}.item.current{background:var(--sel);color:var(--accent);font-weight:600;box-shadow:inset 3px 0 var(--accent)}.current>svg{color:inherit}
+.unread{color:#fff;font-weight:600}.badge{background:#e0e5ef;color:#1a2228;text-align:center;border-radius:6px;min-width:20px;font:600 11px/19px var(--mono)}
+.account{margin-top:auto;gap:11px;padding:17px 19px;border-top:1px solid var(--edge);font-size:14px;font-weight:600}
+.account small{display:flex;align-items:center;gap:5px;font-size:12px;margin-top:4px}
+.account small:before{content:'';width:6px;height:6px;border-radius:50%;background:#16ee98}
+.avatar{display:grid;place-items:center;flex:none;background:var(--back);width:36px;height:36px;border-radius:8px;color:var(--ink);font-weight:650}
+.avatar svg{width:78%;height:78%}.item .avatar{width:23px;height:23px;border-radius:5px}.item:has(.avatar){height:39px}
+header{font-size:19px;font-weight:650}.hash{color:var(--muted)}.tools{gap:21px;color:var(--sub);font-size:13px}.tools span{display:flex;gap:6px;align-items:center}
+.stream{flex:1;min-height:0;overflow:hidden;padding:0 var(--gap);display:flex;flex-direction:column;justify-content:space-evenly;gap:12px}
+.date{gap:13px;flex:none;color:var(--muted);font:11px var(--mono);margin:5px 0}.date:after,.date:before{content:'';height:1px;flex:1;background:var(--edge)}.date.new{color:var(--accent)}.date.new:after,.date.new:before{background:var(--accent);opacity:.45}
+article{display:flex;gap:13px;align-items:flex-start;position:relative;flex:none}
+.person{gap:10px;margin-bottom:5px;font-weight:600;color:var(--ink);font-size:14px}
+time{font:11px var(--mono);color:var(--muted)}
+p{margin:0;font-size:15px;line-height:1.49;color:#d9dee6;max-width:74ch}
+em{font-size:12px;font-style:normal;color:var(--muted)}
+.reply{gap:7px;color:var(--accent);font-size:13px;font-weight:600;margin-top:10px}.reply small{font-size:12px}
+footer{padding:14px var(--gap) 16px}
+.input{padding:12px 13px 12px 17px;border-radius:10px;border:1px solid #424a55;background:var(--surface);color:var(--sub);font-size:14px;gap:10px;min-height:58px}
+.input.focus{border-color:var(--accent);box-shadow:0 0 0 2px #18e89612;color:var(--text)}
+.send{display:grid;place-items:center;width:34px;height:34px;background:#333943;color:#9ba6b5;border-radius:7px;flex:none}
+.focus .send{background:#16ee98;color:#10271f}.foot{font-size:11px;color:var(--muted);margin-top:9px;gap:6px;justify-content:end}
+.thread{--gap:20px;background:#181c22;border-left:1px solid var(--edge)}
+.thread header{font-size:16px}.thread .stream{justify-content:start;gap:23px;padding-top:24px}
+.thread p{font-size:14px}.thread .avatar{width:30px;height:30px}.thread article{gap:10px}
+.thread .date:before{display:none}.threadtitle{font-size:17px;font-weight:600}.threadtitle small{font-size:12px}
+.thread .input{font-size:14px;min-height:96px;align-items:start;position:relative}.thread .send{position:absolute;bottom:10px;right:10px}
+canvas{width:100%;flex:1;min-height:0;height:0;display:block}.logo{background:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIiB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCI+PGcgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDBlZjg5IiBzdHJva2Utd2lkdGg9IjYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik0wIDQ0SDE2UTE5IDQ0IDIxIDM5TDM2IDRRMzcgMSAzOCA0TDU0IDQ0SDU5TDY5IDI0UTcwIDIyIDcxIDI0TDc4IDQwUTgwIDQ0IDg0IDQ0SDEwMCIvPjxwYXRoIHRyYW5zZm9ybT0icm90YXRlKDE4MCA1MCA1MCkiIGQ9Ik0wIDQ0SDE2UTE5IDQ0IDIxIDM5TDM2IDRRMzcgMSAzOCA0TDU0IDQ0SDU5TDY5IDI0UTcwIDIyIDcxIDI0TDc4IDQwUTgwIDQ0IDg0IDQ0SDEwMCIvPjwvZz48L3N2Zz4=) no-repeat center / contain!important;mix-blend-mode:normal!important;filter:none!important}
+.word{background:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzNjEgNTciIHdpZHRoPSIzNjEiIGhlaWdodD0iNTciPjxnIGZpbGw9IiNmMmY1ZjciIGZpbGwtcnVsZT0iZXZlbm9kZCI+CjxwYXRoIGQ9Ik00NSAwSDEzUTAgMCAwIDE0VjE3UTAgMjkgMTMgMjlIMzFRMzUgMjkgMzUgMzRRMzUgMzkgMzEgMzlIMVY1MEgzNFE0NyA1MCA0NyAzNlYzM1E0NyAxOSAzNCAxOUgxNlExMiAxOSAxMiAxNVExMiAxMSAxNiAxMUg0NVoiLz4KPHBhdGggZD0iTTY2IDBIODhRMTAxIDAgMTAxIDE0VjM2UTEwMSA0MyA5NyA0NkwxMDMgNTdIODlMODUgNTBINjZRNTMgNTAgNTMgMzZWMTRRNTMgMCA2NiAwWk03MCAxMVE2NSAxMSA2NSAxN1YzM1E2NSAzOSA3MCAzOUg3OUw3NCAzMEg4N0w4OSAzNFYxN1E4OSAxMSA4NCAxMVoiLz4KPHBhdGggZD0iTTEwOCAwSDEyMFYzM1ExMjAgMzkgMTI2IDM5SDEzOFExNDQgMzkgMTQ0IDMzVjBIMTU2VjM2UTE1NiA1MCAxNDEgNTBIMTIzUTEwOCA1MCAxMDggMzZaIi8+CjxwYXRoIGQ9Ik0xNjQgMTFRMTY0IDAgMTc3IDBIMjA3VjExWk0xNjQgMjBIMjA3VjMwSDE3NlYzNFExNzYgMzkgMTgxIDM5SDIwN1Y1MEgxNzdRMTY0IDUwIDE2NCAzN1oiLz4KPHBhdGggZD0iTTIxNSAwSDIyN1YzM1EyMjcgMzkgMjMzIDM5SDI1NlY1MEgyMjlRMjE1IDUwIDIxNSAzNloiLz4KPHBhdGggZD0iTTMwNiAwSDI3NVEyNjIgMCAyNjIgMTRWMzZRMjYyIDUwIDI3NSA1MEgzMDZWMzlIMjgwUTI3NCAzOSAyNzQgMzNWMTdRMjc0IDExIDI4MCAxMUgzMDZaIi8+CjxwYXRoIGQ9Ik0zMTQgMEgzMjZWMTlIMzQ5VjBIMzYxVjUwSDM0OVYzMEgzMjZWNTBIMzE0WiIvPjwvZz48L3N2Zz4=) no-repeat center / contain!important;mix-blend-mode:normal!important;filter:none!important}
+
+:root{color-scheme:dark}
+body{--gap:clamp(22px,2.3vw,40px);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;border-radius:7px}
+button:hover{color:var(--accent);background:#ffffff09}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{cursor:default;opacity:.52}
+.demo{position:absolute;right:12px;top:4px;padding:6px 10px;font-size:12px;font-weight:500}
+main{grid-template-columns:clamp(246px,19vw,278px) minmax(0,1fr)}
+main.split{grid-template-columns:clamp(232px,18vw,270px) minmax(0,1fr) clamp(324px,27vw,410px)}
+main.folded{grid-template-columns:minmax(0,1fr)}
+main.folded.split{grid-template-columns:minmax(0,1fr) clamp(324px,30vw,410px)}
+.folded aside,.veil,.mobile{display:none}
+.brand{gap:9px}.brand button,.tools button,header button,.account button,.x{padding:6px;display:flex;align-items:center;gap:7px}
+nav{overflow:auto;flex:none;max-height:calc(100vh - 188px);padding-bottom:8px}
+aside canvas{flex:1 1 90px;min-height:0;height:0;width:100%}
+.account{background:#11171a;flex:none}.group{margin:16px 0 4px;width:100%;padding:6px 8px}.group[aria-expanded=false] svg{transform:rotate(-90deg)}
+.item{width:100%;height:39px;border-radius:9px;font-size:15px}
+.item:hover{background:#242a31}.item.current:hover{background:var(--sel)}
+.topic{padding:20px 8px 8px}.topic small{font-size:13px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#19eba0}
+.tools{gap:12px}.stream{display:block;overflow:auto;padding:0 var(--gap);scrollbar-width:thin;scrollbar-color:#414954 transparent;overflow-anchor:none}
+article{padding:13px 0;gap:15px}p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.53}
+article>div:nth-child(2){min-width:0}
+.person{font-size:15px}.avatar{border-radius:10px}.date{margin:12px 0;font-size:12px}
+.reply{padding:3px 6px 3px 0}.thread .stream{padding-top:12px}.thread article{padding:12px 0}
+.threadtitle{padding:6px 0}.thread .input,.input{align-items:center;min-height:60px;position:static;border-radius:13px;padding:12px 14px 12px 18px}
+.thread .send{position:static}.send{border-radius:10px;width:36px;height:36px}
+.input:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px #19ee9912}
+textarea{resize:none;width:100%;background:none;outline:0;border:0;line-height:23px;display:block;padding:0;max-height:115px;color:var(--text);font-size:15px}
+textarea::placeholder,input::placeholder{color:#96a2b0}
+.send:enabled,.primary{color:#09271d;background:var(--accent);font-weight:650}
+.send:enabled:hover,.primary:hover{background:#5bffb9;color:#122922}
+footer{position:relative;padding-top:10px}.foot{font-size:12px}
+.jump{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:#303640;border:1px solid #58616c;padding:8px 15px;box-shadow:0 5px 20px #080b1280;font-size:13px;white-space:nowrap}
+.jump:hover{background:#242e34}
+.mini,.muted{font-size:13px;color:var(--sub);line-height:1.5}.mini{padding:5px 8px}
+.older{display:block;margin:10px auto 4px}
+.actions{margin-left:auto;gap:4px;opacity:0;align-self:start}
+article:hover .actions,.actions:focus-within{opacity:1}
+.actions button{padding:5px;color:#bdc6d3}.actions button:hover{color:var(--accent)}
+.delivery{font-size:13px;color:#f6c976;margin-top:5px}
+.empty{height:100%;display:grid;place-content:center;text-align:center}
+.empty h2{margin:0 0 10px}.notice{padding:14px 17px;border:1px solid #3a434b;background:#1d232a;border-radius:10px;color:#c7cfd9;line-height:1.5;font-size:14px}
+.warning{color:#f5cb8a;background:#352d22;border-color:#594830;margin:12px 0}
+.auth{height:calc(100vh - 36px);display:grid;grid-template-columns:42% 58%;background:#15191e}
+.art{background:radial-gradient(ellipse at 45% 74%,#12362e,transparent 64%),#0e1417;position:relative;overflow:hidden;border-right:1px solid var(--edge)}
+.art canvas{position:absolute;width:100%;height:61%;bottom:0}
+.lockup{position:absolute;top:29%;left:50%;transform:translateX(-50%);text-align:center}
+.lockup .logo,.lockup .word{zoom:2.25;margin:0 auto 8px}
+.lockup .logo{zoom:3.3}
+.lockup p{font:12px Menlo,monospace;letter-spacing:3px;text-transform:uppercase;color:#adc4be}
+.formarea{overflow:auto;display:flex;padding:30px 34px}
+form, .card{margin:auto;width:min(390px,100%)}
+h1{font-size:31px;letter-spacing:-.9px;line-height:1.18;margin:0 0 12px}
+h2{font-size:21px;margin:0 0 15px}
+form p,dialog p{color:#b7c1cc;line-height:1.55;margin-bottom:19px}
+label{display:block;font-size:14px;font-weight:550;margin:18px 0 7px}
+input,dialog textarea{width:100%;border-radius:9px;background:#101318;border:1px solid #485361;padding:13px 14px;outline:none;font-size:15px;font-weight:400}
+input:focus,dialog textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px #16ee9814}
+.primary,.secondary,.danger{padding:12px 17px;min-height:42px;border-radius:9px}
+form .primary,form .secondary{width:100%;margin-top:16px}
+.secondary{background:#282e37;border:1px solid #414b58}
+.danger{background:#ff918c;color:#261316}
+.link{color:var(--accent);font-weight:550;padding:3px}
+form .mini{display:block;margin:14px auto 0}
+.instance{font:13px Menlo,monospace;overflow-wrap:anywhere;color:#9fe2c8;margin-bottom:16px;display:flex;align-items:center;gap:8px}
+.error{color:#ffaaa8;font-size:14px;margin-top:12px;line-height:1.45}
+.tabs{display:flex;gap:3px;padding:4px;background:#0f1318;border-radius:10px;margin:18px 0 12px}
+.tabs button{flex:1;padding:9px;font-size:14px}.tabs .on{background:#2c343d;color:var(--text)}
+.center{text-align:center;margin-top:18px;font-size:14px;color:var(--sub)}
+dialog{background:#1b2027;border:1px solid #414a56;color:var(--text);border-radius:16px;width:min(440px,94vw);padding:26px;box-shadow:0 24px 80px #0007}
+dialog::backdrop{background:#080c11ab}
+.x{position:absolute;right:14px;top:14px}
+.end{display:flex;justify-content:flex-end;gap:12px;margin-top:22px}
+.options{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.options button{text-align:left;padding:10px 12px;font-size:14px;background:#272e37}
+.options button:hover{background:#303b42}
+.spinning{width:30px;height:30px;border:3px solid #404a52;border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;margin-bottom:24px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:1170px){body{--gap:20px}.thread{--gap:15px}.thread p{font-size:14px}header,.brand{height:60px}.tools{gap:6px}article{padding:11px 0}.group{margin-top:12px}.item{height:36px}.lockup .word{zoom:1.85}.lockup .logo{zoom:2.7}}
+@media(max-width:960px){main,main.split,main.folded.split{grid-template-columns:1fr}aside{display:none}.drawer aside{display:flex;position:fixed;left:0;top:36px;bottom:0;width:264px;z-index:3}.drawer .veil{display:block;position:fixed;inset:36px 0 0;background:#0009;z-index:2}.mobile{display:flex}.split .channel{display:none}.auth{grid-template-columns:36% 64%}.lockup .word{zoom:1.5}.lockup p{font-size:10px;letter-spacing:2px}.formarea{padding:24px}.item,.item:has(.avatar){height:33px}.group{margin:6px 0 1px}.topic{padding:10px 8px 4px}.account{padding:12px 16px}}
+@media(max-width:650px){.art{display:none}.auth{grid-template-columns:1fr}.tools span{display:none}.foot{font-size:11px}}
+@media(prefers-reduced-motion:reduce){.spinning{animation:none}}
+
+.lockup{mix-blend-mode:screen;top:24%}
+.logo,.word{filter:contrast(1.3)}
+.brand{isolation:isolate;background:#101216}
+.error:empty{display:none}
+@media(max-height:680px){
+ .lockup{top:18%}
+ .formarea{padding:18px 30px}
+ form h1{font-size:27px}
+ form label{margin-top:12px}
+ form input{padding:11px 13px}
+ .tabs{margin:12px 0}
+}
+.topic small{max-width:184px;overflow-wrap:anywhere}
+.actions{position:absolute;right:0;top:5px;background:var(--surface);border-radius:7px}
+.actions button:focus-visible{outline-offset:0}
+aside .brand{padding:0 16px}
+
+body{--muted:#a2acb9}
+header,.row,.entry,.end,.tools,.account{gap:10px}
+.cut,.grow,.entry>div,article>div,.topic>div{min-width:0;overflow-wrap:anywhere}
+.cut{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:left}
+.grow{flex:1}
+.topic{width:100%;justify-content:space-between;text-align:left}
+.groupbar,.entry{display:flex;align-items:center;gap:10px}
+.groupbar{margin-top:15px}.groupbar .group{margin:0;min-width:0;flex:1}
+.plus{padding:5px;color:var(--sub)}
+.actions:empty{display:none}
+.actions:hover,.actions:focus-within{opacity:1}
+article:hover .actions{box-shadow:0 0 0 1px #39434c}
+.threadtitle{gap:6px}.reply{flex-wrap:wrap;overflow-wrap:anywhere;text-align:left}
+button:focus-visible,select:focus-visible,.stream:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+button:disabled{opacity:.65}
+dialog{max-height:92vh;overflow:auto;overflow-wrap:anywhere}
+dialog .x{z-index:3;background:var(--surface)}
+dialog h2{padding-right:26px}
+dialog .entry{padding:13px 0;border-bottom:1px solid #323944;flex-wrap:wrap}
+.entry small,select+small{display:block;font-size:13px;margin-top:5px;line-height:1.45;color:#adb7c5}
+dialog .entry .grow{min-width:90px;font-size:15px;font-weight:550}
+dialog .avatar{width:31px;height:31px}
+dialog .row,.end{flex-wrap:wrap}
+.row input{flex:1;min-width:120px}
+dialog .mini{font-size:14px;color:#c1ccda}
+dialog .mini:hover{color:var(--accent)}
+dialog .secondary{padding:9px 13px;min-height:36px;font-size:14px}
+.kicker{font:600 11px Menlo,monospace;color:#a9b6c5;text-transform:uppercase;letter-spacing:1.15px;margin:24px 0 9px}
+dialog.wide{padding:0;width:816px;max-width:94vw}
+.wide>h2{position:absolute;clip-path:inset(100%);height:1px}
+.settings{display:grid;grid-template-columns:214px minmax(0,1fr);min-height:min(530px,84vh)}
+.rail{background:#12161b;padding:16px 12px}
+.rail button{display:block;text-align:left;padding:11px 13px;width:100%;margin:2px 0;font-size:14px;color:#c7cfd9}
+.rail .kicker{margin:19px 12px 12px}
+.rail .selected{background:var(--sel);color:var(--accent);font-weight:600}
+.detail{padding:34px;min-width:0}
+.detail h2{font-size:24px;letter-spacing:-.6px;margin:0 0 20px}
+[role=switch]{padding:7px 14px;background:#3f4754}
+[aria-checked=true],.chip{background:#153d32;color:#50efaf}
+input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}
+select{width:100%;padding:12px;background:#101318;border:1px solid #485361;border-radius:9px;color:var(--text);font:inherit}
+.choices{display:grid;gap:8px;margin-top:18px}
+.remove{color:#ff9996;padding:10px 4px;margin-top:12px}
+.remove:hover{color:#ffbcbb;background:#4a2327}
+.chip{padding:6px 9px;margin:5px 5px 2px 0;font-size:13px}
+#chosen{margin-top:10px}
+.quote{border-left:2px solid var(--accent);padding-left:12px;max-height:24vh;overflow:auto}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#263e36;color:#dcffed;border:1px solid #457564;border-radius:12px;z-index:10;box-shadow:0 8px 24px #080b1270;padding:12px 16px;pointer-events:none;font-size:14px;width:max-content;max-width:90vw}
+dialog.review{width:min(880px,94vw)}
+.review .options{grid-template-columns:repeat(4,minmax(0,1fr))}
+.review .options button{padding:9px 11px}
+.review .kicker{margin-top:15px}
+.auth .formarea{min-width:0}
+@media(max-width:960px){.groupbar{margin-top:4px}.detail{padding:25px 22px}.settings{grid-template-columns:180px minmax(0,1fr)}.rail{padding:8px}.review .options{grid-template-columns:repeat(3,minmax(0,1fr))}.thread header .push:before{content:'Back';font-size:14px}}
+@media(max-width:650px){.settings{display:block}.rail{display:flex;flex-wrap:wrap;padding-right:40px}.rail button{width:auto;padding:8px}.rail .kicker{display:none}.review .options{grid-template-columns:1fr 1fr}.tools{gap:3px}header{gap:5px}.detail,dialog{padding:16px}.formarea{padding:16px}.mac{justify-content:start;padding-left:82px}.demo{right:2px}.entry{gap:6px}.thread .input,.input{min-height:46px;padding:6px 10px}.foot{display:none}}
+@media(max-height:480px){.art{display:none}.auth{grid-template-columns:1fr}header,.brand{height:44px}footer{padding:6px 12px}textarea{max-height:66px}}
+
+input,select,dialog textarea,.input{border-color:#6a7888}
+input:focus,select:focus-visible,dialog textarea:focus,.input:focus-within{border-color:var(--accent)}
+[hidden]{display:none!important}
+.entry>button:focus-visible{outline-offset:1px}
+@media (max-height:480px){.settings .rail button{font-size:13px}.formarea{overflow-y:auto}.art{display:none}}
+</style><body><div class="mac">Squelch<button class="demo" onclick="scenarios()">Prototype ▾</button></div><div id="app"></div><dialog id="modal"></dialog><script>const warm=false;
+const paths={hash:'M10 3L6 21M18 3L14 21M4 9H21M3 15H20',down:'M6 9l6 6 6-6',plus:'M5 12H19M12 5V19',close:'M6 6L18 18M18 6L6 18',next:'M9 6L15 12L9 18',menu:'M4 12h.2m7.8 0h.2m7.8 0h.2',send:'M4 12L21 4L16 21L12 13Z M12 13L21 4',arrow:'M12 20V4M5 11L12 4L19 11',people:'M2 20v-1a6 5 0 0 1 12 0v1M11.5 7.5a3.5 3.5 0 1 1-7 0a3.5 3.5 0 1 1 7 0M16 4a3.5 3.5 0 0 1 0 7M17 14q5 1 5 6',bubble:'M4 4h16q1 0 1 2v10q0 1-2 1H9l-6 4V6q0-2 1-2ZM7 9h10m-10 4h6',panel:'M3 5Q3 3 5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19ZM10 3V21',gear:'M9 5L10 2H14L15 5L18 6L21 6L22 10L20 12L21 15L20 18L17 18L15 20L14 22H10L9 20L6 18L3 18L2 14L4 12L2 9L4 6L7 6ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12'}
+function icon(k,size=18){return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(k==='menu'?3.6:1.8)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'}
+const people={Ada:['#c2adff','#342b50','#ded8ee','#634b88','0101011111101011111110101'],Kai:['#ffbb85','#492e22','#f4d7b7','#8e4b23','1000101110101011111101010'],Mira:['#85cbff','#1f3850','#cedfe7','#305e77','0010001110111110101011011'],Sam:['#72e4c3','#1b4136','#bfdfc9','#205e42','1000111111101010111010001'],Weekend:['#e2c5f8','#42324b','#ead2d9','#853856','0101011111101010111000100']}
+function colors(n){const [ink,back,light,dark]=people[n];return '--ink:'+ink+';--back:'+back+';--light:'+light+';--dark:'+dark}
+function av(n){return '<div class="avatar" style="'+colors(n)+'">'+(n==='Weekend'?icon('people',16):warm?n[0]:'<svg viewBox="0 0 5 5" fill="currentColor" shape-rendering="crispEdges">'+[...people[n][4]].map((v,i)=>v==='1'?'<rect x="'+i%5+'" y="'+Math.floor(i/5)+'" width="1" height="1"/>':'').join('')+'</svg>')+'</div>'}
+const messages=[
+['Ada','09:12','First full build on the little workshop PC. It boots straight into the lobby now.'],
+['Kai','09:16','How long from power on to the first message?'],
+['Ada','09:18','About eight seconds on a cold start. I ran it five times with the network cable unplugged, then plugged it back in. Chat caught up every time.'],
+['Mira','09:24','I’ve got the new keycaps. Which keys do we want for the two shortcuts?'],
+['Sam','09:28','Let’s keep the left one for the channel list. The right one could jump to the newest message.'],
+['Kai','09:41','The little green light finally works!'],
+['Mira','09:43','Nice. Can we try it with the lights off tonight? I want to check the brightness before we close up the case.']]
+const replies=[['Kai','09:20','Does it keep the draft too?'],['Ada','09:21','Yes, as long as the app stays open.'],['Sam','09:22','I’ll try a restart with a few unread messages waiting.'],['Mira','09:26','I can test on Wi-Fi after lunch.']]
+
+const app=document.querySelector('#app'), modal=document.querySelector('#modal')
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const narrow=matchMedia('(max-width:960px)')
+let origin='https://chat.example.com',stage='',guest=false,inviteReady=false,waiting,active='build-log',thread=false,folded=false,drawer=false,unknown=false
+let closed=new Set(), unread={general:3,testing:2}, threadUnread=true
+function wave(){
+ const c=app.querySelector('canvas')
+ if(!c||!c.clientWidth||!c.clientHeight)return
+ const w=c.width=c.clientWidth*2,h=c.height=c.clientHeight*2,ctx=c.getContext('2d')
+ const hero=c.closest('.art')
+ for(let i=0;i<42;i++){
+  const t=i/41
+  ctx.beginPath()
+  for(let x=0;x<=w;x++){
+   const u=x/w
+   const y=h*((hero?.60:.69)+.51*t-.37*Math.exp(-Math.pow((u-.28-.34*t)/.145,2))-.23*Math.exp(-Math.pow((u-.76-.28*t)/.13,2))+.08*Math.sin(u*8+t*6))
+   ctx.lineTo(x,y)
+  }
+  ctx.strokeStyle='rgba(46,239,164,'+((hero?.58:.36)-.24*t)+')'
+  ctx.lineWidth=hero?2:1.5;ctx.stroke()
+ }
+}
+window.addEventListener('resize',wave)
+function popup(title,body){
+ modal.className='';modal.innerHTML=`<button class="x" aria-label="Close" onclick="modal.close()">${icon('close')}</button><h2 id="heading">${title}</h2>${body}`
+ modal.setAttribute('aria-labelledby','heading')
+ if(!modal.open)modal.showModal()
+ modal.scrollTop=0
+ ;(modal.querySelector('input:not([type=checkbox]),textarea')||modal.querySelector('button:not(.x):not([hidden])'))?.focus({preventScroll:true})
+}
+function go(next){
+ clearTimeout(waiting);modal.close();stage=next
+ if(next==='memory')guest=true
+ if(next==='start')guest=false
+ const targets={general:'general',workspace:'build-log',empty:'off-topic',read:'testing',archive:'archive',long:'notes',lost:'build-log',denied:'private'}
+ if(targets[next]){
+  if(next==='lost'){positions['build-log']=undefined;drafts['build-log']=''}
+  if(next==='lost'&&!data['build-log'].some(m=>m.status==='unknown'))data['build-log'].push({who:'Sam',body:'I’ll bring the spare diffuser.',time:'09:45',status:'unknown'})
+  selectRoom(targets[next],next==='workspace');return
+ }
+ if(next==='invalid'){auth('register');document.querySelector('#error').textContent='That invitation is invalid or expired. Ask for a new link.';return}
+ if(next==='restore'){loading('Restoring your session…','Checking this device and syncing your conversations.',()=>selectRoom('build-log'));return}
+ auth(next==='memory'||next==='expired'?'login':next)
+}
+function frame(body){
+ app.innerHTML=`<div class="auth"><div class="art"><canvas></canvas><div class="lockup"><div class="logo"></div><div class="word"></div><p>Own your signal</p></div></div><div class="formarea"><form autocomplete="off" onsubmit="event.preventDefault();submitAuth()">${body}</form></div></div>`
+ wave()
+}
+function loading(title,desc,fn){
+ frame(`<div role="status"><div class="spinning"></div><h1>${title}</h1><p>${esc(desc)}</p></div>`)
+ waiting=setTimeout(fn,1050)
+}
+function field(id,label,placeholder,type='text'){
+ return `<label for="${id}">${label}</label><input id="${id}" type="${type}" placeholder="${placeholder}" autocomplete="${type==='password'?'new-password':'off'}" required>`
+}
+const submitButton=label=>`<div class="error" id="error" role="alert"></div><button class="primary">${label}</button>`
+const action=(s,label,cls='mini')=>`<button type="button" class="${cls}" onclick="go('${s}')">${label}</button>`
+let mode
+function auth(s){
+ mode=s
+ const host=`<div class="instance">${icon('hash',15)}${esc(origin)}</div>`
+ const hint=guest?'<div class="notice warning">System keyring unavailable. You’ll need to sign in again after closing Squelch.</div>':''
+ if(s==='start'||s==='failed'||s==='tls'){
+  inviteReady=false
+  frame(`<h1>Connect to Squelch</h1><p>An instance is the server where your account and conversations live.</p>${field('address','Instance address or invitation link','https://chat.example.com')}${s==='failed'?'<div class="error">Couldn’t reach this instance. Check the address or your connection.</div>':s==='tls'?'<div class="error">We couldn’t verify this server’s certificate. Check the address or contact the operator.</div>':''}${submitButton(s==='start'?'Connect':'Try again')}<div class="center">Have an invitation token? Connect to your instance first.</div>`)
+  document.querySelector('#address').value=origin
+ }else if(['login','register','code'].includes(s)){
+  const login=s==='login'
+  frame(host+`<h1>${login?'Welcome back':'Create your account'}</h1>${hint}${stage==='expired'?'<div class="notice warning">Your session expired. Sign in to continue.</div>':''}${login?'':`<div class="tabs">${action('register','Invitation',s==='register'?'on':'') }${action('code','Signup code',s==='code'?'on':'')}</div>`}
+  ${login?'':s==='register'&&inviteReady?'<div class="notice">Invitation link added</div>':field('invite',s==='code'?'Signup code':'Invitation URL or token',s==='code'?'Enter your code':'Paste your invitation','password')}
+  ${field('user','Username','Your local username') }${field('pass','Password','Use a made-up password','password')}
+  ${login?'<button type="button" class="mini" onclick="resetPass()">Reset password</button>':''}${submitButton(login?'Sign in':'Create account')}<div class="center">${login?'New to this instance?':'Already registered?'} ${action(login?'register':'login',login?'Create account':'Sign in','link')}</div>${action('start','Change instance')}`)
+ }else if(s==='lobby'){
+  frame(host+'<h1>Join a community</h1><p>Paste an invitation from someone on this instance to request access.</p>'+field('invite','Invitation URL or token','Paste your invitation','password')+submitButton('Accept invitation')+'<button type="button" class="mini" onclick="incoming()">Incoming invitations</button>'+action('login','Sign out'))
+ }else if(s==='pending'){
+  frame(host+'<h1>Waiting for approval</h1><p>Your request to join Signal Workshop is with the moderators. You’ll see the channels here when they approve it.</p>'+submitButton('Check status')+action('login','Sign out'))
+ }else if(s==='rejected'){
+  frame(host+'<h1>Request declined</h1><p>The moderators declined your request to join Signal Workshop. You can ask the person who invited you for help.</p>'+action('lobby','Use another invitation','primary')+action('login','Sign out'))
+ }
+}
+function submitAuth(){
+ const value=id=>document.getElementById(id)?.value.trim()
+ const fail=text=>document.querySelector('#error').textContent=text
+ if(['start','failed','tls'].includes(mode)){
+  try{
+   const u=new URL(value('address'))
+   if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||!(u.pathname==='/'||/^\/invite\/[\w-]+$/.test(u.pathname)))throw Error()
+   origin=u.origin;inviteReady=u.pathname!=='/'
+  }catch{return fail('Enter an HTTPS address or a complete invitation link.')}
+  loading('Checking connection…',origin,()=>go(inviteReady?'register':'login'));return
+ }
+ if(mode==='pending'){loading('Checking membership…',origin,()=>selectRoom('general'));return}
+ if(mode==='register'&& !inviteReady||mode==='lobby'){
+  const v=value('invite')
+  if(!/^[\w-]+$/.test(v)){
+   try{
+    const u=new URL(v)
+    if(u.origin!==origin)return fail('This invitation belongs to another instance.')
+    if(!/^\/invite\/[\w-]+$/.test(u.pathname)||u.username||u.password||u.search||u.hash)throw Error()
+   }catch{return fail('Enter a valid invitation URL or token.')}
+  }
+ }
+ if(mode==='code'&&!value('invite'))return fail('Enter your signup code.')
+ if(mode!=='lobby'&&(!value('user')||!value('pass')))return fail('Enter your username and password.')
+ const destination=mode==='code'?'lobby':mode==='login'&&!inviteReady?'general':'pending'
+ inviteReady=false
+ loading(mode==='login'?'Signing in…':mode==='lobby'?'Accepting invitation…':'Creating account…',origin,()=>go(destination))
+}
+const names={Ada:'Ada Chen',Mira:'Mira Patel',Sam:'Sam Rivera',Kai:'Kai Brooks'}
+const lines=rows=>rows.map(([who,time,body])=>({who,time,body}))
+const data={
+ 'build-log':lines(messages),replies:lines(replies),
+ general:lines([['Ada','09:01','Morning! The workshop is open.'],['Mira','09:05','I’ll be in after lunch. Is the soldering station free?'],['Kai','09:06','All yours. I left the fine tip in the top drawer.'],['Sam','09:08','The first build is up in #build-log.'],['Ada','09:12','Welcome to Signal Workshop! We use this channel for everyday plans and #testing for release notes.'],['Kai','09:15','Who’s around for a quick hardware check tonight?'],['Mira','09:17','Count me in. I can bring a second keyboard.']]),
+ 'off-topic':[],testing:lines([['Ada','09:00','Build 42 is ready. Test reconnect after sleep, then scroll back through the channel history.'],['Kai','09:21','The Linux build passed. Please share any issues in #build-log.']]),
+ Ada:lines([['Ada','09:34','Do you have a spare USB cable?'],['Sam','09:36','I’ll bring one tonight.']]),Kai:lines([['Kai','09:40','See you at the workshop!']]),
+ 'Weekend crew':lines([['Mira','09:40','Saturday morning?'],['Sam','09:44','Works for me.']]),
+ archive:lines([['Ada','08:11','The first prototype is retired. We’ll keep the build notes here.']]),
+ notes:lines([['Kai','09:33','Long-run test notes\n\n'+messages[2][2]+'\n\nThe next thing to try is a much longer offline interval. Leave the client open, send a few messages from another device and reconnect while the history is still loading. Check both the parent and the thread before marking anything read.\n\nBuild identifier\n'+ 'a45c93ef'.repeat(28)]]),private:[]
+}
+data['build-log'][0].edited=true;data['build-log'][2].replies=true
+const drafts={'build-log':'I’ll bring the spare diffuser.'},older=new Set(),positions={}
+function selectRoom(id,open=false){
+ clearTimeout(waiting);modal.close();stage='chat';active=id;thread=open;drawer=false
+ if(open){focusThread(original);threadUnread=false}
+ if(id!=='replies')closed.delete(['general','off-topic'].includes(id)?'Hangout':data[id]&&['Ada','Kai','Weekend crew'].includes(id)?'Direct messages':'Projects')
+ closed.delete(dms[id]?'dm':channels[id]?.cat);workspace()
+}
+function navigation(){
+ return `<button class="veil" aria-label="Dismiss navigation" onclick="toggleNav()"></button><aside><div class="brand"><div class="logo"></div><div class="word"></div><button class="push sub" aria-label="Collapse navigation" onclick="toggleNav()">${icon('panel')}</button></div><nav><button class="topic" onclick="settings('overview')"><div>Signal Workshop<small>${esc(origin.slice(8))}</small></div>${icon('down')}</button>${navGroups()}</nav><canvas></canvas><div class="account">${av('Sam')}<div>Sam Rivera<small>${guest?'Connected · Memory only':'Connected'}</small></div><button class="push sub" aria-label="Account" onclick="account()">${icon('gear',20)}</button></div></aside>`
+}
+function toggleGroup(label){
+ closed.has(label)?closed.delete(label):closed.add(label)
+ refreshNav()
+ document.getElementById('group-'+label)?.focus()
+}
+function refreshNav(){
+ const side=app.querySelector('aside')
+ if(!side)return
+ const oldScroll=side.querySelector('nav').scrollTop
+ side.previousElementSibling.remove();side.outerHTML=navigation()
+ app.querySelector('nav').scrollTop=oldScroll;wave()
+}
+function toggleNav(){
+ if(narrow.matches)drawer=!drawer;else folded=!folded
+ workspace()
+ document.querySelector(drawer?'aside button':'header button')?.focus()
+}
+
+const blocked={testing:'Read-only · You can read this channel, but only moderators can post.',archive:'Archived · This conversation is closed.',private:'Your access to this channel was removed.'}
+function row(m,i,id){
+ const own=!blocked[id]&&m.who==='Sam'&&!m.deleted&&!m.status
+ return `<article style="${colors(m.who)}">${av(m.who)}<div><div class="person">${names[m.who]}<time>${m.time}</time></div><p>${m.deleted?'<em>Message deleted</em>':esc(m.body)+(m.edited?' <em>(edited)</em>':'')}</p>
+ ${m.replies?threadLink(m,i):''}
+ ${m.status?`<div class="delivery" role="status">${m.status==='sending'?'Sending…':`Delivery unknown <button class="link" onclick="resend('${id}',${i})">Send again</button>`}</div>`:''}</div>
+ <div class="actions">${id!=='replies'&&!m.status&&!m.deleted&&!m.replies&&!blocked[id]?`<button title="Start thread" aria-label="Start thread" onclick="startThread(${i})">${icon('bubble',17)}</button>`:''}${i>=0&&!blocked[id]&&(own||(!dms[active]&&canManage()&&!m.deleted&&!m.status))?`<button aria-label="Message actions" onclick="messageMenu('${id}',${i})">${icon('menu',19)}</button>`:''}</div></article>`
+}
+function messageMenu(id,i){
+ popup(data[id][i].who==='Sam'?'Your message':'Moderate message',`<p style="max-height:30vh;overflow:auto">${esc(data[id][i].body)}</p><div class="end"><button ${data[id][i].who==='Sam'?'':'hidden'} class="secondary" onclick="edit('${id}',${i})">Edit</button><button class="danger" onclick="removeMessage('${id}',${i})">Delete</button></div>`)
+}
+function confirmAction(title,body,label,fn){
+ popup(title,`<p>${body}</p><div class="end"><button class="secondary" onclick="modal.close()">Cancel</button><button class="danger" id="confirm">${label}</button></div>`)
+ document.querySelector('#confirm').onclick=()=>{commit(fn)}
+}
+function removeMessage(id,i){
+ confirmAction('Delete this message?','Everyone in this conversation will see a deleted message in its place.','Delete message',()=>{Object.assign(data[id][i],{deleted:true,body:''});workspace()})
+}
+function edit(id,i){
+ const m=data[id][i]
+ popup('Edit message',`<textarea rows="4" aria-label="Edit message">${esc(m.body)}</textarea><div class="end"><button class="secondary" onclick="modal.close()">Cancel</button><button class="primary" id="save">Save changes</button></div>`)
+ const box=modal.querySelector('textarea'),save=modal.querySelector('#save')
+ box.focus();box.oninput=()=>save.disabled=!box.value.trim()
+ save.onclick=()=>commit(()=>{m.body=box.value;m.edited=true;workspace()})
+}
+function resend(id,i){
+ confirmAction('Send again?','The original message may already have arrived. Sending again could create a duplicate.','Send again',()=>deliver(id,data[id][i],false))
+}
+function historyHTML(id){
+ if(id==='private')return '<div class="empty"><h2>Channel unavailable</h2><button class="link" onclick="selectRoom(\'general\')">Back to #general</button></div>'
+ const list=data[id]
+ if(id==='replies')return threadHistory()
+ if(!list.length)return `<div class="empty"><h2>${dms[id]?'Message ':'Welcome to #'}${titleOf(id)}</h2><p class="muted">Start the conversation with a message below.</p></div>`
+ const intro= (['general','build-log'].includes(id)&&!older.has(id)?`<button class="mini older" onclick="loadOlder('${id}')">↑ Load older messages</button>`:'')+'<div class="date">Today, January 1</div>'
+ return intro+list.map((m,i)=>(['general','build-log'].includes(id)&&m.time===(id==='general'?'09:12':'09:41')?'<div class="date new">New messages</div>':'')+row(m,i,id)).join('')
+}
+function pane(id){
+ const reply=id==='replies',dm=dms[id]
+ const title=reply?'Thread':id==='private'?'Channel unavailable':titleOf(id)
+ const label=reply?'Reply in thread…':'Message '+(dm?'':'#')+title
+ return `<section data-room="${id}" class="${reply?'thread':'channel'}"><header>
+ ${!reply&&(folded||narrow.matches)?`<button aria-label="Open navigation" onclick="toggleNav()">${icon('panel',20)}</button>`:''}
+ ${reply?icon('bubble'):dm?dmIcon(id):'<span class="hash">'+icon('hash',22)+'</span>'}<span class="cut">${title}</span>
+ ${reply?`<button class="push sub" aria-label="Close thread" onclick="closeReplies()">${icon('close',20)}</button>`:dm?`<div class="tools push"><button onclick="groupInfo()">${icon('people')} ${dm.people.length}</button></div>`:id==='private'?'':`<div class="tools push">${canManage()&&channels[id]?`<button aria-label="Edit channel" onclick="entityEditor('channel','${id}')">${icon('gear')}</button>`:''}<button onclick="members()" aria-label="Members">${icon('people',20)}<span>Members</span></button></div>`}</header>
+ <div class="stream" role="log" aria-label="${title} history" tabindex="0">${historyHTML(id)}</div>
+ <footer><button hidden class="jump" onclick="latest('${id}')">↓ Jump to latest</button>
+ ${blocked[id]?`<div class="notice">${blocked[id]}</div>`:`<div class="input"><textarea rows="1" aria-label="${label}" placeholder="${label}">${esc(drafts[id]||'')}</textarea><button class="send" aria-label="Send message" onclick="send('${id}')">${icon('send',19)}</button></div><div class="foot">Enter to send &nbsp; · &nbsp; Shift + Enter for a new line</div>`}</footer></section>`
+}
+const room=id=>app.querySelector('[data-room="'+id+'"]')
+function workspace(){
+ if(thread)blocked.replies=blocked[active]?'Parent channel is read-only or archived.':current.archived?'Thread archived · Replies are paused.':''
+ app.innerHTML=`<main class="${folded?'folded':''} ${drawer?'drawer':''} ${thread?'split':''}">${navigation()}${pane(active)}${thread?pane('replies'):''}</main>`
+ for(const section of app.querySelectorAll('section')){
+  const id=section.dataset.room,box=section.querySelector('textarea'),log=section.querySelector('.stream')
+  if(box){
+   box.oninput=()=>{
+    drafts[id]=box.value
+    box.style.height='auto';box.style.height=box.scrollHeight+'px'
+    section.querySelector('.send').disabled=!box.value.trim()
+   }
+   box.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(id)}}
+   box.oninput()
+  }
+  log.onscroll=()=>track(id)
+  if(log.clientHeight){log.scrollTop=positions[id]??log.scrollHeight;track(id)}
+ }
+ if(drawer&&narrow.matches)app.querySelectorAll('section').forEach(s=>s.inert=true)
+ wave()
+}
+function track(id){
+ const section=room(id),log=section?.querySelector('.stream')
+ if(!log?.clientHeight)return
+ const away=log.scrollHeight-log.clientHeight-log.scrollTop>3
+ section.querySelector('.jump').hidden=!away
+ positions[id]=away?log.scrollTop:undefined
+ if(!away&&unread[id]&&!drawer&&!modal.open&&!document.hidden){
+  delete unread[id];refreshNav()
+ }
+}
+function latest(id){
+ const log=room(id).querySelector('.stream')
+ log.scrollTop=log.scrollHeight;track(id)
+}
+function update(id,follow=false){
+ const log=room(id)?.querySelector('.stream')
+ if(!log)return
+ const y=log.scrollTop,atEnd=log.scrollHeight-y-log.clientHeight<4
+ log.innerHTML=historyHTML(id)
+ log.scrollTop=follow||atEnd?log.scrollHeight:y;track(id)
+}
+function loadOlder(id){
+ const log=room(id).querySelector('.stream')
+ const h=log.scrollHeight,y=log.scrollTop
+ const extra=lines([['Kai','08:12','The new switches came in yesterday.'],['Mira','08:16','Did we get the quiet ones?'],['Ada','08:19','Yes, I put a sample on the desk.'],['Sam','08:22','I’ll test a couple before the workshop opens.'],['Mira','08:25','Thanks! I left the puller in the drawer.'],['Kai','08:33','The first board is ready now.']])
+ data[id].unshift(...extra);older.add(id)
+ log.innerHTML=historyHTML(id);log.scrollTop=y+log.scrollHeight-h;track(id);log.focus()
+}
+function send(id){
+ const box=room(id).querySelector('textarea')
+ if(!box?.value.trim()||blocked[id])return
+ const m={who:'Sam',time:'09:46',body:box.value}
+ data[id].push(m);box.value='';box.oninput();box.focus();deliver(id,m,unknown);unknown=false
+}
+function deliver(id,m,fail){
+ const destination=data[id],parent=active
+ m.status='sending';update(id,true)
+ setTimeout(()=>{m.status=fail?'unknown':'';if(data[id]===destination)update(id);if(id==='replies')update(parent)},1100)
+}
+narrow.onchange=()=>{drawer=false;if(stage==='chat')workspace()}
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape'||modal.open||stage!=='chat')return
+ if(drawer)toggleNav();else if(thread)closeReplies()
+})
+
+let serial=1,role='Owner',failure='',approval=true
+const uid=()=> 'local'+serial++
+const canManage=()=>role!=='User'
+const roster={Sam:'Owner',Ada:'Mod',Mira:'User',Kai:'User'}
+const cats={hang:{name:'Hangout',position:0},projects:{name:'Projects',position:1}}
+const channels={general:{name:'general',cat:'hang',position:0},'off-topic':{name:'off-topic',cat:'hang',position:1},'build-log':{name:'build-log',cat:'projects',position:0},testing:{name:'testing',cat:'projects',position:1,scoped:true}}
+const dms={Ada:{people:['Sam','Ada']},Kai:{people:['Sam','Kai']},'Weekend crew':{group:true,name:'Weekend crew',people:['Sam','Mira','Kai']}}
+const sorted=obj=>Object.keys(obj).sort((a,b)=>obj[a].position-obj[b].position)
+function titleOf(id){
+ const d=dms[id]
+ return esc(d?d.name||d.people.slice(1).join(', '):channels[id]?.name||id)
+}
+const dmIcon=id=>av(dms[id].group?'Weekend':dms[id].people[1])
+function navGroups(){
+ const groups=sorted(cats).map(k=>[k,esc(cats[k].name),sorted(channels).filter(id=>channels[id].cat===k)])
+ const unc=sorted(channels).filter(k=>!channels[k].cat)
+ if(['archive','notes'].includes(active))unc.push(active)
+ if(unc.length)groups.push(['unc','Uncategorized',unc])
+ groups.push(['dm','Direct messages',Object.keys(dms)])
+ return groups.map(([key,title,ids])=>`<div class="groupbar"><button class="group" id="group-${key}" aria-expanded="${!closed.has(key)}" onclick="toggleGroup('${key}')">${icon('down',15)}<span class="cut">${title}</span></button>${key==='dm'?'<button class="plus" title="New message" aria-label="New message" onclick="newDM()">'+icon('plus')+'</button>':canManage()?`<button class="plus" title="New channel" aria-label="New channel" onclick="entityEditor('channel','','${key}')">${icon('plus')}</button>`:''}</div>${closed.has(key)?'':ids.map(id=>`<button class="item ${id===active?'current':''} ${unread[id]?'unread':''}" onclick="selectRoom('${id}')" ${id===active?'aria-current="page"':''}>${dms[id]?dmIcon(id):icon('hash')}<span class="cut">${titleOf(id)}</span>${channels[id]?.archived?'<small>Archived</small>':''}${unread[id]?`<span class="badge push" aria-label="${unread[id]} unread">${unread[id]}</span>`:''}${id==='build-log'&&threadUnread?'<span class="push" title="Unread replies" aria-label="Unread replies">'+icon('bubble',15)+'</span>':''}</button>`).join('')}`).join('')
+}
+const $=id=>document.getElementById(id)
+const btn=(text,handler,cls='secondary')=>`<button class="${cls}" onclick="${handler}">${text}</button>`
+const err='<div id="problem" role="alert" class="error"></div>'
+function problem(text){$('problem').textContent=text}
+function primary(text,handler){return err+`<div class="end">${btn(text,handler,'primary')}</div>`}
+const htmlInput=(id,label,v='',type='text')=>`<label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(v)}" autocomplete="off">`
+function person(k,detail,actions=''){
+ return `<div class="entry">${av(k)}<div class="grow">${esc(names[k])}<small>${detail}</small></div>${actions}</div>`
+}
+let selected=[]
+function newDM(add=false,group=false){
+ selected=[]
+ popup(add?'Add a member':'New message',`${add?'':`<div class="tabs">${btn('Direct message','newDM()',group?'':'on')}${btn('Group DM','newDM(false,true)',group?'on':'')}</div>`}
+ ${group?htmlInput('groupName','Group name · optional'):''}
+ <label for="exact">Exact username on ${esc(origin.slice(8))}</label><div class="row"><input id="exact" placeholder="e.g. ada" autocomplete="off">${btn('Add','pickExact()')}</div><div id="chosen"></div><div class="kicker">Community members</div><div id="available"></div>${primary(add?'Add member':group?'Create group':'Open conversation','finishDM()')}`)
+ const existing=add?dms[active].people:['Sam']
+ const draw=()=>{
+  $('chosen').innerHTML=selected.map(k=>btn(k+' ×',`unpick('${k}')`,'chip')).join('')+(group?`<small>${selected.length+1} / 16 including you</small>`:'')
+  $('available').innerHTML=Object.keys(roster).filter(k=>!existing.includes(k)&&!selected.includes(k)).map(k=>person(k,'@'+k.toLowerCase(),btn('Select',`pick('${k}')`,'mini'))).join('')||'<p class="muted">No other members to show.</p>'
+ }
+ window.pick=k=>{
+  problem('')
+  if(!k)return problem('No matching local account. Check the exact username.')
+  if(k==='Sam')return problem('You’re already included.')
+  if(existing.includes(k)||selected.includes(k))return problem('This person is already included.')
+  if(!group&&selected.length)return problem('Remove the selected person first.')
+  if(existing.length+selected.length>=16)return problem('This group has reached 16 people.')
+  selected.push(k);$('exact').value='';draw()
+ }
+ window.pickExact=()=>pick(Object.keys(names).find(k=>k.toLowerCase()===$('exact').value.trim().toLowerCase()))
+ $('exact').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)pickExact()}
+ window.unpick=k=>{selected=selected.filter(x=>x!==k);draw()}
+ window.finishDM=()=>{
+  if(!selected.length)return problem('Select a member or add an exact username.')
+  const name=$('groupName')?.value.trim()
+  commit(()=>{
+   if(add){existing.push(selected[0]);workspace();groupInfo();return}
+   const id=group?uid():selected[0]
+   data[id]??=[]
+   dms[id]={name,group,people:['Sam',...selected]}
+   selectRoom(id)
+  },add?'Member added':'Conversation ready')
+ }
+ draw()
+}
+function groupInfo(){
+ const dm=dms[active]
+ popup(titleOf(active),`<p>${dm.group?'Group DM':'Direct message'} · ${dm.people.length} people</p>${dm.people.map(k=>person(k,k==='Sam'?'You':'@'+k.toLowerCase())).join('')}${dm.group?`<div class="end">${btn('Rename','renameDM()')}${btn('Add member','newDM(true)','primary')}</div>${btn('Leave group','leaveDM()','remove')}`:''}`)
+}
+function renameDM(){
+ popup('Rename group',htmlInput('rename','Group name · blank uses member names',dms[active].name)+primary('Save name',"commit(()=>{dms[active].name=$('rename').value.trim();workspace()})"))
+}
+function leaveDM(){
+ confirmAction('Leave '+titleOf(active)+'?','You’ll lose access to the messages and threads in this group.','Leave group',()=>{delete dms[active];delete drafts[active];selectRoom('general')})
+}
+const original=data['build-log'][2]
+original.room={name:'Cold start tests',list:data.replies,owner:'Ada',id:'cold'}
+let current=original.room,parentMessage=original
+function focusThread(m){
+ if(current){current.draft=drafts.replies;current.y=positions.replies}
+ parentMessage=m;current=m.room;data.replies=current.list;drafts.replies=current.draft||'';positions.replies=current.y
+}
+function threadLink(m,i){
+ const r=m.room,last=r.list.at(-1)
+ return `<button class="reply" onclick="openReplies(${i})">${icon('bubble',17)} ${esc(r.name)} · ${r.list.length} ${r.list.length===1?'reply':'replies'} ${m===original&&threadUnread?' · Unread':''} ${r.archived?' · Archived':last?`<small>Last at ${last.time}</small>`:''} ${icon('next',14)}</button>`
+}
+function startThread(i){
+ popup('Start a thread',`<p class="quote">${esc(data[active][i].body)}</p>`+htmlInput('threadName','Thread name')+primary('Create thread','createThread('+i+')'))
+}
+function createThread(i){
+ const name=$('threadName').value.trim()
+ if(!name)return problem('Give your thread a name.')
+ commit(()=>{Object.assign(data[active][i],{replies:true,room:{name,list:[],owner:'Sam',id:uid()}});openReplies(i)},'Thread created')
+}
+function openReplies(i){
+ thread=true;focusThread(data[active][i]);if(parentMessage===original)threadUnread=false
+ workspace();document.querySelector('.thread textarea,.thread .stream')?.focus({preventScroll:true})
+}
+function closeReplies(){
+ thread=false;workspace()
+ const i=data[active].indexOf(parentMessage)
+ document.querySelector(`[onclick="openReplies(${i})"]`)?.focus({preventScroll:true})
+}
+function threadHistory(){
+ const allowed=current.owner==='Sam'||canManage()||dms[active]
+ return `<div class="threadtitle"><span class="grow">${esc(current.name)}</span>${allowed?btn(current.archived?'Unarchive':'Archive','archiveThread()','mini'):''}</div>${row({...parentMessage,replies:false},-1,'replies')}<div class="date">${current.list.length} replies</div>${current.list.map((m,i)=>row(m,i,'replies')).join('')||'<p class="muted">No replies yet. Start the conversation below.</p>'}`
+}
+function archiveThread(){
+ confirmAction(current.archived?'Reopen this thread?':'Archive this thread?',esc(current.name)+(current.archived?' will accept replies again.':' will stay readable. New replies will be paused.'),current.archived?'Unarchive':'Archive',()=>{current.archived=!current.archived;workspace()})
+}
+
+
+const devices=['Squelch Desktop · This device','Firefox · Linux','Squelch Desktop · Mac']
+let invites=[{name:'Workshop link',info:'2 of 5 uses · 7 days'}],requests=['Robin','Dev'],received=true
+const scopes={},permNames=['View channel','Send messages','Moderate messages','Manage channels']
+const heading=(name,hint='',actions='')=>`<div class="entry"><div class="grow">${name}<small>${hint}</small></div>${actions}</div>`
+const kicker=t=>`<div class="kicker">${t}</div>`
+function account(){settings('account')}
+function members(){settings('members')}
+function settings(page){
+ const menu={overview:'Community',members:'Members',invites:'Invitations',...(canManage()?{requests:'Join requests',channels:'Channels & access'}:{}),account:'My account',devices:'Devices'}
+ const content={
+ overview:()=>`<p>Signal Workshop · ${esc(origin.slice(8))}</p>${heading('Your role',role)}${heading('Approval required','New members need moderator approval after accepting an invitation.',role==='Owner'?`<button role="switch" aria-checked="${approval}" aria-label="Approval required" onclick="commit(()=>{approval=!approval;settings('overview')})">${approval?'On':'Off'}</button>`:approval?'On':'Off')}${kicker('Membership')}${role==='Owner'?'<p class="muted">Transfer ownership in Members before leaving.</p>':btn('Leave community','leaveCommunity()','remove')}`,
+ members:()=>`<p>${Object.keys(roster).length} members · Signal Workshop</p>${Object.keys(roster).map(k=>person(k,roster[k]+(k==='Sam'?' · You':''),k==='Sam'?'':btn('Message',`direct('${k}')`,'mini')+(role==='Owner'||role==='Mod'&&roster[k]==='User'?btn('Manage',`managePerson('${k}')`,'mini'):''))).join('')}`,
+ invites:()=>`<p>Invite people to Signal Workshop. ${approval?'Membership requires approval.':'Invited people join immediately.'}</p><div class="row">${btn('Create link','inviteEditor()','primary')}${btn('Direct invite','inviteEditor(true)')}</div>${kicker('Active invitations')}${invites.map((v,i)=>heading(esc(v.name),esc(v.info),btn('Revoke','revoke('+i+')','mini'))).join('')||'<p>No active invitations.</p>'}${kicker('Received')}${btn('Incoming invitations'+(received?' · 1':''),'incoming()','mini')}`,
+ requests:()=>`<p>Review requests to join Signal Workshop.</p>${requests.map(k=>person(k,'@'+k.toLowerCase(),btn('Reject',`review('${k}',false)`,'mini')+btn('Approve',`review('${k}',true)`,'secondary'))).join('')||'<div class="notice">All caught up. No pending requests.</div>'}`,
+ channels:()=>`<div class="row">${btn('New channel',"entityEditor('channel')",'primary')}${btn('New category',"entityEditor('category')")}</div>${[...sorted(cats),''].map(k=>(k?heading(esc(cats[k].name),'Category',editButtons('category',k)):kicker('Uncategorized'))+sorted(channels).filter(id=>channels[id].cat===k).map(id=>heading('# '+titleOf(id),(channels[id].scoped?'Scoped':'Community')+(channels[id].archived?' · Archived':''),editButtons('channel',id))).join('')).join('')}`,
+ account:()=>`${person('Sam','@sam · '+role)}${heading('Instance',esc(origin),btn('Reconnect','reconnect()','mini'))}${guest?'<div class="notice warning">Keyring unavailable · Memory only</div>':''}${heading('Change instance','Sign out and choose another server.',btn('Change','signout(true)','mini'))}${btn('Sign out','signout(false)','remove')}`,
+ devices:()=>`<p>Sessions for Sam Rivera on ${esc(origin.slice(8))}</p>${devices.map((v,i)=>heading(v,i?'Last active January 1':'Current session',i?btn('Revoke','revokeDevice('+i+')','mini'):btn('Sign out','signout(false)','mini'))).join('')}`}
+ popup(menu[page],`<div class="settings"><div class="rail">${kicker('Signal Workshop')}${Object.entries(menu).map(([k,v])=>(k==='account'?kicker('Personal'):'')+btn(v+(k==='requests'&&requests.length?' · '+requests.length:''),`settings('${k}')`,k===page?'selected':'')).join('')}</div><div class="detail"><h2>${menu[page]}</h2>${content[page]()}</div></div>`)
+ modal.className='wide';modal.querySelector('.selected').focus({preventScroll:true})
+}
+function direct(k){
+ dms[k]??={people:['Sam',k]};data[k]??=[];selectRoom(k)
+}
+function managePerson(k){
+ popup(esc(names[k]),person(k,roster[k])+`<div class="choices">${role==='Owner'?btn(roster[k]==='Mod'?'Demote to User':'Promote to Mod',`changeRole('${k}','role')`)+btn('Transfer ownership',`changeRole('${k}','transfer')`):''}${btn('Remove member',`changeRole('${k}','remove')`,'remove')}</div>`)
+}
+function changeRole(k,op){
+ const title=op==='remove'?'Remove member':op==='transfer'?'Transfer ownership':roster[k]==='User'?'Promote to Mod':'Demote to User'
+ confirmAction(title+'?',esc(names[k])+(op==='remove'?' will lose access to Signal Workshop.':op==='transfer'?' becomes Owner. You become a Mod and lose ownership controls.':' will receive the permissions of the new role.'),title,()=>{
+  if(op==='remove')delete roster[k]
+  else if(op==='transfer'){roster[k]='Owner';roster.Sam=role='Mod'}
+  else roster[k]=roster[k]==='Mod'?'User':'Mod'
+  workspace();settings('members')
+ })
+}
+function leaveCommunity(){confirmAction('Leave Signal Workshop?','You’ll lose access to its channels and threads. You need another invitation to return.','Leave community',()=>go('lobby'))}
+function review(k,allow){
+ const finish=()=>{requests=requests.filter(v=>v!==k);if(allow)roster[k]='User';settings('requests')}
+ if(allow)commit(finish,'Request approved')
+ else confirmAction('Reject this request?',names[k]+' will need a new invitation to join.','Reject request',finish)
+}
+function inviteEditor(direct=false){
+ popup(direct?'Direct invitation':'Create invitation link', (direct?htmlInput('recipient','Exact local username')+'<p class="muted">Demo recipient · robin</p>':`<label for="expiry">Expires in</label><select id="expiry"><option>24 hours</option><option selected>7 days</option><option>30 days</option><option>Never expires</option></select>${htmlInput('limit','Use limit · blank for unlimited','','number')}`)+primary(direct?'Send invitation':'Create link','issue('+direct+')'))
+}
+function issue(direct){
+ const name=direct?$('recipient').value.trim().toLowerCase():'Workshop link'
+ if(direct&&!Object.keys(names).some(k=>k.toLowerCase()===name&&!roster[k]))return problem('Choose a local account outside the community.')
+ const n=$('limit')?.value
+ if(n&&(!Number.isSafeInteger(+n)||+n<1||+n>2147483647))return problem('Use a positive whole number up to 2147483647.')
+ const info=direct?'Direct · Single use':(n?'0 of '+n+' uses':'Unlimited uses')+' · '+$('expiry').value
+ commit(()=>{
+  invites.unshift({name,info})
+  if(direct)return settings('invites')
+  const url=origin+'/invite/'+crypto.randomUUID()
+  popup('Invitation ready',`<p>Copy this simulated link now. It’s shown once.</p><input aria-label="Invitation link" readonly id="share" value="${esc(url)}"><div class="end">${btn('Done',"settings('invites')")}${btn('Copy link','copyInvite()','primary')}</div><div id="copied" role="status"></div>`)
+ },'Invitation created')
+}
+async function copyInvite(){
+ const field=$('share'),label=$('copied')
+ try{await navigator.clipboard.writeText(field.value);label.textContent='Copied'}catch{field.select();label.textContent='Copy manually with ⌘C or Ctrl+C.'}
+}
+function revoke(i){confirmAction('Revoke invitation?',esc(invites[i].name)+' will stop working immediately.','Revoke',()=>{invites.splice(i,1);settings('invites')})}
+function incoming(){
+ popup('Incoming invitations',received?heading('Signal Workshop','Direct invitation',btn('Decline','decline()','mini')+btn('Accept','accept()','primary')):'<p>No pending invitations.</p>')
+}
+function decline(){confirmAction('Decline invitation?','You’ll need another invitation to join Signal Workshop.','Decline',()=>{received=false;incoming()})}
+function accept(){commit(()=>{received=false;go(approval?'pending':'general')},'Invitation accepted')}
+function editButtons(type,id){
+ return btn('Edit',`entityEditor('${type}','${id}')`,'mini')+btn('Access',`scopeEditor('${type}','${id}')`,'mini')
+}
+function entityEditor(type,id='',cat=''){
+ const channel=type==='channel',table=channel?channels:cats,v=table[id]||{name:'',cat,position:Object.keys(table).length}
+ popup((id?'Edit ':'New ')+type,htmlInput('entity','Name',v.name)+htmlInput('position','Position',v.position,'number')+
+ (channel?`<label for="category">Category</label><select id="category"><option value="">Uncategorized</option>${sorted(cats).map(k=>`<option value="${k}" ${v.cat===k?'selected':''}>${esc(cats[k].name)}</option>`).join('')}</select>`:'')+
+ `<label for="access">Access mode</label><select id="access"><option>Community</option><option ${v.scoped?'selected':''}>Scoped</option></select><small>Scoped access uses grants for this category or channel.</small>`+
+ (channel&&id?`<label><input id="arch" type="checkbox" ${v.archived?'checked':''}> Archived</label>`:'')+
+ primary('Save '+type,'saveEntity()')+(id?btn('Delete '+type,'deleteEntity()','remove'):''))
+ window.saveEntity=()=>{
+  const name=$('entity').value.trim(),position=$('position').valueAsNumber
+  if(!name||!Number.isInteger(position))return problem('Enter a name and whole-number position.')
+  if(Object.keys(table).some(k=>k!==id&&table[k].name===name))return problem('That name is already in use.')
+  const key=id||uid(),newValue={name,position,scoped:$('access').selectedIndex===1,cat:$('category')?.value||'',archived:$('arch')?.checked||false}
+  commit(()=>{
+   table[key]=newValue
+   if(channel){data[key]??=[];blocked[key]=newValue.archived?blocked.archive:key==='testing'?'Read-only · Only moderators can post.':''}
+   workspace();settings('channels')
+  })
+ }
+ window.deleteEntity=()=>confirmAction('Delete '+esc(v.name)+'?',channel?'This permanently removes the channel and its threads.':'Its channels will move to Uncategorized.','Delete '+type,()=>{
+  delete table[id]
+  if(!channel)Object.values(channels).forEach(c=>{if(c.cat===id)c.cat=''})
+  else if(active===id){active=sorted(channels)[0]||'Ada';thread=false}
+  workspace();settings('channels')
+ })
+}
+function scopeEditor(type,id,r='User'){
+ const v=(type==='channel'?channels:cats)[id],key=id+r
+ popup('Role access',`<p>${esc(v.name)} · ${type} · ${v.scoped?'Scoped':'Community'}</p><label for="scopeRole">Role</label><select id="scopeRole" onchange="scopeEditor('${type}','${id}',this.value)"><option>User</option><option ${r==='Mod'?'selected':''}>Mod</option></select><p class="muted">Checked grants add permissions here. Clearing a grant preserves permissions inherited from elsewhere.</p>${permNames.map((n,i)=>`<label class="entry"><input type="checkbox" name="permission" value="${i}" ${(scopes[key]||[]).includes(i)?'checked':''}>${n}</label>`).join('')}${primary('Save grants','saveGrants()')}`)
+ window.saveGrants=()=>commit(()=>{scopes[key]=[...modal.querySelectorAll('input:checked')].map(e=>+e.value);settings('channels')})
+}
+function signout(change){
+ confirmAction('Sign out of this device?',esc(origin)+' · Local drafts will be cleared.','Sign out',()=>{Object.keys(drafts).forEach(k=>delete drafts[k]);Object.values(data).flat().forEach(m=>{if(m.room)delete m.room.draft});go(change?'start':'login')})
+}
+function revokeDevice(i){
+ confirmAction('Revoke session?',devices[i]+' will need to sign in again.','Revoke session',()=>{devices.splice(i,1);settings('devices')})
+}
+function resetPass(){
+ popup('Reset password','<p>Ask your instance operator for a reset code. Resetting signs out all devices.</p>'+htmlInput('username','Username')+htmlInput('resetCode','Operator code','','password')+htmlInput('newPass','New password','','password')+primary('Reset password','redeem()'))
+}
+function redeem(){
+ if(!$('username').value.trim()||!$('resetCode').value.trim()||!$('newPass').value)return problem('Complete all three fields.')
+ if($('resetCode').value.length<4)return problem('Code invalid or expired. Ask the operator for a new one.')
+ commit(()=>{devices.splice(1);go('login')},'Password reset · Sign in again')
+}
+
+
+for(const k of ['Robin','Dev','Jules','Nico','Taylor','Alex','Noah','Harper','Jess','Sky','Ren','Quinn','Em','Ray','Jo']){
+ names[k]=k;people[k]=people[['Sam','Mira','Kai','Ada'][Object.keys(names).length%4]]
+}
+function toast(text){
+ const node=document.createElement('div');node.className='toast';node.setAttribute('role','status');node.textContent=text
+ document.querySelector('.toast')?.remove();(modal.open?modal:document.body).append(node);setTimeout(()=>node.remove(),2300)
+}
+function commit(fn,message='Changes saved'){
+ if(modal.getAttribute('aria-busy')==='true')return
+ const controls=[...modal.querySelectorAll('button,input,select')].filter(e=>!e.disabled)
+ controls.forEach(e=>e.disabled=true);modal.setAttribute('aria-busy','true')
+ modal.oncancel=e=>e.preventDefault()
+ const status=document.createElement('div');status.className='toast';status.setAttribute('role','status');status.textContent='Saving…';modal.append(status)
+ setTimeout(()=>{
+  modal.oncancel=null;modal.removeAttribute('aria-busy');controls.forEach(e=>e.disabled=false);status.remove()
+  const error=failure;failure=''
+  if(error==='offline'){
+   status.className='notice warning';status.innerHTML='Couldn’t save. Your changes are still here. '+btn('Retry','retryCommit()','link')
+   modal.append(status);window.retryCommit=()=>{status.remove();commit(fn,message)};status.querySelector('button').focus();return
+  }
+  modal.close()
+  if(error==='access'){role='User';roster.Sam=role;delete drafts[active];delete drafts.replies;selectRoom('private');toast('Your permissions changed.');return}
+  fn();toast(message)
+ },430)
+}
+function scenarios(){
+ const groups=[
+ ['Workspace',{workspace:'Channel + thread',general:'#general',compose:'New message',group:'Group details',deleted:'Deleted parent',archParent:'Archived parent',read:'Read-only channel',archive:'Archived channel',long:'Long message',empty:'Empty channel',arrival:'Receive a message'}],
+ ['Community & account',{owner:'View as Owner',mod:'View as Mod',user:'View as User',people:'Members',permissions:'Channels & access',invites:'Invitations',inbox:'Incoming invite',queue:'Join requests',devices:'My devices',reset:'Reset password'}],
+ ['Recovery',{disconnect:'Disconnected',sync:'Synchronizing',history:'Loading history',historyError:'History error',denied:'Access revoked',lost:'Unknown delivery',failedSave:'Fail next save',roleLoss:'Revoke on save',memory:'Keyring unavailable',expired:'Expired session'}],
+ ['Onboarding',{start:'First launch',failed:'Unreachable server',tls:'Certificate error',login:'Sign in',register:'Register',code:'Signup code',invalid:'Expired invitation',restore:'Restore session',lobby:'Lobby',pending:'Awaiting approval',rejected:'Join declined'}]]
+ popup('Prototype review',`<p class="muted">Local simulation · Use made-up details. Demo account Sam Rivera · ${role}</p>${groups.map(([title,items])=>kicker(title)+`<div class="options">${Object.entries(items).map(([id,label])=>btn(label,`preview('${id}')`,'')).join('')}</div>`).join('')}<div class="end">${btn('Reset prototype','location.reload()')}</div>`)
+ modal.className='review'
+}
+function preview(s){
+ document.querySelector('.toast')?.remove()
+ clearTimeout(waiting);modal.close()
+ if(s==='failedSave'||s==='roleLoss'){
+  failure=s==='failedSave'?'offline':'access'
+  if(stage!=='chat')selectRoom('general')
+  toast('Open an editor and save to test '+(s==='failedSave'?'retry':'access loss'));return
+ }
+ if(s==='disconnect'||s==='sync'){
+  stage='offline'
+  if(s==='sync')return reconnect()
+  frame(`<h1>Connection lost</h1><p>We can’t reach ${esc(origin)}. Your drafts are here while the app stays open.</p>${btn('Reconnect','reconnect()','primary')}${action('login','Sign out')}`);return
+ }
+ if(s==='history'||s==='historyError'){
+  selectRoom('build-log')
+  const log=room(active).querySelector('.stream')
+  log.innerHTML=s==='history'?'<div class="empty" role="status">Loading history…</div>':'<div class="empty">History couldn’t load.'+btn('Retry',"preview('history')",'link')+'</div>'
+  if(s==='history')waiting=setTimeout(()=>update('build-log',true),1500)
+  return
+ }
+ if(s==='arrival'){
+  if(stage!=='chat'||blocked[active])selectRoom('general')
+  const id=narrow.matches&&thread?'replies':active
+  const previous=room(id).querySelector('.stream');const away=previous.scrollHeight-previous.scrollTop-previous.clientHeight>4
+  data[id].push({who:'Kai',time:'09:49',body:'I’ll bring the cables too.'})
+  update(id);if(away){room(id).querySelector('.jump').textContent='↓ New message · Jump to latest';if(id!=='replies'){unread[id]=(unread[id]||0)+1;refreshNav()}}if(id==='replies')update(active);return
+ }
+ if(['owner','mod','user'].includes(s)){
+  role=roster.Sam={owner:'Owner',mod:'Mod',user:'User'}[s]
+  for(const k of Object.keys(roster))if(k!=='Sam'&&roster[k]==='Owner')roster[k]='Mod'
+  roster.Ada=role==='Owner'?'Mod':'Owner'
+  selectRoom('build-log');settings('overview');return
+ }
+ if(s==='deleted'||s==='archParent'){
+  const id=s,m={...original,deleted:s==='deleted',room:{...original.room,id:uid(),list:lines(replies)}}
+  channels[id]={position:5,name:s==='deleted'?'retrospective':'previous-build',cat:'projects',archived:s==='archParent'}
+  data[id]=[m];if(s==='archParent')blocked[id]=blocked.archive
+  selectRoom(id);openReplies(0);return
+ }
+ if(['compose','group','people','permissions','invites','inbox','queue','devices','reset'].includes(s)){
+  if(s==='reset'){go('login');resetPass();return}
+  if(s==='inbox'){received=true;go('lobby');incoming();return}
+  if(s==='group'){
+   dms['Weekend crew']??={group:true,name:'Weekend crew',people:['Sam','Mira','Kai']}
+   selectRoom('Weekend crew');groupInfo();return
+  }
+  if(stage!=='chat')selectRoom('build-log')
+  if(s==='compose')return newDM()
+  if(['permissions','queue'].includes(s)&&!canManage()){toast('Switch to Owner or Mod to review this screen.');return}
+  settings(({people:'members',permissions:'channels',queue:'requests'})[s]||s);return
+ }
+ go(s)
+}
+function reconnect(){
+ modal.close();stage='sync'
+ const id=active==='private'?'general':active
+ loading('Syncing conversations…',origin,()=>selectRoom(id))
+}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Tab'&&drawer&&narrow.matches&&!modal.open){
+  const buttons=[...app.querySelectorAll('aside button')]
+  if(e.shiftKey&&document.activeElement===buttons[0]){e.preventDefault();buttons.at(-1).focus()}
+  else if(!e.shiftKey&&document.activeElement===buttons.at(-1)){e.preventDefault();buttons[0].focus()}
+ }
+})
+modal.addEventListener('close',()=>{
+ if(!modal.open){modal.innerHTML='';if(stage==='chat'&&document.activeElement===document.body)app.querySelector(drawer?'aside button':'section:not([inert]) .stream')?.focus({preventScroll:true})}
+})
+go(location.hash==='#workspace'?'workspace':'start')
+
+</script></body></html>

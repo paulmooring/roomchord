@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 
 use anyhow::{Context, Result, ensure};
-use roomchord_desktop::keyring::{SecretServiceStore, TokenStore};
+use squelch_desktop::keyring::{SecretServiceStore, TokenStore};
 
 #[test]
 #[ignore = "uses the login Keychain and may prompt"]
@@ -42,8 +42,8 @@ async fn live_transport_probe() -> Result<()> {
     use serde_json::{Value, value::RawValue};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    let uri = std::env::var("ROOMCHORD_PROBE_URL")?.parse()?;
-    let token = std::env::var("ROOMCHORD_PROBE_TOKEN")?;
+    let uri = std::env::var("SQUELCH_PROBE_URL")?.parse()?;
+    let token = std::env::var("SQUELCH_PROBE_TOKEN")?;
     let mut transport = FallbackTransport::new();
     let mut session =
         tokio::time::timeout(Duration::from_secs(15), transport.establish(&uri, &token))

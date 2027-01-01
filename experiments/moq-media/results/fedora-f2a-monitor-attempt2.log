@@ -1,0 +1,11 @@
+portal version=6 mode=monitor
+waiting for KDE picker (180 seconds)
+grant node=102 size=Some((1920, 1080)) source=Some(SourceType(1)) position=Some((0, 0))
+opened consent-scoped PipeWire remote fd=11
+Traceback (most recent call last):
+  File "portal-probe/capture.py", line 38, in <module>
+    sample = sink.try_pull_sample(100_000_000)
+             ^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'GstAppSink' object has no attribute 'try_pull_sample'
+session close: Ok(())
+Error: capture exited exit status: 1

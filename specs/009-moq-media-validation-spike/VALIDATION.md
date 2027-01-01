@@ -2314,3 +2314,132 @@ readiness; it does not resolve the outstanding Fedora reference cells.
 - [ ] Stop/revoke capture ≤1 s following notification; process restart
   reselects intended node only. Record node lifecycle, subscription and
   isolation observations.
+
+### Fedora G3 F2a — Wayland portal capture only (2027-01-01)
+
+DESIGN §5.3 reference, on the F1 host at `f60fcf3`. No publisher,
+relay, codec, subscriber or Tauri rendering was started.
+
+**Environment and implementation.** Fedora 45, KDE/Wayland, KWin
+6.8.4-3, xdg-desktop-portal 1.22.2-1, KDE portal 6.8.4-2, ScreenCast
+API 6, PipeWire 1.6.12-1, NVIDIA RTX 4080 SUPER (F1). Temporarily set
+DP-3 from 2560×1440@59.95 to 1920×1080@60.00, scale 1; DP-1 remained
+2560×1440@59.95. The experiment-local
+[portal probe](../../experiments/moq-media/portal-probe/README.md) uses
+ashpd 0.14.3 with its own locked Cargo workspace (Rust 1.100.1).
+PipeWire development headers are installed, but GTK4, SDL2 and GStreamer
+development pkg-config files are absent. GTK4 4.24.2 and GStreamer
+1.28.10 are available through Python GI (PyGObject 3.58.1), including
+the installed `pipewiresrc` plugin. Used the existing GI stack for the
+chart and appsink instead of implementing SPA buffer negotiation; no
+pipewire-rs build was attempted. The Rust client implements
+CreateSession → SelectSources (single MONITOR or WINDOW, cursor hidden,
+PersistMode DoNot) → Start (180 s wait) → OpenPipeWireRemote, passes the
+consent-scoped remote FD and node to GStreamer, and closes the session
+after the worker exits. Locked release build, formatting and Clippy
+with warnings denied passed.
+
+**Measurement.** Fullscreen native GTK4 chart titled
+`spec009-counter`, with S4's 24-bit sequence and 32-bit timestamp in
+56 binary luma cells of 16×16 pixels at the top-left and a moving chart.
+Sequence follows a 60 Hz monotonic schedule. Source timestamp is
+CLOCK_MONOTONIC at draw entry (integer milliseconds modulo 2³²);
+arrival is CLOCK_MONOTONIC immediately after appsink pull on the same
+host. The timestamp quantization bound is <1 ms, exclusive of scheduling
+and pull delay (both included in the measured latency). Decode only
+the 56 cells in memory; save numeric timing metadata, no frame pixels.
+Score a 60-second interval from first valid chart frame; distinct means
+unique sequence IDs, windows count first arrivals, expected 3,600
+frames. Late >300 ms. Missing vs synthetic schedule includes any chart,
+compositor or capture loss. The negotiated sink caps report BGRx,
+1920×1080 progressive, variable rate 0/1 with max-framerate 60/1.
+No end-to-end render or hardware encode/decode timing is implied.
+
+**Consent and error observations.** First monitor request at 09:48:11
+returned DP-1 (node 114, 2560×1440), and the restrictive caps request
+failed verbatim:
+
+```
+gst-resource-error-quark: stream error: no more input formats (1): ../src/gst/gstpipewiresrc.c(933): on_state_changed (): /GstPipeline:pipeline0/GstPipeWireSrc:pipewiresrc0
+```
+
+Removed that caps restriction; second picker at 09:49:01 returned DP-3
+(node 102, 1920×1080), but the first GI appsink API call failed with
+`AttributeError: 'GstAppSink' object has no attribute 'try_pull_sample'`.
+Corrected the binding/import and used the signal call. Both sessions
+closed successfully. Third monitor picker at 09:49:11 granted DP-3
+(node 107, position 0,0). Window picker at 09:50:34 returned node 110,
+source type WINDOW (portal geometry absent, negotiated 1080p).
+A repeat window request at 09:51:52 returned node 123. The operator
+was prompted for each selection; the portal response proves grants
+of the selected modes. The actual picker clicks were not independently
+observed by the probe.
+
+Cancel-only trials at 09:50:17, 09:50:24 and 09:51:44 all returned
+successful grants, the last explicitly `Success (0), 1 stream(s);
+remote not opened`. The client rejected the unexpected grants, exited
+with status 1, and reported `session close: Ok(())` each time. There
+was no PipeWire remote opened by these clients and no capture worker.
+No cancel response (code 1) or denial response (code 2) was observed.
+The reason for the grants is unresolved (operator click vs picker
+behavior unconfirmed); the cancellation acceptance trial failed,
+and actual cancellation semantics remain blocked pending observed
+operator cancellation. No automatic recapture was attempted.
+
+Portal KDE journal during probes includes repeated
+`PipeWire remote error:  -2 no global <node>` messages; exact node IDs
+and messages are in the sanitized portal log. These appeared around
+session changes, including successful capture runs; no causal
+attribution. The completed runs reported successful session close.
+
+**Results against DESIGN §5.3 capture-path-only bars.** Three full
+60-second runs, all with zero invalid chart frames and no >300 ms
+late frames.
+
+| Probe / capture interval (PST) | Frames / distinct | Distinct fps ≥57 | Windows ≥55 fps (≥57/60) | Missing/late ≤5% | Capture p95 ≤300 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DP-3 display 09:49:13–09:50:13 | 3,597 / 3,591 | **PASS** 59.85 | **PASS** 60/60 (100%) | **PASS** 9/3,600 (0.25%) | **PASS** 19 ms |
+| Window 09:50:37–09:51:37 | 3,288 / 3,288 | **FAIL** 54.80 | **FAIL** 36/60 (60%) | **FAIL** 312/3,600 (8.67%) | **PASS** 29 ms |
+| Window retry 09:51:54–09:52:54 | 3,390 / 3,389 | **FAIL** 56.48 | **FAIL** 45/60 (75%) | **FAIL** 211/3,600 (5.86%) | **PASS** 28 ms |
+
+Monitor latency p50/max 17/33 ms; window 18/41 ms; window retry
+25/34 ms. Window delivery is below the reference threshold on both
+attempts. The scheduled counter and receiver measurement include
+source and compositor scheduling; the component causing the window
+shortfall is unisolated.
+
+| F2a proof cell | Verdict |
+| --- | --- |
+| Display/window consent and local PipeWire frame delivery | **PASS** (both selected source types, real chart decoded at 1080p) |
+| Cancel/deny | **FAIL** cancellation trial (three unexpected grants); actual cancel/deny behavior **BLOCKED** |
+| Display capture-only rate, windows, missing/late and latency | **PASS** |
+| Window capture-only rate, windows and missing/late | **FAIL** after one bounded retry |
+| Window capture-only latency | **PASS** |
+| G3 full end-to-end | **BLOCKED** for remaining F2b checks; window performance failure retained |
+
+Evidence: [aggregate JSON](../../experiments/moq-media/results/fedora-f2a-summary.json),
+[monitor](../../experiments/moq-media/results/fedora-f2a-monitor.log),
+[window](../../experiments/moq-media/results/fedora-f2a-window.log),
+[window retry](../../experiments/moq-media/results/fedora-f2a-window-retry.log),
+[cancel](../../experiments/moq-media/results/fedora-f2a-cancel.log),
+[portal errors](../../experiments/moq-media/results/fedora-f2a-portal-pipewire.log).
+Earlier attempts are retained in the same results directory. Per-frame
+monotonic arrival and decoded source timestamp/sequence are included
+in successful-run logs; recomputing their aggregates matched all
+reported frame counts, window counts and p95 values.
+
+**Effort and cleanup.** 09:46:59–09:53:02 PST (approximately six
+minutes elapsed including waiting for picker and three measurement
+intervals). Stopped the chart and verified no portal-probe or
+capture worker remains. Restored DP-3 to its original
+2560×1440@59.95 and original geometry; DP-1 geometry/mode unchanged.
+Probe traffic used local D-Bus and the consent-scoped PipeWire remote.
+No network listener, certificate, sudo or production change.
+
+**BLOCKED / F2b remainder:** observe actual Cancel and denial, then
+revoke notification and stop capture/publishing ≤1 s with live
+publication, explicit re-consent/restart, and no automatic capture.
+Isolate and resolve the window delivery shortfall. Both capture modes
+have been exercised; native publishing/rendering, end-to-end timing,
+join, bitrate and resource measurements, independent NVENC attribution
+and hardware decoding, and camera-shaped control remain unverified.

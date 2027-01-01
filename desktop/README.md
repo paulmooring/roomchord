@@ -88,6 +88,8 @@ npm --prefix web run build
 
 The build uses the macOS overlay and the host architecture. `CI=true` skips Finder scripting during DMG creation. Find the app and DMG under `desktop/src-tauri/target/release/bundle/macos/` and `desktop/src-tauri/target/release/bundle/dmg/`. Copies of the local build are kept in the gitignored `desktop/dist/macos/` directory so Cargo target cleans do not remove them.
 
+The macOS client stores its instance URL in `~/Library/Application Support/gg.pwm.roomchord/config.json`, independent of `XDG_CONFIG_HOME`. Existing development profiles in `~/.config/roomchord/` are not migrated or read; re-enter the instance URL on first launch. Session tokens use the login Keychain.
+
 Locally built artifacts normally have no quarantine attribute. If a trusted copy acquires quarantine when transferred, use Finder's right-click **Open** where available, or remove that attribute from the copied app with `xattr -d com.apple.quarantine roomchord.app`. Signing identity, Apple Developer Program enrollment, notarization and public release publishing are deferred. The configured minimum macOS version is 15.0, pending compatibility testing.
 
 ## Troubleshooting

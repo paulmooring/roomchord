@@ -51,17 +51,38 @@ pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Resul
     Ok(url.origin().ascii_serialization())
 }
 
-fn config_path(xdg: Option<PathBuf>, home: &Path) -> PathBuf {
-    xdg.filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".config"))
-        .join("roomchord/config.json")
+enum Platform {
+    Linux,
+    Macos,
+}
+
+fn resolve_config_path(
+    platform: Platform,
+    xdg: Option<PathBuf>,
+    home: &Path,
+    config_dir: &Path,
+) -> PathBuf {
+    match platform {
+        Platform::Linux => xdg
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+            .join("roomchord/config.json"),
+        Platform::Macos => config_dir.join("gg.pwm.roomchord/config.json"),
+    }
 }
 
 fn path() -> Result<PathBuf> {
     let dirs = BaseDirs::new().context("home directory unavailable")?;
-    Ok(config_path(
+    let platform = if cfg!(target_os = "macos") {
+        Platform::Macos
+    } else {
+        Platform::Linux
+    };
+    Ok(resolve_config_path(
+        platform,
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         dirs.home_dir(),
+        dirs.config_dir(),
     ))
 }
 
@@ -146,9 +167,125 @@ mod tests {
         assert!(normalize_instance_url("http://example.com", true).is_err());
     }
     #[test]
+    fn macos_ignores_xdg() {
+        let home = Path::new("/Users/example");
+        let config_dir = home.join("Library/Application Support");
+        assert_eq!(
+            resolve_config_path(
+                Platform::Macos,
+                Some(PathBuf::from("/custom")),
+                home,
+                &config_dir,
+            ),
+            config_dir.join("gg.pwm.roomchord/config.json")
+        );
+    }
+
+    #[test]
+    fn linux_absolute_xdg() {
+        assert_eq!(
+            resolve_config_path(
+                Platform::Linux,
+                Some(PathBuf::from("/custom")),
+                Path::new("/home/example"),
+                Path::new("/unused"),
+            ),
+            PathBuf::from("/custom/roomchord/config.json")
+        );
+    }
+
+    #[test]
+    fn linux_relative_xdg_falls_back() {
+        assert_eq!(
+            resolve_config_path(
+                Platform::Linux,
+                Some(PathBuf::from("relative")),
+                Path::new("/home/example"),
+                Path::new("/unused"),
+            ),
+            PathBuf::from("/home/example/.config/roomchord/config.json")
+        );
+    }
+
+    #[test]
+    fn linux_home_fallback() {
+        assert_eq!(
+            resolve_config_path(
+                Platform::Linux,
+                None,
+                Path::new("/home/example"),
+                Path::new("/unused"),
+            ),
+            PathBuf::from("/home/example/.config/roomchord/config.json")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "writes the real macOS config path; quit the app first"]
+    fn config_path_probe() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = path()?;
+        println!("Resolved path: {}", path.display());
+        ensure!(path.is_absolute(), "config path is relative");
+        let parent = path.parent().context("missing config parent")?;
+        let original_mode = fs::metadata(parent).ok().map(|m| m.permissions());
+        let backup = tempfile::tempdir_in(parent.parent().context("missing support dir")?)?;
+        let saved = backup.path().join("config.json");
+        let had_config = path.try_exists()?;
+        if had_config {
+            fs::rename(&path, &saved)?;
+        }
+        println!("Existing config backed up: {had_config}");
+
+        // Return errors rather than panic so the original file is restored.
+        let result = (|| -> Result<()> {
+            save_instance_url("https://example.com")?;
+            ensure!(fs::metadata(&path)?.permissions().mode() & 0o777 == 0o600);
+            ensure!(fs::metadata(parent)?.permissions().mode() & 0o777 == 0o700);
+            println!("PASS save and modes 0600/0700");
+            ensure!(load_config()?.instance_url.as_deref() == Some("https://example.com"));
+            println!("PASS load");
+            clear_instance_url()?;
+            ensure!(load_config()?.instance_url.is_none());
+            println!("PASS clear");
+            Ok(())
+        })();
+        let cleanup = (|| -> Result<()> {
+            if had_config {
+                fs::rename(&saved, &path)?;
+            } else if path.try_exists()? {
+                fs::remove_file(&path)?;
+            }
+            if let Some(mode) = original_mode {
+                fs::set_permissions(parent, mode)?;
+            } else if parent.try_exists()? {
+                fs::remove_dir(parent)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = cleanup {
+            let retained = backup.keep();
+            anyhow::bail!(
+                "cleanup failed: {error}; backup retained at {}",
+                retained.display()
+            );
+        }
+        backup.close()?;
+        println!("PASS cleanup; original config restored if present");
+        result
+    }
+
+    #[test]
     fn xdg_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let path = config_path(Some(dir.path().to_owned()), Path::new("/unused"));
+        let path = resolve_config_path(
+            Platform::Linux,
+            Some(dir.path().to_owned()),
+            Path::new("/unused"),
+            Path::new("/unused"),
+        );
         assert!(load(&path).unwrap().instance_url.is_none());
         save(&path, "https://example.com/").unwrap();
         assert_eq!(

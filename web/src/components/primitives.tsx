@@ -6,7 +6,7 @@ import wordmark from "../assets/branding/horizontal-signal.svg";
 type ButtonProps = JSX.IntrinsicElements["button"] & { variant?: "primary" | "danger" | "icon" };
 
 export function Button(props: ButtonProps) {
-  return <button ref={props.ref} aria-label={props["aria-label"]} onClick={props.onClick} disabled={props.disabled} autofocus={props.autofocus}
+  return <button ref={props.ref} aria-label={props["aria-label"]} aria-pressed={props["aria-pressed"]} onClick={props.onClick} disabled={props.disabled} autofocus={props.autofocus}
     type={props.type ?? "button"} class={`${styles.button} ${props.variant ? styles[props.variant] : ""} ${props.class ?? ""}`}>{props.children}</button>;
 }
 

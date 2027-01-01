@@ -3558,24 +3558,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "squelch-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chat-core",
- "client-transport",
- "directories",
- "keyring",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4156,6 +4138,25 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 7.0.8",
+]
+
+[[package]]
+name = "squelch-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chat-core",
+ "client-transport",
+ "directories",
+ "keyring",
+ "reqwest 0.12.28",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

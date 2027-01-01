@@ -1,12 +1,27 @@
+import * as wasm from "../generated/chat_core.js";
 import type { BrowserClient } from "../generated/chat_core.js";
 import type { ActionKind, AuthResult, BootstrapState, CoreBridge, LoginCredentials, RegisterCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
 
-let loadedCore: Promise<typeof import("../generated/chat_core.js")> | undefined;
+let loadedCore: Promise<typeof wasm> | undefined;
+
+async function initializeCore() {
+  // A failed asset fetch can be transient, especially during recovery from a
+  // network change. Keep WASM initialization lazy, but allow it to retry.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await wasm.default();
+      return wasm;
+    } catch (error) {
+      if (attempt >= 2 || !(error instanceof TypeError)) throw error;
+      await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)));
+    }
+  }
+}
 
 function loadCore() {
-  return loadedCore ??= import("../generated/chat_core.js").then(async wasm => {
-    await wasm.default();
-    return wasm;
+  return loadedCore ??= initializeCore().catch(error => {
+    loadedCore = undefined;
+    throw error;
   });
 }
 
@@ -15,8 +30,9 @@ export class HttpError extends Error {
 }
 
 export async function api<T = unknown>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  if (!path.startsWith("/api/v1/") || new URL(path, location.origin).origin !== location.origin) throw new Error("Invalid API destination");
   const response = await fetch(path, {
-    method, signal, credentials: "same-origin", referrerPolicy: "no-referrer",
+    method, signal, credentials: "same-origin", referrerPolicy: "no-referrer", redirect: "error",
     headers: { "X-Squelch-Client": "web", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -256,6 +272,7 @@ export function createWasmBridge(): CoreBridge {
   let stopped = false;
   const controller = new AbortController();
   let retryDelay = 500;
+  let connectionIssue: string | undefined;
   let cycle = 0;
   let initialTicket = "";
   let core: BrowserClient;
@@ -265,6 +282,7 @@ export function createWasmBridge(): CoreBridge {
 
   function refresh(): ViewState {
     const next = core.view() as ViewState;
+    next.connection_issue = connectionIssue;
     for (const listener of listeners) listener(next);
     return next;
   }
@@ -308,6 +326,7 @@ export function createWasmBridge(): CoreBridge {
           if (stopped || socket !== connection) return;
           socket = undefined;
           core.disconnected();
+          connectionIssue = "unreachable";
           refresh();
           scheduleReconnect();
         };
@@ -320,6 +339,8 @@ export function createWasmBridge(): CoreBridge {
           if (connection.closed) throw new Error("Transport closed during establishment");
           connecting = undefined;
           socket = connection;
+          connectionIssue = undefined;
+          refresh();
           handOff(connection, core.open(ticket));
         } catch (error) {
           if (connecting === connection) connecting = undefined;
@@ -342,8 +363,12 @@ export function createWasmBridge(): CoreBridge {
         }
       }
       await establish(false);
-    } catch {
-      if (active()) scheduleReconnect();
+    } catch (error) {
+      if (active()) {
+        connectionIssue = error instanceof DOMException && error.name === "SecurityError" ? "tls_failure" : "unreachable";
+        refresh();
+        if (connectionIssue !== "tls_failure") scheduleReconnect();
+      }
     }
   }
 

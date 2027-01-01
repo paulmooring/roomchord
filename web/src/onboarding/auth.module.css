@@ -1,0 +1,21 @@
+.frame { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 58%); background: var(--window); }
+.art { position: relative; border-right: 1px solid var(--border); background: var(--navigator) url("../assets/branding/waveform.svg") center bottom / 120% auto no-repeat; display: grid; place-items: center; min-height: 100%; }
+.lockup { display: grid; justify-items: center; gap: 1.25rem; margin-bottom: 7rem; }
+.mark { width: 7rem; height: auto; }
+.wordmark { width: min(16rem, 80%); height: auto; }
+.lockup p { font: 500 .8rem/1.5 var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .15em; margin: 0; }
+.content { display: grid; align-items: center; justify-items: center; padding: 2rem 1.5rem; min-width: 0; }
+.card { width: min(100%, 26rem); min-width: 0; overflow-wrap: anywhere; }
+.card h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 1rem; }
+.card p { color: var(--muted); overflow-wrap: anywhere; }
+.card .origin { font: .85rem/1.5 var(--mono); color: var(--accent); margin: 0 0 .8rem; }
+.card .status { min-height: 1.5rem; font-size: .9rem; }
+.form { gap: 1rem; }
+.form input, .card input { min-width: 0; box-sizing: border-box; width: 100%; padding: .8rem; background: var(--navigator); color: var(--text); border: 1px solid var(--control-border); border-radius: .6rem; }
+.form button { width: 100%; }
+.modes { display: flex; flex-wrap: wrap; gap: .4rem; margin: 1rem 0; }
+.modes button { font-size: .85rem; }
+.modes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--selection); }
+.invite { border: 1px solid var(--border); border-radius: .6rem; padding: .7rem; margin: 1rem 0; }
+.invite p { margin: 0 0 .5rem; }
+@media (max-width: 700px) { .frame { grid-template-columns: minmax(0,1fr); } .art { min-height: 8rem; border: 0; background-size: 100% auto; } .lockup { margin: 1rem; gap: .5rem; } .mark { width: 3rem; } .wordmark { width: 8rem; } .lockup p { font-size: .64rem; } .content { align-items: start; padding: 1.3rem 1rem; } }

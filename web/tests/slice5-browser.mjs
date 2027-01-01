@@ -243,7 +243,15 @@ try {
   await visible(status(visitor, "Invalid invitation"));
   await visitor.goto(origin + "/invite/invalid/extra");
   await visible(status(visitor, "Invalid invitation"));
-  console.log("PASS: invite filtering, revocation between preview and redemption");
+  await openInvites(owner);
+  await owner.getByLabel("Expiry in seconds (optional)").fill("1");
+  const expiring = await link(owner);
+  await owner.getByLabel("Expiry in seconds (optional)").fill("");
+  // Let the server-side one-second expiration elapse before opening the link.
+  await new Promise(resolve => setTimeout(resolve, 1250));
+  await visitor.goto(expiring);
+  await visible(status(visitor, "Invalid invitation"));
+  console.log("PASS: invite filtering, expiry, revocation between preview and redemption");
 
   stage = "immediate membership";
   const waitingName = "waiting" + suffix;
@@ -259,6 +267,12 @@ try {
   const immediate = await page();
   await register(immediate, await link(owner), immediateName);
   await visible(chat(immediate));
+  await rejected.goto(await link(owner));
+  await visible(button(rejected, "Accept invitation"));
+  await hidden(chat(rejected));
+  await button(rejected, "Accept invitation").click();
+  await visible(chat(rejected));
+  console.log("PASS: rejected account accepted a fresh invitation");
 
   const existingName = "existing" + suffix;
   const existingPassword = freshPassword();

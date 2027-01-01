@@ -225,3 +225,5 @@ main:has(.chat-app) { max-width: none; margin: 0; padding: 0; }
 .sidebar { display: flex; flex-direction: column; padding-bottom: 0; }
 .sidebar::after { content: ""; flex: 1 0 5rem; background: url("./assets/branding/waveform.svg") center bottom / 100% auto no-repeat; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; } }
+
+main:has(.auth-screen) { max-width: none; margin: 0; padding: 0; }

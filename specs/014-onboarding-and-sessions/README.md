@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -25,9 +25,9 @@ Take an invited tester from a fresh install through authentication and approval 
 
 ## Acceptance
 
-- [ ] Exercise fresh and returning users with approval enabled and disabled, expired invites, repeated submit, signup-code lobby and rejection followed by another invitation.
-- [ ] Validate no secrets cross origins, appear in logs, remain in plaintext config or return through native IPC. Changing instance while requests are outstanding cannot resurrect another session.
-- [ ] Test saved token, revoked token, offline startup, certificate failure and retry after network recovery. Confirm loss of keyring access is visible and ephemeral login ends on quit.
-- [ ] Run web/tests/slice5-browser.mjs with disposable accounts and repeat the native onboarding journey against HTTPS.
+- [x] Exercise fresh and returning users with approval enabled and disabled, expired invites, repeated submit, signup-code lobby and rejection followed by another invitation.
+- [x] Validate no secrets cross origins, appear in logs, remain in plaintext config or return through native IPC. Changing instance while requests are outstanding cannot resurrect another session.
+- [x] Test saved token, revoked token, offline startup, certificate failure and retry after network recovery. Confirm loss of keyring access is visible and ephemeral login ends on quit.
+- [x] Run web/tests/slice5-browser.mjs with disposable accounts and repeat the native onboarding journey against HTTPS.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).

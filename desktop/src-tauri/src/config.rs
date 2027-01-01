@@ -23,7 +23,9 @@ pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Resul
     let authority = authority_and_path.split('/').next().unwrap_or("");
     ensure!(!authority.is_empty(), "missing instance host");
     ensure!(
-        !raw.contains('\\') && !raw.chars().any(char::is_control),
+        !raw.contains('\\')
+            && !raw.contains('%')
+            && !raw.chars().any(|c| c.is_control() || c.is_whitespace()),
         "invalid instance URL"
     );
     let url = Url::parse(raw).context("invalid instance URL")?;
@@ -37,7 +39,7 @@ pub fn normalize_instance_url(raw: &str, allow_insecure_loopback: bool) -> Resul
         "query and fragment are forbidden"
     );
     ensure!(
-        url.path().trim_matches('/').is_empty(),
+        authority_and_path == authority || authority_and_path == format!("{authority}/"),
         "instance URL must be an origin"
     );
     ensure!(
@@ -145,7 +147,7 @@ mod tests {
     #[test]
     fn normalize() {
         assert_eq!(
-            normalize_instance_url(" https://EXAMPLE.com/// ", false).unwrap(),
+            normalize_instance_url(" https://EXAMPLE.com/ ", false).unwrap(),
             "https://example.com"
         );
         assert_eq!(
@@ -160,6 +162,9 @@ mod tests {
             "https://example.com/?x",
             "https://example.com/#x",
             "https://example.com/path",
+            "https://example.com///",
+            "https://example.com/path/..",
+            "https://example.com/%2e",
         ] {
             assert!(normalize_instance_url(raw, false).is_err(), "{raw}");
         }

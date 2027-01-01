@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { Brand, Button } from "../components/primitives";
+import { onboardingError } from "../onboarding/errors";
 import type { ViewState } from "../bridge/types";
 
 export function AccountStrip(props: {
@@ -22,7 +23,8 @@ export function AccountStrip(props: {
     <div class="account-context">
       <strong>{identity()}</strong>
       <small class="instance-origin">{props.instance}</small>
-      <p role="status">{props.view().error || (props.view().synchronized ? "Connected" : "Connecting…")}</p>
+      <p role="status">{(props.view().connection_issue ? onboardingError(props.view().connection_issue) : props.view().error) || (props.view().synchronized ? "Connected" : "Connecting…")}</p>
+      <Show when={props.view().ephemeral}><small>System keyring unavailable. Credentials are kept in memory only for this session.</small></Show>
     </div>
     <div class="account-actions">
       <Button variant="icon" disabled={props.reconnecting()} onClick={props.reconnect}>

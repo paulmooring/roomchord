@@ -1,10 +1,9 @@
 import { render } from "@solidjs/web";
 import { createSignal, createEffect, For, onCleanup, Show } from "solid-js";
-import type { JSX } from "@solidjs/web";
 import { api as browserApi, createWasmBridge, HttpError } from "./bridge/wasm";
-import { createTauriBridge, getBootstrapState, setInstance, clearInstance, login, register, logout, nativeApi } from "./bridge/tauri";
+import { createTauriBridge, nativeApi } from "./bridge/tauri";
 
-import type { ActionKind, AuthResult, BootstrapState, CoreBridge, ViewState } from "./bridge/types";
+import type { ActionKind, CoreBridge, ViewState } from "./bridge/types";
 import "./style.css";
 
 import type { ChatActions } from "./workspace/types";
@@ -15,23 +14,39 @@ const isTauri = "__TAURI_INTERNALS__" in window;
 const createBridge = isTauri ? createTauriBridge : createWasmBridge;
 const api = isTauri ? nativeApi : browserApi;
 
-type ChatProps = { instance: string; nativeInvitation?: JSX.Element; changeInstance?: () => void; signOut: () => void; sessionLost: () => void; initialTicket: string; invite: () => string | null; dismiss: () => void };
+import type { ChatProps } from "./onboarding/types";
+import { NativeApp } from "./onboarding/NativeApp";
+import { BrowserApp } from "./onboarding/BrowserApp";
+import { InviteEntry } from "./onboarding/InviteEntry";
+import { errorText } from "./onboarding/errors";
 
 function Chat(props: ChatProps & { createBridge: () => CoreBridge }) {
   const bridge = props.createBridge();
   const [view, setView] = createSignal<ViewState>();
   const [loadFailed, setLoadFailed] = createSignal(false);
   const unsubscribe = bridge.subscribe(setView);
-  void bridge.connect(props.initialTicket, props.sessionLost).catch(() => setLoadFailed(true));
+  let active = true;
+  let loading = false;
+  function connect(ticket: string) {
+    if (loading || !active) return;
+    loading = true;
+    setLoadFailed(false);
+    void bridge.connect(ticket, props.sessionLost).catch(() => {
+      if (active) setLoadFailed(true);
+    }).finally(() => { loading = false; });
+  }
+  connect(props.initialTicket);
   onCleanup(() => {
+    active = false;
     unsubscribe();
     bridge.disconnect();
   });
-  return <Show when={props.changeInstance && loadFailed() ? undefined : view()} fallback={loadFailed() ? (props.changeInstance ? <section>
-    <p role="status">Could not load the chat client.</p>
+  return <Show when={!loadFailed() && view()} fallback={<section>
+    <p role="status">{loadFailed() ? "Could not load the chat client." : "Connecting…"}</p>
+    <Show when={loadFailed()}><button type="button" onClick={() => connect("")}>Retry connection</button></Show>
     <button type="button" onClick={props.signOut}>Sign out</button>
-    <button type="button" onClick={props.changeInstance}>Change instance</button>
-  </section> : "Could not load the chat client.") : <section role="status">Connecting…</section>}>
+    <Show when={props.changeInstance}><button type="button" onClick={props.changeInstance}>Change instance</button></Show>
+  </section>}>
     {view => <ChatView {...props} bridge={bridge} view={view} />}
   </Show>;
 }
@@ -84,6 +99,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
     <Show when={linkFeedback()}><p role="status">{linkFeedback()}</p></Show>
     <Show when={localFeedback() || view().feedback}><p class="action-feedback" role="status">{localFeedback() || view().feedback}</p></Show>
     <Show when={view().synchronized}>
+      {props.invitationPrompt}
       <Show when={sessionKey()} keyed>
         {_session => <Workspace view={view} actions={actions} previouslySelected={() => !!view().account_id && view().account_id === lastSelectedAccount()} />}
       </Show>
@@ -100,70 +116,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   </div>;
 }
 
-function errorText(error: unknown) {
-  if (error instanceof HttpError) {
-    if (error.code === "invalid_invite") return "Invalid invitation";
-    if (error.status === 429) return "Too many requests. Try again later.";
-    if (error.status === 403) return "Permission denied. Refresh and try again.";
-    if (error.status < 500) return "Request rejected. Check the information and try again.";
-  }
-  return "Request outcome uncertain. Check the current state before trying again.";
-}
-
-type Preview = { community_name: string; approval_required: boolean };
 type Invite = { id: string; kind: string; community_id: string; community_name?: string; created_by_account_id: string; target_account_id: string | null; created_at: string; expires_at: string | null; max_uses: number | null; uses_count: number };
-
-function InviteEntry(props: { token: () => string | null; dismiss: () => void; authenticated?: boolean; sessionLost?: () => void; previewChanged?: (valid: boolean) => void; invalidated?: boolean; accepted?: (status: string) => void }) {
-  const [preview, setPreview] = createSignal<Preview>();
-  const currentPreview = () => props.invalidated ? undefined : preview();
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  let active = true;
-  const controller = new AbortController();
-  onCleanup(() => { active = false; controller.abort(); });
-  async function load() {
-    const token = props.token();
-    if (token === null) return;
-    setPreview(undefined);
-    props.previewChanged?.(false);
-    setError("");
-    if (!token) { setError("Invalid invitation"); return; }
-    setBusy(true);
-    try {
-      const result = await api<Preview>("/api/v1/invites/" + encodeURIComponent(token), "GET", undefined, controller.signal);
-      if (active && token === props.token()) { setPreview(result); props.previewChanged?.(true); }
-    } catch (error) {
-      if (active && token === props.token()) {
-        setError(error instanceof HttpError && (error.code === "invalid_invite" || error.status === 429)
-          ? errorText(error) : "Invitation temporarily unavailable. Try again.");
-      }
-    }
-    finally { if (active) setBusy(false); }
-  }
-  void load();
-  async function accept() {
-    const token = props.token();
-    if (!token || busy()) return;
-    setBusy(true);
-    try {
-      const result = await api<{status: string}>("/api/v1/invites/" + encodeURIComponent(token) + "/accept", "POST", undefined, controller.signal);
-      if (active && token === props.token()) { props.accepted?.(result.status); props.dismiss(); }
-    } catch (error) {
-      if (!active) return;
-      if (error instanceof HttpError && error.status === 401) props.sessionLost?.();
-      else { setError(errorText(error)); if (error instanceof HttpError && error.code === "invalid_invite") setPreview(undefined); }
-    } finally { if (active) setBusy(false); }
-  }
-  return <Show when={props.token() !== null}>
-    <section><h2>Community invitation</h2>
-      <Show when={currentPreview()}>{(item) => <p>{item().community_name} — {item().approval_required ? "Approval required" : "Immediate membership"}</p>}</Show>
-      <p role="status">{props.invalidated ? "Invalid invitation" : error() || (busy() ? "Checking invitation…" : "")}</p>
-      <Show when={props.authenticated && currentPreview()}><button disabled={busy()} onClick={accept}>Accept invitation</button></Show>
-      <Show when={!currentPreview()}><button disabled={busy()} onClick={load}>Refresh invitation</button></Show>
-      <button disabled={busy()} onClick={props.dismiss}>Dismiss invitation</button>
-    </section>
-  </Show>;
-}
 
 function Incoming(props: { sessionLost: () => void }) {
   const [items, setItems] = createSignal<Invite[]>([]);
@@ -311,259 +264,11 @@ function Management(props: { generation: number; view: () => ViewState; action: 
   </section>;
 }
 
-function invitePath(): string | null {
-  if (location.pathname === "/invite") return "";
-  if (!location.pathname.startsWith("/invite/")) return null;
-  const segment = location.pathname.slice("/invite/".length);
-  try { const decoded = decodeURIComponent(segment); return /^[A-Za-z0-9_-]+$/.test(decoded) ? decoded : ""; }
-  catch { return ""; }
-}
-
-function App() {
-  const [signedIn, setSignedIn] = createSignal(false);
-  let ticket = "";
-  const [checking, setChecking] = createSignal(true);
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [mode, setMode] = createSignal<"login" | "signup" | "invite">("login");
-  const [token, setToken] = createSignal(invitePath());
-  const [valid, setValid] = createSignal(false);
-  const [invalidated, setInvalidated] = createSignal(false);
-  function takeTicket() { const initial = ticket; ticket = ""; return initial; }
-  function dismiss() { setToken(null); setValid(false); setInvalidated(false); setMode("login"); history.replaceState(null, "", "/"); }
-  function sessionLost() { ticket = ""; setSignedIn(false); setChecking(false); setError("Sign in to continue"); }
-  async function bootstrap() {
-    setChecking(true); setError("");
-    try { ticket = (await api<{ticket: string}>("/api/v1/auth/connect-ticket", "POST")).ticket; setSignedIn(true); }
-    catch (error) {
-      if (!(error instanceof HttpError && error.status === 401)) { setError(errorText(error)); return; }
-    }
-    setChecking(false);
-  }
-  void bootstrap();
-  async function signOut() {
-    ticket = ""; setSignedIn(false); dismiss(); setChecking(true);
-    try { await api("/api/v1/auth/logout", "POST"); setChecking(false); }
-    catch (error) { setError(errorText(error)); }
-  }
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    const data = new FormData(event.currentTarget as HTMLFormElement);
-    const intent = mode();
-    if (intent === "invite" && (!valid() || !token())) return;
-    const body = {username: data.get("username"), password: data.get("password"), device_label: "Browser",
-      ...(intent === "invite" ? {invite_token: token()} : intent === "signup" ? {signup_code: data.get("signup_code")} : {})};
-    setBusy(true); setError("");
-    try {
-      await api("/api/v1/auth/" + (intent === "login" ? "login" : "register"), "POST", body);
-      if (intent === "invite") dismiss();
-      await bootstrap();
-    } catch (error) {
-      if (intent === "invite" && error instanceof HttpError && error.code === "invalid_invite") {
-        setInvalidated(true);
-        setValid(false);
-        setError("");
-      } else setError(errorText(error));
-    } finally { setBusy(false); }
-  }
-  return <Show when={signedIn()} fallback={
-    <Show when={!checking()} fallback={<><p role="status">{error() || "Checking session…"}</p><Show when={error()}><button onClick={bootstrap}>Retry session check</button></Show></>}>
-      <InviteEntry token={token} dismiss={dismiss} invalidated={invalidated()} previewChanged={valid => { setValid(valid); setInvalidated(false); }} />
-      <h1>Squelch</h1>
-      <button disabled={busy()} onClick={() => setMode("login")}>Sign in</button>
-      <button disabled={busy()} onClick={() => setMode("signup")}>Register with signup code</button>
-      <Show when={valid()}><button disabled={busy()} onClick={() => setMode("invite")}>Register with invitation</button></Show>
-      <h2>{mode() === "login" ? "Sign in" : mode() === "invite" ? "Register with invitation" : "Register with signup code"}</h2>
-      <form onSubmit={submit}>
-        <label for="username">Username</label><input id="username" name="username" required autocomplete="username" />
-        <label for="password">Password</label><input id="password" name="password" type="password" required autocomplete={mode() === "login" ? "current-password" : "new-password"} />
-        <Show when={mode() === "signup"}><label>Signup code<input name="signup_code" required /></label></Show>
-        <button type="submit" disabled={busy() || (mode() === "invite" && !valid())}>{mode() === "login" ? "Connect" : "Register"}</button>
-        <p role="status">{error()}</p>
-      </form>
-    </Show>
-  }>
-    <Chat instance={location.origin} createBridge={createBridge} initialTicket={takeTicket()} signOut={signOut} sessionLost={sessionLost} invite={token} dismiss={dismiss} />
-  </Show>;
-}
-
-function pastedInviteToken(input: string, instance: string): string {
-  const value = input.trim();
-  if (/^[A-Za-z0-9_-]+$/.test(value)) return value;
-  const url = new URL(value, instance);
-  if (url.origin !== instance || !url.pathname.startsWith("/invite/")) throw new Error("Invalid invitation for this instance.");
-  const token = decodeURIComponent(url.pathname.slice("/invite/".length));
-  if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error("Invalid invitation.");
-  return token;
-}
-
-function nativeAuthError(result: AuthResult): string {
-  if (result.code === "missing_token") return "The server did not return a session. Try signing in again.";
-  if (result.code === "invalid_credentials") return "Invalid username or password.";
-  if (result.code && result.code !== "request_failed") return result.code.replaceAll("_", " ");
-  return "Authentication failed. Try again.";
-}
-
-function NativeApp() {
-  const [state, setState] = createSignal<BootstrapState>();
-  const [status, setStatus] = createSignal("Checking session…");
-  const [busy, setBusy] = createSignal(false);
-  const [mode, setMode] = createSignal<"login" | "signup" | "invite">("login");
-  const [ready, setReady] = createSignal(false);
-  async function bootstrap() {
-    setBusy(true);
-    try {
-      const next = await getBootstrapState();
-      setState(next);
-      setReady(next.has_token);
-      setStatus("");
-    } catch { setStatus("Could not load the desktop client."); }
-    finally { setBusy(false); }
-  }
-  void bootstrap();
-
-  async function sessionLost() {
-    setReady(false);
-    setMode("login");
-    setStatus("Sign in to continue");
-    setBusy(true);
-    try { setState(await getBootstrapState()); }
-    catch { setStatus("Sign in to continue. Could not refresh session state."); }
-    finally { setBusy(false); }
-  }
-
-  async function signOut() {
-    if (busy()) return;
-    setBusy(true);
-    try { await logout(); await sessionLost(); }
-    catch {
-      await sessionLost();
-      setStatus("Could not confirm sign out with the server.");
-    } finally { setBusy(false); }
-  }
-
-  async function connectInstance(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    const url = String(new FormData(event.currentTarget as HTMLFormElement).get("instance_url")).trim();
-    setBusy(true);
-    setStatus("");
-    try {
-      const next = await setInstance(url);
-      setState(next);
-      setReady(next.has_token);
-      setMode("login");
-    } catch { setStatus("Invalid instance URL or instance unreachable. Check the address and try again."); }
-    finally { setBusy(false); }
-  }
-
-  async function changeInstance() {
-    if (busy()) return;
-    setBusy(true);
-    setStatus("");
-    try {
-      setState(await clearInstance());
-      setReady(false);
-      setMode("login");
-    } catch { setStatus("Could not clear the instance configuration."); }
-    finally { setBusy(false); }
-  }
-
-  async function acceptInvite(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    const form = event.currentTarget as HTMLFormElement;
-    let token: string;
-    try { token = pastedInviteToken(String(new FormData(form).get("invite_token")), state()!.instance_url!); }
-    catch { setStatus("Invalid invitation for this instance."); return; }
-    setBusy(true);
-    setStatus("");
-    try {
-      const result = await api<{status: string}>("/api/v1/invites/" + encodeURIComponent(token) + "/accept", "POST");
-      form.reset();
-      setStatus(result.status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.");
-      setReady(true);
-    } catch (error) {
-      if (error instanceof HttpError && error.status === 401) await sessionLost();
-      else setStatus(errorText(error));
-    } finally { setBusy(false); }
-  }
-
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy()) return;
-    const data = new FormData(event.currentTarget as HTMLFormElement);
-    const credentials = { username: String(data.get("username")), password: String(data.get("password")) };
-    setBusy(true);
-    setStatus("");
-    try {
-      let result: AuthResult;
-      if (mode() === "login") result = await login(credentials);
-      else if (mode() === "signup") result = await register({ ...credentials, signup_code: String(data.get("signup_code")).trim() });
-      else {
-        let invite_token: string;
-        try { invite_token = pastedInviteToken(String(data.get("invite_token")), state()!.instance_url!); }
-        catch { setStatus("Invalid invitation for this instance."); return; }
-        result = await register({ ...credentials, invite_token });
-      }
-      if (!result.ok) { setStatus(nativeAuthError(result)); return; }
-      const next = await getBootstrapState();
-      setState(next);
-      setReady(next.has_token);
-      if (!next.has_token) setStatus("Could not load the session. Sign in again.");
-    } catch { setStatus("Authentication could not be completed. Try again."); }
-    finally { setBusy(false); }
-  }
-
-  return <>
-    <Show when={state()?.instance_url?.startsWith("http://")}><p role="status">Loopback HTTP allows saving the instance and signing in, but realtime chat requires HTTPS. Change to an HTTPS instance to use chat.</p></Show>
-    <Show when={state()?.ephemeral}><p role="status">System keyring unavailable. Credentials are kept in memory only for this session.</p></Show>
-    <Show when={ready()} fallback={
-      <Show when={state()} fallback={<><p role="status">{status()}</p><button disabled={busy()} onClick={bootstrap}>Retry session check</button></>}>
-        <Show when={state()?.instance_url} fallback={
-          <section>
-            <h1>Connect to an instance</h1>
-            <form onSubmit={connectInstance}>
-              <label>Instance URL<input name="instance_url" type="url" placeholder="https://chat.example.com" required /></label>
-              <button disabled={busy()} type="submit">Connect</button>
-            </form>
-          </section>
-        }>
-          <section>
-            <h1>{mode() === "login" ? "Sign in" : "Register"}</h1>
-            <p>{state()?.instance_url}</p>
-            <button disabled={busy()} onClick={changeInstance}>Change instance</button>
-            <button disabled={busy()} onClick={() => { setMode("login"); setStatus(""); }}>Sign in</button>
-            <button disabled={busy()} onClick={() => { setMode("signup"); setStatus(""); }}>Register with signup code</button>
-            <button disabled={busy()} onClick={() => { setMode("invite"); setStatus(""); }}>Register with invitation</button>
-            <form onSubmit={submit}>
-              <label>Username<input name="username" required autocomplete="username" /></label>
-              <label>Password<input name="password" type="password" required autocomplete={mode() === "login" ? "current-password" : "new-password"} /></label>
-              <Show when={mode() === "signup"}><label>Signup code<input name="signup_code" required /></label></Show>
-              <Show when={mode() === "invite"}><label>Invitation URL or token<input name="invite_token" required /></label></Show>
-              <button disabled={busy()} type="submit">{mode() === "login" ? "Sign in" : "Register"}{state()?.ephemeral ? " (memory only)" : ""}</button>
-            </form>
-          </section>
-        </Show>
-        <p role="status">{status()}</p>
-      </Show>
-    }>
-      <Chat instance={state()?.instance_url ?? ""} nativeInvitation={<section>
-        <form onSubmit={acceptInvite}>
-          <label>Invitation URL or token<input name="invite_token" required /></label>
-          <button disabled={busy()} type="submit">Accept invitation</button>
-        </form>
-        <p role="status">{status()}</p>
-      </section>} createBridge={createBridge} initialTicket="" changeInstance={changeInstance} signOut={signOut} sessionLost={sessionLost} invite={() => null} dismiss={() => {}} />
-    </Show>
-  </>;
-}
-
 const root = document.getElementById("app");
 if (root) {
   try {
-    render(isTauri ? NativeApp : App, root);
+    const renderChat = (props: ChatProps) => <Chat {...props} createBridge={createBridge} />;
+    render(() => isTauri ? <NativeApp chat={renderChat} /> : <BrowserApp chat={renderChat} />, root);
   } catch {
     root.textContent = "Could not load the chat client.";
   }

@@ -2,7 +2,7 @@
 
 Parent: [README](./README.md) · **Status: proposed** · Baseline: `main` at `ae000b5` · Extends [008 DESIGN](../008-linux-tauri-client/DESIGN.md)
 
-**Local implementation approval (2026-12-31):** Paul approved local-only S1/S2 on this Mac and chose to skip Apple Developer Program enrollment, signing identity and notarization for now. S1 uses an unsigned local bundle with a candidate macOS 15.0 deployment floor. Public signing/notarization (S3) and release CI/publishing (S4) are deferred pending a future enrollment decision. Decision 032 remains unchanged. The public-release design below remains proposed; S2 runtime and config changes are outside S1.
+**Local implementation approval (2026-12-31):** Paul approved local-only S1/S2 on this Mac and chose to skip Apple Developer Program enrollment, signing identity and notarization for now. S1 uses an unsigned local bundle with a candidate macOS 15.0 deployment floor. Public signing/notarization (S3) and release CI/publishing (S4) are deferred pending a future enrollment decision. Decision 032 remains unchanged. The public-release design below remains proposed. S1 and the local-baseline S2 qualification have landed, including the native config path described in §5. Remaining S2 gates are listed in [VALIDATION.md](./VALIDATION.md).
 
 ## 1. Overview, workspace and CoreBridge — unchanged from 008
 
@@ -13,7 +13,7 @@ Parent: [README](./README.md) · **Status: proposed** · Baseline: `main` at `ae
 | Build, controller, IPC | Works today (build/unit scope) | Root `Cargo.toml:1–4` excludes `desktop/src-tauri`; its manifest (`:7–23`) uses the same `chat-core`/`client-transport`, with macOS Keychain already selected. `desktop/src-tauri/src/main.rs:18–42` dispatches to the Rust controller task. |
 | SolidJS and CSP | Works today at the integration boundary; real WKWebView smoke pending | `web/src/index.tsx:3–11` selects Tauri by API presence, not OS; `web/src/bridge/tauri.ts:14,72` invokes/listens over IPC. `desktop/src-tauri/tauri.conf.json:4–8` loads `web/dist` with restrictive CSP; `capabilities/default.json:2–4` limits event permissions to `main`. No bridge/UI fork or policy relaxation proposed. |
 | Installer and icons | Small change | `tauri.conf.json:11` defaults to AppImage only. At the baseline only `icons/icon.png` (512×512) was present, without an ICNS or macOS overlay. This is a packaging gap, not a Rust build failure. |
-| Native config location | Small change | `desktop/src-tauri/src/config.rs:54–66` calls `BaseDirs::home_dir()`, **not** `config_dir()`. It uses absolute `XDG_CONFIG_HOME` or `~/.config` even on macOS today. |
+| Native config location | Implemented in S2 | At the baseline, `desktop/src-tauri/src/config.rs` used `BaseDirs::home_dir()` and absolute `XDG_CONFIG_HOME` or `~/.config` on macOS. S2 implemented the native macOS path via `BaseDirs::config_dir()` per §5, preserving Linux behavior. |
 | Keychain, native chrome, transport, measurements | New validation; fixes only where evidence requires | Backends and shell are already wired; 008 `VALIDATION.md:31–35,94–101` does not establish live installed GUI, real Keychain or live native transports. |
 | Public release | New work + external prerequisite | The only desktop workflow is Ubuntu AppImage (`.github/workflows/desktop-appimage.yml:9–59`); no Apple signing, notarization or macOS compatibility gate. Developer ID requires paid enrollment and credentials.[1][4] |
 

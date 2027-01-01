@@ -130,4 +130,3 @@ Teardown immediately followed the test. The server process was killed, the app q
 - WebTransport success and the transport transition/TLS failure gates remain unproven. WSS fallback succeeded in the native probe, and the GUI transport was not instrumented. No connected GUI resource scenario was measured.
 - Minimum macOS 15.0 remains untested on this newer host. Linux packaging and GUI qualification remain separate, with Linux config parity established by unit tests on this host.
 - No Developer Program enrollment, distribution signing, notarization or publication. No roadmap changes.
-

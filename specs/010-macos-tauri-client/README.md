@@ -21,7 +21,7 @@ Add an Apple Silicon macOS build of the same Roomchord desktop client. The stand
 
 ## Local implementation approval (2026-12-31)
 
-Paul approved local-only S1/S2 on this Apple Silicon Mac without Apple Developer Program enrollment, a signing identity or notarization. This implementation covers S1 only. S3 (public signing/notarization) and S4 (release CI/publishing) are deferred pending a future enrollment decision. The proposed public distribution amendment to Decision 032 remains unaccepted.
+Paul approved local-only S1/S2 on this Apple Silicon Mac without Apple Developer Program enrollment, a signing identity or notarization. S1 and the local-baseline S2 qualification have landed on this branch. Remaining S2 interactive and transport gates are tracked in [VALIDATION.md](./VALIDATION.md). S3 (public signing/notarization) and S4 (release CI/publishing) are deferred pending a future enrollment decision. The proposed public distribution amendment to Decision 032 remains unaccepted.
 
 ## Decisions (proposed, not accepted)
 

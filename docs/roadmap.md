@@ -204,3 +204,7 @@ On Linux x86_64, Rust 1.101.0, the root workspace resolved rustls 0.23.49 from 0
 Formatting, locked workspace check, locked all-target Clippy with warnings denied, the locked chat-core WASM check, and `npm ci` and the web production build passed using Node 26.14.0, npm 12.2.3 and newly installed wasm-bindgen-cli 0.2.130. All 123 default workspace tests passed against a disposable PostgreSQL 16-alpine container with four test threads. The ignored suite passed 145 of 146 tests. As in D1 and D2, `access_snapshot_aborted_on_change` timed out refreshing access and passed on an isolated retry. The container was removed and its absence verified.
 
 Root `cargo audit` remained at zero vulnerabilities and one warning for unmaintained `rustls-pemfile` 2.2.0 (RUSTSEC-2025-0134).
+
+### 2027-01-01 · Dependency refresh D5 · unsafe_code guardrail
+
+Added `#![forbid(unsafe_code)]` to the server, chat-core, client-transport and desktop binary and library crate roots. On Linux x86_64 with Rust 1.101.0, formatting, locked workspace check, all-target Clippy with warnings denied, locked chat-core WASM check, core tests (62 passed), and locked desktop check and tests (25 passed, 3 ignored) all passed.

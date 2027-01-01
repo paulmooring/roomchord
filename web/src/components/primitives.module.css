@@ -1,0 +1,14 @@
+.button { border: 1px solid var(--control-border); background: var(--surface-raised); color: var(--text); border-radius: 9px; padding: .55rem .85rem; font-weight: 550; cursor: pointer; }
+.button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.button.danger { background: var(--danger); color: var(--on-danger); border-color: var(--danger); }
+.button.icon { display: inline-flex; justify-content: center; align-items: center; gap: .4rem; }
+.button:disabled { opacity: .65; cursor: default; }
+.field { display: grid; gap: .4rem; min-width: 0; }
+.notice { background: var(--warning-surface); color: var(--warning); padding: .75rem; border-radius: 9px; overflow-wrap: anywhere; }
+.dialog { width: min(27rem, calc(100% - 2rem)); max-height: 90dvh; overflow: auto; background: var(--surface); color: var(--text); border: 1px solid var(--control-border); border-radius: 16px; padding: 1.5rem; box-sizing: border-box; }
+.dialog::backdrop { background: #080c11bb; }
+.dialog h2 { margin: 0; font-size: 1.25rem; }
+.dialog p { color: var(--muted); overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .75rem; }
+.brand { display: flex; align-items: center; margin: 0; min-width: 0; }
+.brand img { width: min(10rem, 100%); height: auto; display: block; }

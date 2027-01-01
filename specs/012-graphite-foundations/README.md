@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -25,9 +25,11 @@ Replace the first visible slice of the harness with a real Graphite surface. A r
 
 ## Acceptance
 
-- [ ] Both bridges render the new component. Cancel and Escape return focus to the invoking control. Confirmation dispatches once. Losing permission or switching accounts invalidates the target.
-- [ ] Test focus containment, long errors, disabled and busy actions, reduced motion and AA contrast. Verify the icon stays present when adjacent reactive text changes.
-- [ ] Confirm assets resolve with the existing CSP, offline and with no third-party requests. Inspect small launcher icons and record any platform differences.
-- [ ] Production build excludes review assets, examples, test fixtures and remote fonts. Record bundle delta relative to the same clean baseline.
+- [x] Both bridges render the new component. Cancel and Escape return focus to the invoking control. Confirmation dispatches once. Losing permission or switching accounts invalidates the target.
+- [x] Test focus containment, long errors, disabled and busy actions, reduced motion and AA contrast. Verify the icon stays present when adjacent reactive text changes.
+- [x] Confirm assets resolve with the existing CSP, offline and with no third-party requests. Inspect small launcher icons and record any platform differences.
+- [x] Production build excludes review assets, examples, test fixtures and remote fonts. Record bundle delta relative to the same clean baseline.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).
+
+The foundation acceptance checks passed in the browser, mocked Tauri boundary and packaged Linux application. The local macOS bundle passed build, launch and icon checks. See the validation record for the native macOS accessibility automation limitation and the platform checks carried forward to 019 and 020.

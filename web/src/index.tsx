@@ -5,6 +5,7 @@ import { createTauriBridge, getBootstrapState, setInstance, clearInstance, login
 
 import type { ActionKind, AuthResult, BootstrapState, Category, Command, Conversation, CoreBridge, Message, Pane, ThreadPane, ViewState } from "./bridge/types";
 import "./style.css";
+import { Brand, Button, ConfirmAction, Notice, TextField } from "./components/primitives";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 const createBridge = isTauri ? createTauriBridge : createWasmBridge;
@@ -76,9 +77,9 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
 
   return <div class="chat-app">
     <header class="app-header">
-      <h1>Squelch</h1>
+      <Brand />
       <p role="status">{view().error || (view().synchronized ? "Connected" : "Connecting…")}</p>
-      <button type="button" disabled={reconnecting()} onClick={reconnect}>Reconnect</button>
+      <Button variant="icon" disabled={reconnecting()} onClick={reconnect}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" /></svg>Reconnect</Button>
       <button type="button" onClick={props.signOut}>Sign out</button>
     </header>
     <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
@@ -171,10 +172,10 @@ function Workspace(props: { view: () => ViewState; actions: ChatActions }) {
       </nav>
     </aside>
     <Show when={view().active_conversation?.id} keyed fallback={<div class="empty-pane"><h2>No conversation selected</h2><p>Choose a channel or direct message, or start a new DM.</p></div>}>
-      {id => <MessagePane pane={() => view().active_conversation!} id={id} actions={actions} busy={busy} edit={edit} />}
+      {id => <MessagePane pane={() => view().active_conversation!} id={id} actions={actions} busy={busy} sessionKey={() => JSON.stringify([view().account_id, view().generation])} edit={edit} />}
     </Show>
     <Show when={view().active_thread?.id} keyed>
-      {id => <MessagePane pane={() => view().active_thread!} id={id} actions={actions} busy={busy} edit={edit} thread={() => view().active_thread!} />}
+      {id => <MessagePane pane={() => view().active_thread!} id={id} actions={actions} busy={busy} sessionKey={() => JSON.stringify([view().account_id, view().generation])} edit={edit} thread={() => view().active_thread!} />}
     </Show>
     <Show when={editor()} keyed>{item => {
       const category = () => view().categories.find(category => category.id === item.id);
@@ -189,7 +190,7 @@ function Workspace(props: { view: () => ViewState; actions: ChatActions }) {
   </div>;
 }
 
-function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions; busy: () => boolean; edit: (kind: Editor["kind"], id?: string) => void; thread?: () => ThreadPane }) {
+function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions; busy: () => boolean; sessionKey: () => string; edit: (kind: Editor["kind"], id?: string) => void; thread?: () => ThreadPane }) {
   const pane = props.pane;
   const [draft, setDraft] = createSignal("");
   const [submitting, setSubmitting] = createSignal(false);
@@ -279,7 +280,7 @@ function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions
     <div class="timeline" ref={element => { timeline = element; observer.observe(element); }} onScroll={reportSeen}>
       <button class="compact" onClick={() => props.actions.loadOlder(props.id)}>Load older messages</button>
       <ol ref={element => observer.observe(element)} aria-label={props.thread ? "Thread message history" : "Message history"} role="log">
-        <For each={pane().messages} keyed={message => message.message_id}>{message => <MessageRow message={message} conversationId={props.id} actions={props.actions} busy={props.busy} />}</For>
+        <For each={pane().messages} keyed={message => message.message_id}>{message => <MessageRow message={message} conversationId={props.id} actions={props.actions} busy={props.busy} sessionKey={props.sessionKey} />}</For>
       </ol>
       <Show when={!pane().messages.length}><p class="muted">No messages yet.</p></Show>
       <ul class="deliveries" aria-label="Delivery status">
@@ -297,15 +298,15 @@ function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions
         if (await props.actions.send(props.id, submittedDraft) && draft() === submittedDraft) setDraft("");
       } finally { setSubmitting(false); }
     }}>
-      <Show when={blocked()}><p class="notice" role="status">{reason()}</p></Show>
-      <label for={props.thread ? "thread-message" : "message"}>{props.thread ? "Thread message" : "Message"}</label>
-      <textarea id={props.thread ? "thread-message" : "message"} value={draft()} disabled={blocked()} onInput={event => setDraft(event.currentTarget.value)} />
-      <button type="submit" disabled={blocked() || submitting() || !draft().trim()}>Send</button>
+      <Show when={blocked()}><Notice>{reason()}</Notice></Show>
+      <TextField id={props.thread ? "thread-message" : "message"} label={props.thread ? "Thread message" : "Message"}>
+      <textarea id={props.thread ? "thread-message" : "message"} value={draft()} disabled={blocked()} onInput={event => setDraft(event.currentTarget.value)} /></TextField>
+      <Button variant="primary" type="submit" disabled={blocked() || submitting() || !draft().trim()}>Send</Button>
     </form>
   </div>;
 }
 
-function MessageRow(props: { message: () => Message; conversationId: string; actions: ChatActions; busy: () => boolean }) {
+function MessageRow(props: { message: () => Message; conversationId: string; actions: ChatActions; busy: () => boolean; sessionKey: () => string }) {
   const message = props.message;
   const [editing, setEditing] = createSignal(false);
   const [body, setBody] = createSignal("");
@@ -324,7 +325,11 @@ function MessageRow(props: { message: () => Message; conversationId: string; act
     </Show>
     <div class="toolbar message-actions">
       <Show when={message().can_edit && !editing()}><button disabled={props.busy()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}>Edit</button></Show>
-      <Show when={message().can_delete}><button disabled={props.busy()} onClick={() => { if (confirm("Delete this message?")) command({ type: "delete_message", ...target() }); }}>Delete</button></Show>
+      <Show when={message().can_delete && props.sessionKey()} keyed>{session =>
+        <ConfirmAction title="Delete this message?" description="Everyone in this conversation will see a deleted message in its place." label="Delete"
+          disabled={props.busy() || !message().can_delete || session !== props.sessionKey()}
+          confirm={() => session === props.sessionKey() && message().can_delete && !props.busy() && command({ type: "delete_message", ...target() })} />
+      }</Show>
       <Show when={message().thread}>
         <button class={message().thread?.has_unread ? "thread-chip unread" : "thread-chip"} title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}>{message().thread?.reply_count} replies <UnreadCount count={message().thread?.unread_count ?? 0} hasUnread={message().thread?.has_unread ?? false} /> <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
       </Show>

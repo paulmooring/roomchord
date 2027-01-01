@@ -67,3 +67,39 @@ These are isolated engine and package checks. Native keyboard, accessibility API
 ## Review package smoke test
 
 The checked-in docs/design/graphite/Squelch.html opened from disk in Playwright Chromium and WebKit. In each engine, opening Prototype → Channel + thread displayed Cold start tests, the archive action and the reply composer with no page errors.
+
+## 2027-01-01 · Graphite implementation
+
+Baseline cc9c46a, local macOS arm64, Node 26.15.1 and npm 11.21.3. The same existing locked dependency graph builds both before and after the change. Native dialog was selected for this first two-action confirmation because the app already uses native dialog for its editors. WebKit requires explicit Tab cycling for the two modal controls in the tested setup. No new library installation or dependency lockfile change was needed.
+
+The foundation adds local CSS tokens and module-scoped primitives, system typography, a local wordmark/mark and static waveform, and the reviewed icon exports at their existing Linux and macOS bundle paths. The message-delete confirmation remains scoped to the row, conversation and session generation. Permission changes remove it and cancel and Escape restore focus. Repeated activation is blocked while submission is pending. Other actions still use their existing handlers.
+
+| Check | Result |
+| --- | --- |
+| npm --prefix web run build (locked Rust WASM, TypeScript, Vite) | Passed. Main JS 98.25 → 102.89 kB (gzip 33.38 → 35.24 kB); main CSS 6.19 → 8.10 kB (gzip 1.94 → 2.46 kB). Waveform 16.05 kB (gzip 5.88 kB). WASM and its JS loader unchanged. The output lists only entry HTML, compiled JS/CSS, local waveform and WASM files. |
+| spec012-graphite-browser.mjs | Chromium production build with mocked server protocol. Cancel, Escape, focus restoration and exact delete command passed. |
+| spec012-graphite-native.mjs | Playwright WebKit with mock Tauri bootstrap, event subscription and IPC. Permission loss and generation/account change dismissed the confirmation without dispatch. Explicit Tab cycle, busy disable, repeated activation and exact payload passed. Desktop CSP response header applied. Wordmark loaded and no external requests observed. |
+| spec006-review-browser.mjs, spec007-read-browser.mjs | Passed, including existing role controls, archived thread, unread and modal occlusion checks. |
+| cargo check --manifest-path desktop/src-tauri/Cargo.toml --locked | Passed with the updated icon assets. |
+| Desktop icon files | 32×32 PNG dimension confirmed with sips. ICNS recognized as a macOS icon (249693 bytes). Source exports copied directly from the reviewed design. |
+
+Run the web build from the repository root, start Vite preview from web/ on 127.0.0.1:4173, then run the four browser scripts above with node from the repository root.
+
+The tests exercise the production frontend with synthetic state and do not require test controls inside the build. Actual installed native apps, desktop launcher appearance on both operating systems, enlarged-text and assistive-technology checks, and live server authorization during deletion remain unverified in this implementation run. Retain these validation items in Spec 012 and the later integration passes. The compatibility probe above remains separate from the production UI evidence.
+
+## 2027-01-01 · Foundation acceptance and package checks
+
+Same cc9c46a baseline, macOS 27.3.1 (26C91) arm64, Linux ARM64 Docker Debian bookworm runtime and Xvfb. Node 26.15.1 and npm 11.21.3. No dependencies changed. The final stylesheet permits the header to wrap and breaks arbitrarily long connection errors.
+
+| Check | Observation |
+| --- | --- |
+| Final production build and existing browser regression scripts | Passed. JS 102.89 kB (35.24 kB gzip), CSS 8.15 kB (2.47 kB gzip); other assets unchanged from the implementation entry above. |
+| Expanded spec012-graphite-native.mjs | Passed at 800 × 600. A long unbroken connection error wraps and the reconnect SVG stays mounted. With a 30 px root font (twice normal), the dialog remains within the viewport with no horizontal content overflow and normal text contrast at least 4.5:1. Reduced-motion preference, disabled action, busy submission, Tab focus, Escape/cancel recovery (Chromium), permission changes, exact command and duplicate prevention tested using the two new scripts. |
+| Live HTTPS server, browser | Disposable PostgreSQL 15 cluster, current server built from the working tree, real HTTPS on local Tailscale interface, Chromium with QUIC and HTTP/2 disabled to exercise WSS. Owner signed in, sent a message, canceled confirmation, deleted it, and saw the tombstone after reload. A second account accepted an invitation and was approved. As User it had no delete action on the owner's message. Promotion to Mod exposed the action; demotion while its confirmation was open dismissed it without deleting the target, which remained after reload. |
+| Linux AppImage | Project Docker script passed for aarch64; Squelch_0.1.0_aarch64.AppImage 94.73 MiB. SHA-256 e4634f975c60b47720913d29daa624b530fd020fb51644c2103c7dc9d7357906. Extracted and ran AppRun in a separate runtime container under Xvfb and a temporary session D-Bus with isolated config. WebKit used software rendering and process sandbox disabled inside the disposable test container only. 1100 × 800 Squelch window appeared. Packaged .DirIcon is a 512 × 512 RGBA PNG with SHA-256 5b4cce1801c5506eeb6b61126f9bb325091875713712026456e6515d6cac3e93, identical to the reviewed Linux icon. Inspected the 32 px source visually. |
+| Linux packaged authenticated confirmation | AT-SPI exposed the native web document, onboarding inputs, account controls, Squelch image, channel navigator, message history and actions. Entered disposable instance URL and account, reached #general through real Tauri IPC and HTTPS. Selected an existing message authored by the test owner. AT-SPI exposed the named Delete this message? dialog with Cancel and Delete buttons. Canceled, reopened and confirmed. SQL verification found zero rows with the deleted body and the second tombstone. Earlier attempts to automate the composer did not produce a new native message; the confirmation test deliberately used an existing message. Native composer interaction receives its own validation in 015. |
+| macOS local unsigned app | Built using cargo tauri build --debug --config src-tauri/tauri.macos.conf.json --bundles app --no-sign -- --locked. Copied the bundle to a temporary installation and opened it, then repeated with the final build. The final executable survived an eight-second direct launch and was stopped deliberately. Info.plist reports Squelch, gg.pwm.squelch and icon.icns. The packaged ICNS matches the source bytes. NSWorkspace returned the installed application's icon, which was rendered and visually inspected at 32 points. |
+
+The native Linux and live-browser checks used the same disposable server with test accounts. The database and server were stopped and temporary TLS key and certificate removed. The app used isolated container configuration. No release assets or credentials are tracked.
+
+The foundation acceptance list is satisfied by the targeted browser, native-boundary and Linux package tests. Native macOS interactive deletion and VoiceOver were blocked by the host: the computer-use helper could not start, System Events denied Apple events (-1743), and AXIsProcessTrusted returned false. Mac login, native keyboard/focus and assistive-technology testing, interactive Finder/Dock and Wayland/x86-64 installation qualification remain part of 019/020. There was no system accessibility permission change, production CSP relaxation, or package signing change. This is a Graphite foundation qualification, with broader platform release qualification tracked in those specs.

@@ -1,6 +1,6 @@
 # Squelch Linux desktop client
 
-Phase 1 distributes the desktop client as an AppImage through GitHub Releases. Choose the AppImage for your Linux CPU architecture (the GitHub workflow builds x86-64). Flatpak and distribution-specific packages are deferred.
+Phase 1 prepares the desktop client as an AppImage. Public distribution is gated by [Spec 020](../specs/020-desktop-alpha-qualification/). Choose the AppImage for your Linux CPU architecture (the GitHub workflow builds x86-64). Flatpak and distribution-specific packages are deferred.
 
 ## Run the AppImage
 
@@ -48,11 +48,11 @@ sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev \
   build-essential pkg-config curl wget file patchelf
 ```
 
-Install Rust via Rustup (the repository pins Rust and the WASM target in `rust-toolchain.toml`) and Node.js with npm (see `.node-version`, or use Node 22.13+ as in CI). From the repository root, install the build CLIs and frontend dependencies:
+Install Rust via Rustup (the repository pins Rust and the WASM target in `rust-toolchain.toml`) and Node.js with npm (see `.node-version`, and the npm version in web/package.json). From the repository root, install the build CLIs and frontend dependencies:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
-cargo install tauri-cli --version '^2' --locked
+cargo install tauri-cli --version 2.13.1 --locked
 npm ci --prefix web
 ```
 
@@ -74,9 +74,9 @@ npm --prefix web run build
 desktop/scripts/build-appimage-docker.sh
 ```
 
-The script builds inside `rust:1.100.1-bookworm` by default. Override the image with `SQUELCH_RUST_IMAGE` if needed. It installs the Linux build dependencies and Tauri CLI, uses a container-local Cargo target directory, and places the resulting AppImage in `desktop/dist/`. The build uses the container's native architecture (typically Linux aarch64 on Apple Silicon). The Linux build and GUI launch still require verification.
+The script builds inside `rust:1.100.1-bookworm` by default. Override the image with `SQUELCH_RUST_IMAGE` if needed. It installs the Linux build dependencies and Tauri CLI, uses a container-local Cargo target directory, and places the resulting AppImage in `desktop/dist/`. The build uses the container's native architecture (typically Linux aarch64 on Apple Silicon). Set `SQUELCH_LINUX_PLATFORM=linux/amd64` or `linux/arm64` to request a specific platform. Each artifact has a SHA-256 file and build record. Verify the checksum before installation.
 
-The `Desktop AppImage` GitHub Actions workflow can be run manually to produce a downloadable workflow artifact. Pushing a `v*` tag also publishes the AppImage as a GitHub Release asset.
+The `Desktop AppImage` GitHub Actions workflow can be run manually to produce a downloadable workflow artifact. The workflow requires manual dispatch and does not publish releases.
 
 ## macOS (local unsigned build)
 
@@ -84,7 +84,7 @@ On Apple Silicon, install Xcode Command Line Tools (`xcode-select --install`), R
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
-cargo install tauri-cli --version '^2' --locked
+cargo install tauri-cli --version 2.13.1 --locked
 npm ci --prefix web
 npm --prefix web run build
 (cd desktop && CI=true cargo tauri build --config src-tauri/tauri.macos.conf.json --bundles app,dmg --no-sign -- --locked)
@@ -101,4 +101,4 @@ Locally built artifacts normally have no quarantine attribute. If a trusted copy
 - Missing WebKitGTK headers or `webkit2gtk-4.1` pkg-config errors: install the development packages above, then rerun the build. The 4.0 WebKitGTK headers are insufficient.
 - AppImage fails to mount or reports a missing FUSE library: install your distribution's FUSE 2 compatibility package (`fuse-libs` on Fedora, `libfuse2` on Debian 12, `libfuse2t64` on Ubuntu 24.04). Alternatively, extract and run without FUSE using `APPIMAGE_EXTRACT_AND_RUN=1 ./Squelch_*.AppImage`.
 - Login is not remembered: check that Secret Service is running in the current graphical session and that the keyring is unlocked.
-- Display problems: try `GDK_BACKEND=x11` to isolate a Wayland-specific issue. Fedora Wayland and X11 compatibility are pending verification.
+- Display problems: try `GDK_BACKEND=x11` to isolate a Wayland-specific issue. Physical Fedora Wayland and X11 qualification remains pending; see the alpha validation records.

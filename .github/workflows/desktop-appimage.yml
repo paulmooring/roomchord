@@ -1,10 +1,7 @@
-name: Desktop AppImage
+name: Desktop AppImage candidate
 
 'on':
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 jobs:
   build:
@@ -15,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.node-version'
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Install Linux dependencies
@@ -31,29 +28,32 @@ jobs:
       - name: Build frontend
         run: npm ci --prefix web && npm --prefix web run build
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version 2.13.1 --locked
       - name: Build AppImage
         working-directory: desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: cargo tauri build --bundles appimage -- --locked
+      - name: Record candidate metadata
+        working-directory: desktop/src-tauri/target/release/bundle/appimage
+        run: |
+          for artifact in *.AppImage; do
+            sha256sum "$artifact" > "$artifact.sha256"
+            {
+              printf 'candidate_commit=%s\n' "$GITHUB_SHA"
+              printf 'architecture=%s\n' "$(uname -m)"
+              rustc --version
+              node --version
+              npm --version
+              cargo tauri --version
+              file "$artifact"
+            } > "$artifact.build-info.txt"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: squelch-linux-appimage
-          path: desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          name: squelch-linux-appimage-candidate
+          path: |
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sha256
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage.build-info.txt
           if-no-files-found: error
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: squelch-linux-appimage
-          path: appimage
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: appimage/*.AppImage
-          fail_on_unmatched_files: true

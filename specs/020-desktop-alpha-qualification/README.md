@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 created: 2027-01-01
 priority: high
 tags:
@@ -32,3 +32,10 @@ Prepare a reproducible Linux AppImage and a documented test run for the small-gr
 - [ ] Record the release decision and unresolved license choice before any public distribution. The spec authorizes planning and verification only.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).
+
+## Qualification resources
+
+- [Operator runbook](OPERATOR.md)
+- [Invited tester guide](TESTER.md)
+- [Seven-day trial protocol](TRIAL.md)
+- [Candidate validation and release decision](VALIDATION.md)

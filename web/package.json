@@ -8,7 +8,8 @@
     "build:core": "cargo build --manifest-path ../Cargo.toml -p chat-core --target wasm32-unknown-unknown --release --locked && wasm-bindgen --target web --out-dir src/generated ../target/wasm32-unknown-unknown/release/chat_core.wasm",
     "dev": "npm run build:core && vite",
     "check": "npm run build:core && tsc --noEmit",
-    "build": "npm run check && vite build"
+    "build:frontend": "tsc --noEmit && vite build",
+    "build": "npm run build:core && npm run build:frontend"
   },
   "dependencies": {
     "@solidjs/web": "2.0.4",

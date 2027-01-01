@@ -23,15 +23,17 @@ RUN cargo build --workspace --release --locked
 # Build the WASM core used by the browser client
 RUN rustup target add wasm32-unknown-unknown && \
     cargo build -p chat-core --target wasm32-unknown-unknown --release --locked && \
-    cargo install --locked wasm-bindgen-cli && \
+    cargo install --locked wasm-bindgen-cli --version 0.2.130 && \
     wasm-bindgen --target web --out-dir /tmp/wasm /src/target/wasm32-unknown-unknown/release/chat_core.wasm
 
-FROM node:26-bookworm AS web
+FROM node:26.14.0-bookworm AS web
 WORKDIR /web
-COPY web ./web
-# Place the prebuilt WASM where vite expects it (web/src/generated/)
-RUN mkdir -p web/src/generated && cp /tmp/wasm/* web/src/generated/
-RUN npm ci && npm run build
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web ./
+# The builder already compiled the locked WASM core.
+COPY --from=builder /tmp/wasm/ ./src/generated/
+RUN npm run build:frontend
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
@@ -42,5 +44,5 @@ COPY --from=builder /src/target/release/server /app/server
 COPY --from=web /web/dist /app/web/dist
 USER app
 ENV WEB_DIST_DIR=/app/web/dist
-EXPOSE 3000 443
+EXPOSE 3000/tcp 443/tcp 443/udp 80/tcp
 ENTRYPOINT ["/app/server"]

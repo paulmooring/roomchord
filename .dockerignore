@@ -1,5 +1,7 @@
 # .dockerignore for the Squelch production image
 target/
+**/target/
+.worktrees/
 **/node_modules/
 **/dist/
 web/src/generated/

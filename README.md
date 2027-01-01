@@ -1,8 +1,8 @@
 # Squelch
 
-An open-source, hosted-first, self-hostable communication application for friends, gaming groups and development communities. This is a personal engineering project, not a startup plan. The goal is an enjoyable, useful Discord/Slack-like experience with open protocols, first-class Linux support and richer gaming integration.
+A hosted-first, self-hostable communication application for friends, gaming groups and development communities. This is a personal engineering project, not a startup plan. The goal is an enjoyable, useful Discord/Slack-like experience with open protocols, first-class Linux support and richer gaming integration.
 
-This repository contains the planning documents, transport experiments, and the first local messaging slice. The launch name is Squelch. The license is still open.
+The Graphite desktop alpha implements text messaging, communities, invitations, private conversations, threads and device management. Public distribution and the license decision remain pending alpha qualification.
 
 ## Start here
 
@@ -20,7 +20,7 @@ The decision log records accepted choices and their qualifications. Later amendm
 
 ## Project state
 
-The Cargo workspace contains the Axum server and a shared Rust chat core. The SolidJS client runs the core as WASM. A local operator can provision device tokens and use `#general` to send messages and read durable history. This slice uses a loopback WebSocket through the Vite development proxy. [Messaging protocol](docs/architecture.md#local-messaging-protocol)
+The Cargo workspace contains the Axum server and a shared Rust chat core. The SolidJS client runs the core as WASM. The Tauri desktop and browser clients share the Rust messaging core. HTTPS deployments use WebTransport with WebSocket fallback. See the [alpha operator and tester instructions](specs/020-desktop-alpha-qualification/). [Messaging protocol](docs/architecture.md#local-messaging-protocol)
 
 ## Local development
 
@@ -30,12 +30,12 @@ Use Rustup, Node.js 26.14.0, npm 12.2.3, and Docker with the Compose plugin. The
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
 
-Start PostgreSQL, create a local account and device session, and run the server from the repository root:
+Start PostgreSQL, create a local owner account, and run the server from the repository root:
 
 ```sh
 docker compose up --detach --wait postgres
 export DATABASE_URL=postgres://chat:chat@127.0.0.1:5432/chat
-cargo run --locked -p server -- provision Ada
+cargo run --locked -p server -- admin create-owner Ada --community Workshop
 cargo run --locked -p server
 ```
 
@@ -47,7 +47,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite and paste the device token printed by `provision`. It expires after 24 hours. Run `provision` with a second display name and open a second tab to try live delivery. If you change the browser origin, set `CHAT_ORIGIN` on the server to that exact origin first. The loopback HTTP listener and Compose credentials are for local development.
+Open the URL printed by Vite and sign in with the owner username and password. Open Community settings to create an invitation and approve the invited registration. Use a separate browser profile or desktop session for a second account. If you change the browser origin, set `CHAT_ORIGIN` on the server to that exact origin first. The loopback HTTP listener and Compose credentials are for local development.
 
 Run the checks from the repository root with PostgreSQL running and `DATABASE_URL` set as above:
 

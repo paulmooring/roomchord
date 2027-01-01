@@ -2286,15 +2286,16 @@ readiness; it does not resolve the outstanding Fedora reference cells.
 
 - [x] KDE portal display and window picker consent and repeated grants
   (F2a PASS for acquisition; window performance FAIL).
-- [ ] Picker cancel/deny (F2c BLOCKED: fresh registered application
-  timed out after 180 s with the desktop locked; F2a unexpected grants
-  remain recorded).
-- [ ] User revoke and capture/publish stop ≤1 s; no automatic recapture
-  (F2c BLOCKED: no consented live session).
-- [ ] PipeWire capture of actual 1920×1080 60 Hz display and window with
-  moving counter/chart; record effective geometry, rate and portal events.
+- [ ] Picker cancel/deny (F2d FAIL trial: fresh app ID returned Success
+  (0), remote refused and session closed; actual cancellation/denial
+  response unproven).
+- [x] User revoke and capture/publish stop ≤1 s; no automatic recapture
+  (F2d Closed signal; last publish +21.6 ms).
+- [x] PipeWire capture of actual 1920×1080 60 Hz display and window with
+  moving counter/chart (F2a capture-only display PASS, window FAIL).
 - [ ] VAAPI/NVIDIA hardware encode/decode attribution where available,
-  independent GPU/backend evidence and utilization.
+  independent GPU/backend evidence and utilization (F2b synthetic NVENC
+  PASS; NVENC-in-publish and hardware decode remain unproven).
 - [ ] Rust/Tauri native rendering for each mode, ≥57 distinct frames/s mean,
   ≥55 in 95% of 1 s windows, ≤5% missing/late, p95 join ≤3 s and
   input-to-display ≤300 ms.
@@ -2658,3 +2659,92 @@ the relay, GTK counter and runner exited. No capture worker, publisher
 or watcher started. The temporary desktop entries and certificates
 were removed, TCP/UDP 4443 and TCP 5179 were clear, and DP-3 remained
 2560×1440@59.95 throughout. No production changes or commit.
+
+### Fedora G3 F2d — unlocked-desktop cancellation and live display trial (2027-01-01)
+
+**FAIL cancellation trial and partial display performance; PASS user
+revoke.** The live browser path ran successfully, but the portal Closed
+signal ended it before the planned 120-second steady interval.
+F2a display capture-only PASS and window capture FAIL, and F2b synthetic
+NVENC PASS, remain in force.
+
+**Cancel/deny.** With Paul available, registered the fresh temporary
+desktop app ID `org.spec009.Cancel.t1798827711`, ScreenCast version 6,
+with the existing nonpersistent source selection and 180 s picker
+timeout. The exact response was:
+
+```
+portal response: Success (0), 1 stream(s); remote not opened
+session close: Ok(())
+Error: unexpected grant during cancel probe
+```
+
+Exit code 1. No consent-scoped remote was opened and no capture worker
+started. This failed the requested cancel proof. The harness cannot
+observe the picker click directly, and no Cancelled (1) or Other (2)
+response was received. Local acquisition terminated safely on the
+unexpected grant. [Cancel log](../../experiments/moq-media/results/fedora-f2d-cancel.log).
+
+**Live display.** Fresh ID `org.spec009.Live.t1798827740` granted one
+MONITOR stream at position (0,0), DP-3 2560×1440@59.95. The existing GI
+worker negotiated progressive I420 at 1920×1080, variable framerate
+0/1, maximum 59951/1000. The fullscreen GTK chart's cells scaled from
+16×16 to 12×12. The existing native-video stdin publisher encoded H.264
+(`avc3.42c02a`, 1920×1080, target 60 fps, 8 Mb/s, zero reorder) with
+actual **software OpenH264**, LowLatency, low complexity and QP 22–51.
+The encoder log explicitly reported no hardware encoder available in
+this build. Hang over WebTransport / moq-lite-07 reached headless Chrome
+via the standalone loopback relay. Three fresh browser profiles joined
+and produced chart-matched canvas paints. Scored 20 complete one-second
+windows after the third join and one-second settling period. The run
+ended spontaneously via the portal Closed notification during the
+steady interval, approximately 23.5 s after publishing began.
+The requested 120 s steady proof remains incomplete.
+
+| DESIGN §5.3 display metric | Bar | F2d observation / verdict |
+| --- | --- | --- |
+| Distinct painted FPS | ≥57 | **FAIL** 54.00 (1,080 distinct frames) |
+| 1 s windows ≥55 FPS | ≥95% | **FAIL** 9/20 (45%) |
+| Missing/late | ≤5% | **FAIL** 120/1,200 (10.00%) |
+| Fresh joins / p95 | ≥3 / ≤3 s | **PASS** 3, 81.2 ms (81.2, 65.3, 65.3 ms) |
+| GTK draw-to-canvas-paint p95 | ≤300 ms | **PASS** 153 ms |
+| Steady interval | ≥120 s | **INCOMPLETE** 20 s, early revoke |
+| Encoded payload | 5–10 Mb/s | **PASS** 6.270 Mb/s |
+| Capture+publish mean CPU / peak RSS | ≤2 cores / ≤750 MiB | **PASS** 1.259 cores / 169.70 MiB |
+| Browser watcher mean CPU / peak RSS | ≤2 cores / ≤750 MiB | CPU **PASS** 0.525 cores; RSS **FAIL** 1,682.61 MiB |
+| User revoke → final publish | ≤1 s | **PASS** +21.59 ms |
+| Hardware encode | Actual backend attribution | Software OpenH264; F2b synthetic NVENC PASS; NVENC-in-publish unintegrated |
+
+Rate, missing/late, payload and resources are short-interval observations;
+the 120 s target was not met. Resource estimates use 19 process-tree
+samples per side (publisher 3 processes, watcher 9), summed RSS and
+process CPU deltas. The browser path measures canvas paint on the same
+host, leaving Rust/Tauri native rendering and physical display timing
+unproven. Geometry is scaled rather than a native 1080p capture in this
+trial; F2a separately exercised native 1080p capture. No watcher errors.
+
+**User revoke.** The portal client received Closed at monotonic
+3317659784566 ns (epoch 1798827769560 ms), before any client-close
+deadline and before worker exit. Classification: `user-revoke`.
+Last captured frame was 2.03 ms before Closed. The capture bus reported
+`gst-resource-error-quark: stream error: target not found (1)`, and the
+worker ended 106.81 ms after Closed. Last successful publish was
+21.59 ms after Closed; the publisher emitted its terminal report
+(1,335 frames, 18,477,095 encoded bytes) and exited. Last matching
+canvas paint was 91.7 ms after Closed, with no newer distinct matched
+paint through the final watcher sample 3,230 ms after Closed
+(3,138.3 ms without a new matched paint). Portal exit code 0; the
+follow-up Close returned UnknownMethod / Object does not exist,
+consistent with the portal having already destroyed the session.
+No automatic recapture, no further publication after publisher exit.
+[Sanitized aggregate](../../experiments/moq-media/results/fedora-f2d-live.json).
+
+**Effort and cleanup.** Picker #1 started at 10:21:51 PST; picker #2
+at 10:22:20, publication at 10:22:26, Closed at 10:22:49 and watcher
+observation ended at 10:22:52. Reused both locked release binaries and
+the F2c harness with an F2d mode alias to preserve historical aggregates.
+No picker retries. Node and Bash syntax checks passed. The wrapper
+removed temporary desktop entries, certificates and browser profiles;
+relay, counter, portal, capture, publisher, watcher and runner stopped.
+TCP/UDP 4443 and TCP 5179 were clear. DP-3 retained its original
+2560×1440@59.95 mode. No sudo, production changes or commit.

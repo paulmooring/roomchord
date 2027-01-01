@@ -9,8 +9,8 @@ import { createServer } from "vite";
 import { tree, resources } from "./process-measure.mjs";
 
 const mode = process.argv[2];
-const f2c = mode === "f2c";
-const run = f2c ? "fedora-f2c-live" : "fedora-f2b-" + mode;
+const f2c = mode === "f2c" || mode === "f2d";
+const run = f2c ? `fedora-${mode}-live` : "fedora-f2b-" + mode;
 const steadySeconds = f2c ? 120 : 300;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const now = () => Date.now();

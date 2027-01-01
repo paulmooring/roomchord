@@ -180,7 +180,7 @@ export function NativeApp(props: { chat: ChatRenderer }) {
         <Show when={intent()}><h2>Community invitation</h2><p>Accept the invitation for this instance.</p><Button disabled={busy()} onClick={() => { const token = intent()?.token; if (token) accept(token); }}>Accept invitation</Button><Button disabled={busy()} onClick={dismiss}>Dismiss invitation</Button></Show>
         <p role="status">{inviteFeedback()}</p>
       </section></Show>}
-      nativeInvitation={<Show when={!intent()}><form onSubmit={acceptManual}>
+      nativeInvitation={() => <Show when={!intent()}><form onSubmit={acceptManual}>
         <TextField id="manual-invite" label="Invitation URL or token"><input id="manual-invite" name="invite_token" type="password" required autocomplete="off" disabled={busy()} /></TextField>
         <Button type="submit" disabled={busy() || !!intent()}>Accept invitation</Button>
       </form></Show>} />

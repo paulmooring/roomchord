@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -26,9 +26,9 @@ Move the existing management controls behind the community menu and scoped actio
 
 ## Acceptance
 
-- [ ] Use separate Owner, Mod and User sessions. Verify row-level controls, rejected escalation, self/peer protection and atomic ownership transfer. Revoke an editor’s authority while it is open.
-- [ ] Exercise link limits, never-expire, clipboard denial, revoke, duplicate direct invites and conflicting reviews. Reload to confirm persistence and private data isolation.
-- [ ] Move a channel across scopes and confirm immediate removal of inaccessible channel history and child threads. Cover read-only, private, archive and both delete confirmations.
-- [ ] Verify settings remain operable at 800 × 600 with keyboard and large text. Run community and conversation browser regressions against a disposable database.
+- [x] Use separate Owner, Mod and User sessions. Verify row-level controls, rejected escalation, self/peer protection and atomic ownership transfer. Revoke an editor’s authority while it is open.
+- [x] Exercise link limits, never-expire, clipboard denial, revoke, duplicate direct invites and conflicting reviews. Reload to confirm persistence and private data isolation.
+- [x] Move a channel across scopes and confirm immediate removal of inaccessible channel history and child threads. Cover read-only, private, archive and both delete confirmations.
+- [x] Verify settings remain operable at 800 × 600 with keyboard and large text. Run community and conversation browser regressions against a disposable database.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).

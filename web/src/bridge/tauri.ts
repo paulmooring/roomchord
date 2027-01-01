@@ -10,8 +10,11 @@ export function getBootstrapState(): Promise<BootstrapState> {
 // Tauri invocations are asynchronous; keep the user's intent order across
 // navigation, read reports, and session lifecycle commands.
 let commandQueue: Promise<unknown> = Promise.resolve();
-function dispatch<T>(cmd: CommandPayload): Promise<T> {
-  const result = commandQueue.then(() => invoke<T>("core_command", { cmd }));
+function dispatch<T>(cmd: CommandPayload, signal?: AbortSignal): Promise<T> {
+  const result = commandQueue.then(() => {
+    signal?.throwIfAborted();
+    return invoke<T>("core_command", { cmd });
+  });
   commandQueue = result.catch(() => {});
   return result;
 }
@@ -46,7 +49,7 @@ export async function acceptInvitation(inviteToken: string, expectedOrigin: stri
 
 export async function nativeApi<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
-  const response = await dispatch<{ status: number; body: T & { code?: string } }>({ type: "api", path, method, body });
+  const response = await dispatch<{ status: number; body: T & { code?: string } }>({ type: "api", path, method, body }, signal);
   signal?.throwIfAborted();
   if (response.status < 200 || response.status >= 300) throw new HttpError(response.status, response.body?.code ?? "");
   return response.body;

@@ -1076,6 +1076,7 @@ impl BrowserClient {
             "parent_archived": access.parent_archived, "can_send": access.can_send(),
             "can_moderate": access.can_moderate(), "can_manage": access.permissions & rbac::MANAGE_CHANNELS != 0,
             "can_archive": self.can_archive(access),
+            "scope_permissions": rbac::names(access.permissions & rbac::CHANNEL_BITS),
             "read_seq": self.effective_read_seq(c.id),
             "unread_count": self.unread_count(c.id),
             "has_unread": self.has_unread(c.id),
@@ -1189,13 +1190,15 @@ impl BrowserClient {
                     .filter(|v| v["category_id"] == c.id.to_string())
                     .cloned()
                     .collect();
-                let can_manage = self.category_permissions(c.id) & rbac::MANAGE_CHANNELS != 0;
+                let permissions = self.category_permissions(c.id);
+                let can_manage = permissions & rbac::MANAGE_CHANNELS != 0;
                 if children.is_empty() && !manage && !can_manage {
                     return None;
                 }
                 let mut value = json!(c);
                 value["channels"] = json!(children);
                 value["can_manage"] = json!(can_manage);
+                value["scope_permissions"] = json!(rbac::names(permissions & rbac::CHANNEL_BITS));
                 Some(value)
             })
             .collect();
@@ -4046,6 +4049,14 @@ mod multi_conversation_tests {
         assert_eq!(view["can_manage_channels"], false);
         assert_eq!(view["categories"][0]["can_manage"], true);
         assert_eq!(view["active_conversation"]["can_manage"], true);
+        assert_eq!(
+            view["active_conversation"]["scope_permissions"],
+            json!(["manage_channels", "view_channel"])
+        );
+        assert_eq!(
+            view["categories"][0]["scope_permissions"],
+            json!(["manage_channels", "view_channel"])
+        );
         assert!(client.open_thread(&thread.to_string()).is_some());
         assert_eq!(client.view_json()["active_thread"]["can_archive"], true);
         assert!(client.command_allowed(&ClientMessage::ArchiveThread {

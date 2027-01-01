@@ -130,8 +130,10 @@ try {
   await button("Sign out").waitFor();
   assert.ok(await page.evaluate(() => testCommands.find(c => c.type === "register").has_signup));
   await page.evaluate(() => window.testAcceptDelay = 400);
+  await button("Community settings").click();
   await page.getByLabel("Invitation URL or token").fill("manual-test-token");
   await button("Accept invitation").click();
+  await button("Back to conversations").click();
   await button("Sign out").click();
   await text("Signed out locally. Server session revocation could not be confirmed.").waitFor();
   assert.equal(await text("Invitation accepted; join request submitted.").count(), 0);

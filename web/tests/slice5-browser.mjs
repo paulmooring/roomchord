@@ -52,10 +52,26 @@ async function login(tab, name, password) {
   await visible(status(tab, "Connected"));
 }
 
-async function openInvites(tab) {
-  if (!(await button(tab, "Create link").isVisible())) {
-    await button(tab, "Manage invitations").click();
+const admin = tab => tab.getByRole("dialog", { name: "Community settings" });
+async function openAdmin(tab, expected) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (!await admin(tab).isVisible()) await button(tab, "Community settings").click();
+    if (await admin(tab).isVisible() && (!expected || await expected.isVisible())) return;
+    await tab.waitForTimeout(150);
   }
+  throw new Error("Community settings did not converge");
+}
+async function closeAdmin(tab) {
+  if (await admin(tab).isVisible()) await button(admin(tab), "Back to conversations").click();
+}
+async function openInvites(tab) {
+  await openAdmin(tab);
+  await visible(button(tab, "Create link"));
+}
+async function confirmAction(tab, target, label, title) {
+  await openAdmin(tab);
+  await target.click();
+  await button(tab.getByRole("dialog", { name: title }), label).click();
 }
 
 async function link(tab, copy = false) {
@@ -95,6 +111,7 @@ async function codeSignup(tab, name, password) {
 }
 
 async function setApproval(tab, required) {
+  await openAdmin(tab);
   const checkbox = tab.getByRole("checkbox", { name: "Approval required" });
   if (await checkbox.isChecked() !== required) {
     await checkbox.click();
@@ -128,6 +145,7 @@ try {
   await hidden(chat(applicant));
   await applicant.reload();
   await visible(heading(applicant, "Waiting for approval"));
+  await openAdmin(owner);
   await button(request(owner, applicantName), "Approve").click();
   await visible(chat(applicant));
   await applicant.getByLabel("Message", { exact: true }).fill("Slice five test message");
@@ -138,7 +156,8 @@ try {
   console.log("PASS: approval, cookie reload, chat and history");
 
   stage = "promotion and rejection";
-  await button(member(owner, applicantName), "Promote to Mod").click();
+  await confirmAction(owner, button(member(owner, applicantName), "Promote to Mod"), "Promote to Mod", "Promote member?");
+  await openAdmin(applicant, heading(applicant, "Pending join requests"));
   await visible(heading(applicant, "Pending join requests"));
   const rejectedName = "rejected" + suffix;
   const rejected = await page();
@@ -173,7 +192,7 @@ try {
   try {
     assert.ok(await Promise.race([fetched, new Promise(resolve => { timeout = setTimeout(() => resolve(false), 15000); })]));
   } finally { clearTimeout(timeout); }
-  await button(member(owner, applicantName), "Demote Mod").click();
+  await confirmAction(owner, button(member(owner, applicantName), "Demote Mod"), "Demote Mod", "Demote moderator?");
   await hidden(request(applicant, rejectedName));
   await hidden(heading(applicant, "Pending join requests"));
   await openInvites(applicant);
@@ -183,6 +202,7 @@ try {
   await hidden(button(applicant, "Revoke"));
   await visible(chat(applicant));
   await visible(status(applicant, "Slice five test message"));
+  await openAdmin(owner);
   await button(request(owner, rejectedName), "Reject").click();
   await visible(heading(rejected, "Join request rejected"));
   await rejected.reload();
@@ -197,14 +217,17 @@ try {
   const directRecipient = await page();
   await codeSignup(directRecipient, directName, freshPassword());
   await direct(owner, directName);
-  await button(directRecipient, "Refresh incoming invitations").click();
-  await button(directRecipient, "Decline").click();
-  await visible(status(directRecipient, "Invitation declined"));
   await direct(owner, directName);
+  await openAdmin(directRecipient);
+  await button(directRecipient, "Refresh incoming invitations").click();
+  await button(directRecipient, "Decline").first().click();
+  await visible(status(directRecipient, "Invitation declined"));
+  await openAdmin(directRecipient);
   await button(directRecipient, "Refresh incoming invitations").click();
   await button(directRecipient, "Accept").click();
   await visible(heading(directRecipient, "Waiting for approval"));
   await hidden(request(applicant, directName));
+  await openAdmin(owner);
   await button(request(owner, directName), "Approve").click();
   await visible(chat(directRecipient));
   console.log("PASS: signup-code lobby, direct decline and accept");
@@ -221,7 +244,7 @@ try {
   await button(owner, "Refresh invitations").click();
   await owner.waitForFunction(() => !Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Refresh invitations")?.disabled);
   assert.ok(await button(owner, "Revoke").count() > 1);
-  await button(applicant, "Revoke").click();
+  await confirmAction(applicant, button(applicant, "Revoke"), "Revoke", "Revoke invitation?");
   const memberRevoked = await page();
   await memberRevoked.goto(memberLink);
   await visible(status(memberRevoked, "Invalid invitation"));
@@ -230,7 +253,7 @@ try {
   await visitor.goto(revoked);
   await button(visitor, "Register with invitation").click();
   // The most recently created link is the last active list row (UUIDv7 order).
-  await owner.getByRole("button", { name: "Revoke", exact: true }).last().click();
+  await confirmAction(owner, button(owner, "Revoke").last(), "Revoke", "Revoke invitation?");
   await credentials(visitor, "revoked" + suffix, freshPassword());
   await button(visitor, "Register").click();
   await visible(status(visitor, "Invalid invitation"));
@@ -261,12 +284,22 @@ try {
   await setApproval(owner, false);
   await visible(heading(waiting, "Waiting for approval"));
   await visible(request(owner, waitingName));
+  await openAdmin(owner);
   await button(request(owner, waitingName), "Reject").click();
   await visible(heading(waiting, "Join request rejected"));
   const immediateName = "immediate" + suffix;
   const immediate = await page();
-  await register(immediate, await link(owner), immediateName);
+  await openInvites(owner);
+  await owner.getByLabel("Never expires").check();
+  await owner.getByLabel("Use limit (optional)").fill("1");
+  const capped = await link(owner);
+  await visible(owner.getByText("0/1 uses · No expiry", { exact: true }));
+  await owner.getByLabel("Never expires").uncheck();
+  await owner.getByLabel("Use limit (optional)").fill("");
+  await register(immediate, capped, immediateName);
   await visible(chat(immediate));
+  await visitor.goto(capped);
+  await visible(status(visitor, "Invalid invitation"));
   await rejected.goto(await link(owner));
   await visible(button(rejected, "Accept invitation"));
   await hidden(chat(rejected));
@@ -297,9 +330,11 @@ try {
   console.log("PASS: immediate registration, login-resumed link and cookie deep link");
 
   stage = "hierarchy and scope removal";
-  await button(member(owner, applicantName), "Promote to Mod").click();
+  await confirmAction(owner, button(member(owner, applicantName), "Promote to Mod"), "Promote to Mod", "Promote member?");
+  await openAdmin(applicant, heading(applicant, "Pending join requests"));
   await visible(heading(applicant, "Pending join requests"));
-  await button(member(owner, directName), "Promote to Mod").click();
+  await confirmAction(owner, button(member(owner, directName), "Promote to Mod"), "Promote to Mod", "Promote member?");
+  await openAdmin(directRecipient, heading(directRecipient, "Pending join requests"));
   await visible(heading(directRecipient, "Pending join requests"));
   await hidden(button(member(applicant, directName), "Remove"));
   await hidden(button(member(applicant, ownerName), "Remove"));
@@ -308,29 +343,114 @@ try {
   await hidden(button(owner, "Leave community"));
   await hidden(button(member(owner, ownerName), "Promote to Mod"));
   await hidden(button(member(owner, ownerName), "Remove"));
+  await closeAdmin(applicant);
   await applicant.getByLabel("Message", { exact: true }).fill("Unsent private draft");
   await openInvites(applicant);
-  await button(member(owner, applicantName), "Remove").click();
+  await confirmAction(owner, button(member(owner, applicantName), "Remove"), "Remove", "Remove member?");
   await visible(heading(applicant, "Community lobby"));
   await hidden(chat(applicant));
   await hidden(status(applicant, "Slice five test message"));
   await hidden(applicant.getByLabel("Message", { exact: true }));
+  await openAdmin(applicant);
   await hidden(heading(applicant, "Members"));
-  await hidden(button(applicant, "Manage invitations"));
+  await hidden(heading(applicant, "Invitations"));
   await direct(owner, applicantName);
+  await openAdmin(applicant);
   await button(applicant, "Refresh incoming invitations").click();
   await button(applicant, "Accept").click();
   await visible(chat(applicant));
+  await closeAdmin(applicant);
   assert.equal(await applicant.getByLabel("Message", { exact: true }).inputValue(), "");
 
+  stage = "scope administration";
+  await closeAdmin(applicant);
+  await openAdmin(owner);
+  await button(admin(owner), "New category").click();
+  let editor = owner.getByRole("dialog", { name: "New category" });
+  await editor.getByLabel("Name").fill("Private Studio");
+  await editor.getByLabel("Access mode").selectOption("scoped");
+  await button(editor, "Save category").click();
+  await hidden(editor);
+  await openAdmin(owner, admin(owner).getByText("Private Studio · scoped", { exact: true }));
+  await button(admin(owner), "New channel").click();
+  editor = owner.getByRole("dialog", { name: "New channel" });
+  await editor.getByLabel("Name").fill("studio-test");
+  await button(editor, "Save channel").click();
+  await hidden(editor);
+  await visible(button(applicant, "# studio-test"));
+  await button(applicant, "# studio-test").click();
+  await applicant.getByLabel("Message", { exact: true }).fill("Scope-private parent");
+  await button(applicant, "Send").click();
+  await visible(status(applicant, "Scope-private parent"));
+  await applicant.locator(".message-row").filter({ hasText: "Scope-private parent" }).getByRole("button", { name: "Start thread" }).click();
+  const threadEditor = applicant.getByRole("dialog", { name: "Start thread" });
+  await threadEditor.getByLabel("Thread name").fill("Scope-private thread");
+  await button(threadEditor, "Create thread").click();
+  await visible(heading(applicant, "Scope-private thread"));
+  await applicant.getByLabel("Thread message", { exact: true }).fill("Private thread reply");
+  await applicant.getByLabel("Thread message", { exact: true }).press("Enter");
+  await visible(status(applicant, "Private thread reply"));
+  await openAdmin(owner);
+  const channelRow = () => admin(owner).getByRole("listitem").filter({ hasText: "# studio-test" });
+  const categoryRow = () => admin(owner).getByRole("listitem").filter({ hasText: "Private Studio · scoped" });
+  await button(channelRow(), "Edit channel").click();
+  editor = owner.getByRole("dialog", { name: "Edit channel" });
+  await editor.getByLabel("Category").selectOption({ label: "Private Studio" });
+  await button(editor, "Save channel").click();
+  await hidden(editor);
+  await hidden(button(applicant, "# studio-test"));
+  await hidden(status(applicant, "Scope-private parent"));
+  await hidden(status(applicant, "Private thread reply"));
+  await openAdmin(owner);
+  await button(categoryRow(), "Roles").click();
+  editor = owner.getByRole("dialog", { name: "Role permissions" });
+  await editor.getByLabel("Role").selectOption({ label: "User" });
+  await editor.getByLabel("view channel").check();
+  await button(editor, "Save role permissions").click();
+  await hidden(editor);
+  await visible(button(applicant, "# studio-test"));
+  await button(applicant, "# studio-test").click();
+  await visible(status(applicant, "Scope-private parent"));
+  assert.equal(await applicant.getByLabel("Message", { exact: true }).isEnabled(), false);
+  await openAdmin(owner);
+  await button(channelRow(), "Edit channel").click();
+  editor = owner.getByRole("dialog", { name: "Edit channel" });
+  await editor.getByLabel("Archived").check();
+  await button(editor, "Save channel").click();
+  await hidden(editor);
+  await openAdmin(owner);
+  await button(categoryRow(), "Edit category").click();
+  editor = owner.getByRole("dialog", { name: "Edit category" });
+  await button(editor, "Delete category").click();
+  const deleteCategory = owner.getByRole("dialog", { name: "Delete category?" });
+  await visible(deleteCategory.getByText("Delete Private Studio. Its channels will become uncategorized."));
+  await button(deleteCategory, "Delete category").click();
+  await hidden(editor);
+  await openAdmin(owner);
+  await hidden(categoryRow());
+  await button(channelRow(), "Edit channel").click();
+  editor = owner.getByRole("dialog", { name: "Edit channel" });
+  assert.equal(await editor.getByLabel("Category").inputValue(), "");
+  assert.equal(await editor.getByLabel("Archived").isChecked(), true);
+  await button(editor, "Delete channel").click();
+  const deleteChannel = owner.getByRole("dialog", { name: "Delete channel?" });
+  await visible(deleteChannel.getByText("Delete studio-test and its message history and threads permanently."));
+  await button(deleteChannel, "Delete channel").click();
+  await hidden(editor);
+  await hidden(status(applicant, "Scope-private parent"));
+  console.log("PASS: scope move, history and thread revocation, read-only grant, archive and both delete confirmations");
+
   stage = "ownership transfer and leave";
-  await button(member(owner, immediateName), "Transfer ownership").click();
+  await confirmAction(owner, button(member(owner, immediateName), "Transfer ownership"), "Transfer ownership", "Transfer ownership?");
+  await openAdmin(immediate, immediate.getByRole("checkbox", { name: "Approval required" }));
   await visible(immediate.getByRole("checkbox", { name: "Approval required" }));
+  await openAdmin(owner);
   await hidden(owner.getByRole("checkbox", { name: "Approval required" }));
-  await button(owner, "Leave community").click();
+  await confirmAction(owner, button(owner, "Leave community"), "Leave community", "Leave community?");
   await visible(heading(owner, "Community lobby"));
   await button(owner, "Sign out").click();
   await visible(button(owner, "Connect"));
+  await closeAdmin(immediate);
   await button(immediate, "Sign out").click();
   await visible(button(immediate, "Connect"));
   await hidden(chat(immediate));
@@ -340,7 +460,8 @@ try {
   assert.ok(transports.size > 0);
   if (process.env.SQUELCH_TEST_WSS === "1") assert.ok(transports.has("WSS"));
   else if (process.env.SQUELCH_TEST_REQUIRE_WT === "1") assert.ok(transports.has("WebTransport") && !transports.has("WSS"));
-} catch {
+} catch (error) {
+  console.log("Failure location:", String(error.stack).match(/slice5-browser\.mjs:\d+:\d+/)?.[0] ?? "unknown");
   // Playwright errors may contain current URLs or form values. Keep them private.
   console.log("FAIL:", stage);
   process.exitCode = 1;

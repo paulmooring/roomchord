@@ -1,14 +1,17 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import type { ViewState } from "../bridge/types";
+import type { JSX } from "@solidjs/web";
+import type { ActionKind, ViewState } from "../bridge/types";
 import type { ChatActions, Editor } from "./types";
 import { Navigator } from "./Navigator";
 import { MessagePane } from "./MessagePane";
 import type { ConversationMemory } from "./ConversationMemory";
 import { PrivateConversationEditor } from "./PrivateConversationEditor";
+import { CommunityAdmin } from "../community/CommunityAdmin";
 import { ConversationEditor } from "./ConversationEditor";
 
-export function Workspace(props: { view: () => ViewState; actions: ChatActions; previouslySelected: () => boolean; memory: ConversationMemory }) {
+export function Workspace(props: { view: () => ViewState; actions: ChatActions; previouslySelected: () => boolean; memory: ConversationMemory; action: (kind: ActionKind, target?: string, enabled?: boolean) => void; sessionLost:()=>void; instance:string; nativeInvitation?:()=>JSX.Element }) {
   const [editor, setEditor] = createSignal<Editor>();
+  const [adminOpen,setAdminOpen]=createSignal(false);
   const [collapsed, setCollapsed] = createSignal(false);
   const [sections, setSections] = createSignal<ReadonlySet<string>>(new Set<string>());
   function toggleSection(key: string, expanded?: boolean) {
@@ -82,6 +85,7 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
   });
   function edit(kind: Editor["kind"], id?: string, scopeType?: Editor["scopeType"]) {
     closeDrawer();
+    setAdminOpen(false);
     setEditor({ kind, id, scopeType });
   }
   function select(id: string) {
@@ -105,10 +109,7 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
       <button type="button" id="navigation-toggle" ref={opener} aria-expanded={(compact() ? drawer() : showSidebar()) ? "true" : "false"} onClick={toggle}>
         {compact() ? "Open navigation" : showSidebar() ? "Hide navigation" : "Show navigation"}
       </button>
-      <button type="button" onClick={() => {
-        const management = document.getElementById("community-management") as HTMLDetailsElement | null;
-        if (management) { management.open = true; management.querySelector<HTMLElement>("summary")?.focus(); management.scrollIntoView({ block: "start" }); }
-      }}>Community settings</button>
+      <button type="button" onClick={() => setAdminOpen(true)}>Community settings</button>
     </div>
     <div class={`chat-workspace${showSidebar() ? "" : " sidebar-hidden"}${view().active_thread ? " has-thread" : ""}${threadOnly() ? " thread-only" : ""}`}>
       <Show when={showSidebar()}>{navigator()}</Show>
@@ -143,6 +144,7 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
         {id => <MessagePane pane={() => view().active_thread!} memory={props.memory} groupLimit={view().group_dm_max_participants} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} thread={() => view().active_thread!} compact={compact()} covered={drawer} />}
       </Show>
     </div>
+    <Show when={adminOpen()}><CommunityAdmin view={view} action={props.action} instance={props.instance} sessionLost={props.sessionLost} nativeInvitation={props.nativeInvitation} edit={edit} close={()=>setAdminOpen(false)}/></Show>
     <Show when={editor()} keyed>{item => {
       const category = () => view().categories.find(category => category.id === item.id);
       const channel = () => channels().find(channel => channel.id === item.id);

@@ -264,3 +264,33 @@ main:has(.auth-screen) { max-width: none; margin: 0; padding: 0; }
 .recipient-footer [role="alert"] { color: var(--danger); margin-bottom: .4rem; }
 .recipient-submit { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .65rem; }
 .recipient-submit p { flex: 1; min-width: 8rem; }
+
+.community-admin.modal { width: min(calc(100% - 2rem), 62rem); height: min(90dvh, 54rem); padding: 0; max-height: 90dvh; overflow: hidden; }
+.community-admin[open] { display: flex; flex-direction: column; }
+.admin-header { padding: .85rem 1.15rem; border-bottom: 1px solid var(--border); gap: .5rem; flex-wrap: wrap; flex: none; background: var(--surface); }
+.admin-header h2, .admin-header p { margin: 0; }
+.admin-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(10rem, 20%) minmax(0,1fr); }
+.admin-nav { background: var(--navigator); border-right: 1px solid var(--border); padding: .7rem; display: flex; flex-direction: column; align-items: stretch; gap: .25rem; overflow: auto; }
+.admin-nav button { background: transparent; border-color: transparent; text-align: left; }
+.admin-content { overflow-y: auto; overflow-x: hidden; min-height: 0; padding: .85rem 1rem; }
+.admin-card { background: var(--surface); padding: .9rem; margin: 0 0 .85rem; border: 1px solid var(--border); border-radius: .65rem; overflow-wrap: anywhere; scroll-margin-top: .5rem; }
+.admin-card h3, .admin-card h4 { margin: 0 0 .55rem; }
+.admin-card header { align-items: center; flex-wrap: wrap; }
+.admin-card header h3 { margin: 0; }
+.admin-card p { margin: .4rem 0; }
+.admin-card form { margin: .65rem 0; min-width: 0; }
+.admin-card input { min-width: 0; }
+.admin-list { list-style: none; padding: 0; margin: .6rem 0 0; }
+.admin-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; min-width: 0; border-top: 1px solid var(--border); padding: .6rem 0; }
+.admin-list li p { margin: .2rem 0; }
+.invite-forms { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .85rem; }
+.invite-forms form { background: var(--window); border-radius: .5rem; padding: .75rem; }
+.invitation-secret { background: var(--selection); padding: .7rem; border: 1px solid var(--accent); border-radius: .5rem; }
+.admin-feedback { background: var(--selection); padding: .5rem; border-radius: .45rem; overflow-wrap: anywhere; }
+@media(max-width: 800px) {
+  .admin-layout { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
+  .admin-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); padding: .35rem; max-height: 8rem; }
+  .admin-nav button { padding: .35rem .5rem; font-size: .85rem; }
+  .admin-content { padding: .6rem; }
+  .invite-forms { grid-template-columns: minmax(0,1fr); gap: .25rem; }
+}

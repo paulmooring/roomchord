@@ -36,7 +36,7 @@ export type ViewState = {
   active_thread: ThreadPane | null;
   users: Participant[];
   can_manage_channels: boolean;
-  roles: { id: string; name: string; system_kind?: string; community_id: string }[];
+  roles: { id: string; name: string; system_kind?: string; permissions?: string[]; community_id: string }[];
   role_scopes: { role_id: string; scope_type: string; scope_id: string; permissions: string[] }[];
   error: string;
   connection_issue?: string | null;
@@ -45,12 +45,12 @@ export type ViewState = {
 
 export type Participant = { account_id: string; display_name: string };
 export type Category = {
-  id: string; name: string; position: number; access_mode: string; can_manage: boolean; channels: Conversation[];
+  id: string; name: string; position: number; access_mode: string; can_manage: boolean; scope_permissions?: string[]; channels: Conversation[];
 };
 export type Conversation = {
   id: string; kind: "channel" | "dm" | "group_dm" | "thread"; name: string | null;
   label: string; category_id?: string | null; position: number; access_mode?: string;
-  participants: Participant[]; archived: boolean; can_send: boolean; can_manage: boolean;
+  participants: Participant[]; archived: boolean; can_send: boolean; can_manage: boolean; scope_permissions?: string[];
   read_seq: number; unread_count: number; has_unread: boolean; has_unread_threads: boolean;
 };
 export type Message = {

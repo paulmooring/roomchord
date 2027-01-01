@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 export type AuthMode = "login" | "signup" | "invite";
 export type ChatProps = {
   instance: string;
-  nativeInvitation?: JSX.Element;
+  nativeInvitation?: () => JSX.Element;
   invitationPrompt?: JSX.Element;
   changeInstance?: () => void;
   signOut: () => void;

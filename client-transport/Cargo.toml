@@ -6,12 +6,11 @@ edition = "2024"
 [dependencies]
 chat-core = { path = "../chat-core" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-tungstenite = "0.29"
-web-transport-quinn = "0.14"
+tokio-tungstenite = "0.30"
+web-transport-quinn = "0.15"
 quinn = { version = "0.11", default-features = false, features = ["ring", "runtime-tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pemfile = "2"
-rustls-native-certs = "0.7"
+rustls-native-certs = "0.8"
 http = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"

@@ -198,7 +198,7 @@ impl Drop for WebTransportSession {
 fn is_tls_error(error: &web_transport_quinn::ClientError) -> bool {
     use web_transport_quinn::ClientError;
     match error {
-        ClientError::Crypto(_) | ClientError::Rustls(_) | ClientError::UnsupportedCpu(_) => true,
+        ClientError::Crypto(_) | ClientError::Rustls(_) => true,
         ClientError::Connection(quinn::ConnectionError::TransportError(error)) => {
             (0x100..0x200).contains(&u64::from(error.code))
                 || error.reason.starts_with("TLS error:")

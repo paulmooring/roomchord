@@ -178,3 +178,9 @@ On macOS arm64, root and desktop formatting checks, locked workspace check, stan
 ### 2027-01-01 · Graphite design handoff and frontend validation
 
 [Specs 012–020](../specs/011-desktop-alpha-experience/#implementation-sequence) cover implementation through alpha qualification. The [review package](design/graphite/Graphite-review.md) includes the selected direction and remaining platform gaps. [Compatibility checks](../specs/012-graphite-foundations/VALIDATION.md) exercised the isolated UI in Chromium, WebKit, WKWebView and WebKitGTK. Packaged application validation remains in the plan.
+
+### 2027-01-01 · Dependency refresh D1
+
+On Rust 1.101.0, the root workspace resolved base64 0.23.1, rand 0.10.5, tokio-tungstenite 0.30.0, tower-http 0.7.1, web-transport-quinn 0.15.1, rustls-native-certs 0.8.5 and rpassword 8.0.0. Formatting, locked workspace check, locked all-target Clippy with warnings denied, the locked chat-core WASM check and all 122 default workspace tests passed using a disposable PostgreSQL 16-alpine container. All six WebTransport listener tests passed. The additional ignored-test run with four test threads passed 145 of 146 tests. `access_snapshot_aborted_on_change` timed out refreshing access and passed on an isolated retry. The container was removed.
+
+Root `cargo audit` reported zero errors and one warning, down from two warnings. The `proc-macro-error2` path through WebTransport disappeared. `rustls-pemfile` 2.2.0 remains a direct dependency of server and client-transport; Cargo also flags the latter declaration as unused.

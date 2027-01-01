@@ -24,8 +24,11 @@ impl std::error::Error for TlsError {}
 
 pub fn platform_roots() -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
-    let certs = rustls_native_certs::load_native_certs().map_err(|e| TlsError(e.into()))?;
-    roots.add_parsable_certificates(certs);
+    let certs = rustls_native_certs::load_native_certs();
+    if let Some(error) = certs.errors.into_iter().next() {
+        return Err(TlsError(error.into()).into());
+    }
+    roots.add_parsable_certificates(certs.certs);
     if roots.is_empty() {
         return Err(TlsError(anyhow::anyhow!("no trusted platform certificates")).into());
     }
@@ -33,13 +36,13 @@ pub fn platform_roots() -> Result<RootCertStore> {
 }
 
 pub(crate) fn config(roots: &RootCertStore) -> Result<ClientConfig> {
-    Ok(ClientConfig::builder_with_provider(
-        web_transport_quinn::crypto::default_provider().map_err(|e| TlsError(e.into()))?,
+    Ok(
+        ClientConfig::builder_with_provider(web_transport_quinn::crypto::default_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| TlsError(e.into()))?
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth(),
     )
-    .with_safe_default_protocol_versions()
-    .map_err(|e| TlsError(e.into()))?
-    .with_root_certificates(roots.clone())
-    .with_no_client_auth())
 }
 
 pub(crate) fn endpoint(uri: &Uri, scheme: &str, path: &str) -> Result<Uri> {

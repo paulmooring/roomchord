@@ -1836,3 +1836,341 @@ processes stopped, generated PEM/key identities removed, TCP/UDP
 4443/4444/4445, TCP 4451/4452/4460/4463/4465/5179/55439 and UDP 4452
 clear. The pre-existing `roomchord-test-postgres-1` remains on 5433
 as before. No system trust-store changes were made.
+
+## S8 — verdict
+
+2027-01-01 PST · S1–S7 evidence at `50eb94a`, Mac host phase complete.
+**Recommendation is proposed for Paul's decision.** Decision 022 remains
+conditional. The current DESIGN locates the Fedora handoff in §7 and
+the risks, budget and stopping rule in §8. Exit criteria are in the
+[spec README](./README.md#exit-criteria).
+
+### Final gate matrix
+
+The reference column rolls up the required gate, including the
+Fedora reference wherever specified. G1 is deliberately synthetic;
+G5 is deliberately desk research. PASS on a host substitute cannot
+clear a Fedora cell. G2 retains the attributable processing failure
+under DESIGN §4 even while its physical-device cells remain blocked.
+
+| Gate | Required/reference verdict | Mac/host sub-verdict | Headline evidence and reference |
+| --- | --- | --- | --- |
+| G1 — browser voice (§5.1) | **PASS** (synthetic) | PASS | Clean WT p95 78.45–133.26 ms with zero missing pulses; shaped worst 184 ms and 1.83% missing; UDP-blocked WSS join p95 608 ms; WebKit WSS 900 s, p95 168/169 ms, 1,800/1,800 pulses each way; wrong-cert rejected. [S2](#gate-1-results) |
+| G2 — native/Tauri voice and processing (§5.2) | **FAIL** + Fedora coverage BLOCKED | Digital voice, gating, IPC, AEC/NS PASS; AGC FAIL; acoustic/device BLOCKED | Mixed p95 44.56/44.15 ms and zero missing; native mean CPU ≤0.0612 core, peak RSS ≤29.28 MiB; 26 metadata-only Tauri invokes; AEC 75.12 dB, NS 14.32 dB reduction, AGC 0.00 dB spread reduction vs ≥6 dB. [S3](#mac-synthetic-measurements), [processing](#processing-probe-and-fail-condition-evidence), [Fedora](#fedora-sub-results-deferred-to-pauls-fedora-system) |
+| G3 — Wayland screen/video (§5.3) | **BLOCKED** | FAIL (all three Mac digital rows) | Browser→native 1920×1072, 41.81 fps, 30.32% missing/late; native→browser paint retry 59.63 fps, 0.62% missing/late, 0.718 Mb/s, 1019.13 MiB watcher; 1080p30 retry 28.89 fps. [S4](#mac-sub-result-table-vs-design-53-adapted-thresholds), [Fedora](#fedora-proof-cells-and-remaining-cross-cutting-checks) |
+| G4 — Wayland game audio (§5.4) | **BLOCKED** | PASS (synthetic transport) | Stereo 48 kHz, 128.40 kb/s, zero of 600 pulses missing; unwanted sustained signatures 50.09/60.71 dB below game; A/V decode skew p95 6.60 ms, added CPU 0.02763 core/RSS 4.66 MiB. [S5](#mac-sub-results-vs-design-54-bars), [Fedora](#fedora-reference-cells) |
+| G5 — mobile feasibility (§5.5) | **BLOCKED** | Four feasibility-documented rows PASS; native Android BLOCKED | iOS XCFramework and Android AAR 0.22.11 artifacts identified; Android native duplex audio/decoder-to-surface integration unproven; all physical-device and packaging execution deferred. [S6](#sourced-mobile-feasibility-matrix) |
+
+**Priority-gate tally: 1 PASS, 1 FAIL, 3 BLOCKED.** G2 additionally
+has blocked Fedora coverage. Cross-cutting checks below are counted
+separately from the five priority gates.
+
+| Required cross-check | Required/reference verdict | Mac/host sub-verdict | Headline evidence and reference |
+| --- | --- | --- | --- |
+| Pins, TLS and transport (§3, §8) | PASS (baseline) | PASS | Relay/net/tokio 0.22.6; WT/WSS negotiated moq-lite-07; negative TLS paths rejected; same pins throughout. [S1](#results-run-s1-20261231-212730-pst), [S2](#final-verdict-and-closeout) |
+| Embed / separate listener (§3, §6) | BLOCKED (full isolation/load qualification) | PASS API and canary | Standalone/embedded idle RSS 17.89/18.09 MiB; separate media listeners; canary survived media task stop; same-process crash isolation unavailable. [S7](#1-standalone-versus-embed-design-3) |
+| Quality / network (§6, §8) | BLOCKED | PASS short high-resolution controls and stepped voice; broader adaptation BLOCKED | 1440p30 and 4K30 each 30 fps, 0.22% missing/late, configured 10/18 Mb/s but actual 0.585/1.148 Mb/s; voice 20 ms/1% step worst p95 173.45 ms, recovery confirmed at 6 s. Automatic rung selection/uplink adaptation, selective drain and outage recovery unexecuted. [S7 quality](#supplementary-cache-shutdown-and-high-resolution-controls), [step](#5-mid-run-adaptation-under-synthetic-impairment) |
+| Relay admission / quotas / cache (§6) | BLOCKED | PASS bounded controls; aggregate limits and drain precision BLOCKED | Third announcement rejected on both builds; 32.02 MiB peak charged cache and ~3 MiB after grace, expired group HTTP 404; auth end ~955 ms, retry denied. Aggregate session/publisher and bandwidth caps, rate enforcement, repeated slow-subscriber/disconnect and receiver drain evidence incomplete. [S7](#2-relay-admission-quotas-and-cache-design-6), [cache](#supplementary-cache-shutdown-and-high-resolution-controls) |
+| Community isolation (§6) | FAIL (bare anonymous shared relay) | FAIL bare control; PASS scoped compensation | A received B payload under broad grant; disjoint prefix control denied B with zero bytes; actual scoped auth and live revalidation denied forbidden paths and revoked both directions. [S7](#3-audience-isolation-design-6), [leases](#2-relay-admission-quotas-and-cache-design-6) |
+| Graceful shutdown (§6) | FAIL | FAIL strict cutoff; PASS bounded drain | Both topologies accepted newcomers beyond 1 s (1,379/1,311 ms); all four newcomer clients failed; standalone exit 3.61 s, embedded media task 3.57 s with healthy canary. [S7](#supplementary-cache-shutdown-and-high-resolution-controls) |
+| 50-participant sizing (§6) | BLOCKED | PASS short voice-only diagnostic | 50/50 publishers and 2 watchers, 100 directed tracks, 66 s, 3.003 Mb/s egress, mean 0.399 core, peak 64.61 MiB; Linux Docker reference mix and five-minute delivery/growth bars unexecuted. [S7](#4-host-participant-scale-design-6--decision-012) |
+| Chat coexistence / process isolation (§6) | BLOCKED | PASS light chat delivery/latency and standalone kill; resync attribution BLOCKED | 335/335 messages committed and delivered; ack p95 17.28→15.62 ms under voice; chat survived relay kill; one resync with setup-related replay, original phase unknown. Full 20 msg/s baseline and mixed load unexecuted. [S7](#chat-coexistence-and-process-isolation-design-3--6) |
+| Fedora portal, devices and hardware (§7, §8) | BLOCKED | Mac partials only | No Fedora GUI, PipeWire per-app graph, real devices, VAAPI/NVIDIA/V4L2 reference or Linux resources; actual Apple VideoToolbox encode/decode established. [S3](#fedora-sub-results-deferred-to-pauls-fedora-system), [S4](#fedora-proof-cells-and-remaining-cross-cutting-checks), [S5](#fedora-reference-cells) |
+| Codec/mobile compatibility and real-network handoff (§8) | BLOCKED | H.264/Opus interoperability PASS; VP8 diagnostic and mobile coverage incomplete | H.264 hardware VideoToolbox and Chromium software paths measured; VP8 control 14.87 fps; licensing, real cellular handoff and mobile device integration remain open. [S4](#mac-host-steady-measurements), [S6](#future-physical-device-procedure--not-executed-in-s6) |
+| Effort/stopping rule (§8) | PASS (spent-effort caps); essential failure trigger | Within both caps; remaining essential work uncertain | See [accounting](#effort-and-budget-accounting) and [trigger analysis](#trigger-analysis-and-recommendation-proposed). |
+
+Cross-check tally: 2 PASS, 2 FAIL, 7 BLOCKED (including the spent-effort check).
+
+S7 overall **FAIL plus BLOCKED coverage**, with measured compensating
+authorization and bounded voice/load successes. Neither relay topology has
+qualified the full reference matrix.
+
+### Effort and budget accounting
+
+Clock basis is local PST (UTC−08:00), crossing midnight on January 1.
+The prior slices record elapsed engineering windows, including unattended
+builds, automated measurement waits and overlapping documentation. There
+is no activity timesheet, so elapsed is a conservative proxy for active
+effort; these figures are rounded estimates, including brief closeout
+work after the last measurement. S2 began before S1 ended, the repo was
+renamed from roomchord to squelch at 22:26 during WebKit execution, and
+finalization was interrupted around the end of the 22:36–22:48 recheck
+until resumption at 22:53:33. No reset of the ongoing session at rename.
+The interruption is included in S2 elapsed; no wait for Fedora or phones
+is charged.
+
+| Slice | Recorded window (PST) | Elapsed proxy (min) | Slice cap |
+| --- | --- | ---: | ---: |
+| S1 | Dec 31 21:24:36–21:28:17, plus documentation | ~4 | 2 h |
+| S2 | Dec 31 ~21:13–23:13 (including S1 overlap) | ~120 | 6 h |
+| S3 | Dec 31 23:14–23:36 | ~22 | 5 h |
+| S4 | Dec 31 23:37–Jan 1 00:16 | ~39 | 8 h |
+| S5 | Jan 1 00:17–00:33:17 | ~17 | 4 h |
+| S6 | Jan 1 00:35–00:41 | ~6 | 3 h |
+| S7 | Jan 1 00:42–~01:02 | ~20 | 6 h |
+| S8 | S8 review, writing and cleanup verification ~01:03–01:07 | ~4 | 2 h |
+| Total | Gross slice sum (including overlap) | 232 | 36 h |
+
+Gross subtotal S1–S7 = 4 + 120 + 22 + 39 + 17 + 6 + 20 =
+228 minutes (3 h 48 min). With S8, gross total is 232 minutes
+(3 h 52 min). Subtracting ~4 minutes for the known S1/S2 overlap gives
+~228 minutes; exact overlap of active work and unlogged documentation
+is unknown. Even treating the entire span from ~21:13 through S8 closeout
+as active engineering (including the interruption and inter-slice gaps)
+leaves substantial headroom versus 36 h. No recorded slice exceeded its
+individual cap. **36 h total cap not exceeded.**
+
+For the 8 h stack-specific glue cap, estimate time attributable to
+adapter/API wiring and compatibility corrections, including the relevant
+parts of harness/runner/script authorship and retries. Exclude generated
+PCM/chart fixtures, detectors, clock calibration, scoring, resource
+sampling, network measurement, ordinary test orchestration, reports and
+unattended measurement time. These allocations are retrospective
+judgment ranges, not recorded active-time subdivisions.
+
+| Slice | Glue estimate (min) | Basis |
+| --- | ---: | --- |
+| S1 | 1–4 | Upstream smoke API hookup, IPv4/TLS key-format correction (all harness work, counted conservatively) |
+| S2 | 5–25 | Publish/Watch wiring, fallback trust/bootstrap script and CA retry setup; exclude clock re-scoring and ~18 min fallback run |
+| S3 | 5–12 | Producer/consumer runner, missing subscribe role correction, Tauri metadata control hookup and upstream processing configuration retry |
+| S4 | 5–10 | Catalog track-info/clock correction, upstream native encoder/consumer and browser paint observer hookup; exclude chart, readback scoring and five full measurement intervals |
+| S5 | 1–4 | Existing native producer/consumer reuse and announcement-before-subscribe correction; exclude marker detector, scheduling and two steady runs |
+| S6 | 0 | Desk research only |
+| S7 | 2–10 | Relay library listener/canary, loopback auth decider, upstream cache timed-group key/API corrections and admission diagnostics; exclude load, chat and impairment measurement scripts |
+| S8 | 0 | Documentation and verification only |
+
+Estimated glue = (1+5+5+5+1+0+2+0) to
+(4+25+12+10+4+0+10+0) = **19–65 minutes (~0.32–1.08 h)**.
+Remaining glue allowance on this estimate is ~6.92–7.68 h. No
+custom DSP, codec, wire framing, congestion controller, maintained
+fork or media-through-IPC workaround was introduced. Even the deliberately
+overinclusive entire elapsed spike proxy is below 8 h.
+**8 h spent-glue cap not exceeded.**
+
+Remaining effort is less certain than sunk effort. For planning only,
+allow 0.5–1.5 h glue to try an existing AGC implementation/API,
+0.5–1 h to wire admission shutdown and scope/quota controls, and
+0.5–1 h for a supported encoder configuration/geometry retry. These
+are bounded investigation allocations, not demonstrated fixes.
+The Fedora capture, native rendering, real-device and Android
+surface/audio adapters have unknown integration effort until the
+supported APIs are exercised; no evidence-backed full remaining-work
+estimate fits or exceeds the cap yet. Re-estimate at each decisive
+retry, stop before the actual remaining allowance is exhausted, and
+seek review if essential work would exceed it. The comparison
+recommendation below is driven by a measured failure rather than cost.
+
+### Trigger analysis and recommendation (PROPOSED)
+
+**Measured failures and their decision relevance**
+
+1. **G2 AGC — decisive essential processing gap on the tested pinned
+   path.** The required device-independent 12 dB level-spread fixture
+   remained at 12.00 dB with AGC off or on (0.00 dB improvement vs
+   ≥6 dB). The wrapper enables a default Sonora controller without
+   adaptive gain, and the bounded explicit adaptive-digital retry also
+   gave ~0 dB improvement and reached full scale. The controlled
+   fixture is a valid processing check under §5.2. AEC and NS passed;
+   their success cannot satisfy the AGC criterion. An external existing
+   processing library or supported OS voice-processing API might
+   resolve this with narrow wiring, but S3 has no passing AGC candidate.
+   Audio processing is mandatory under Decision 021, including for
+   voice-first media. Treat this as an essential failure after the
+   bounded retry for the purposes of §8 and Decision 022.
+   [S3 processing evidence](#processing-probe-and-fail-condition-evidence)
+2. **G3 digital direction failures — real bar misses, reference
+   viability still unresolved.** Browser source rounded to 1072 lines
+   and generated only 14,703 of 18,000 intended frames; native decode
+   delivered 41.81 fps with 30.32% missing/late. In the other direction
+   the direct paint retry corrected the rAF undercount (59.63 fps),
+   but actual payload stayed at 0.718 Mb/s vs 5–10 and browser watcher
+   RSS 1019.13 MiB vs 750. The 30 fps retry also fell short at
+   28.89 fps. Geometry resolver, source pacing, simple chart/encoder
+   bitrate model and browser process accounting are plausible bounded
+   investigation targets. A representative high-motion fixture and
+   actual Fedora render/capture/hardware results are still needed
+   before assigning a Linux essential failure or concluding that a
+   custom subsystem is necessary. [S4](#mac-sub-result-table-vs-design-53-adapted-thresholds)
+3. **S7 strict shutdown cutoff — measured failure on both relay
+   topologies.** Retry still logged admission at 1,379/1,311 ms after
+   shutdown; all newcomers failed to obtain a usable session. A
+   session-layer auth admission switch that closes before relay drain
+   is a plausible narrow fix using the tested auth hook. Re-test the
+   strict acceptance deadline and receiver drain; no completed fix
+   exists. This is a policy integration gap, with successful bounded
+   drain and separate-process chat survival.
+   [S7 shutdown](#supplementary-cache-shutdown-and-high-resolution-controls)
+4. **S7 bare relay isolation — demonstrated security gap with measured
+   compensating control.** Broad anonymous shared grants exposed B's
+   actual data to A; disjoint prefixes prevented the cross-request
+   and scoped authenticated grants rejected forbidden paths and
+   ended revoked sessions in ~955 ms. This establishes a usable
+   enforcement hook on both topologies. Application-owned grants,
+   principal/session accounting and revocation are still required;
+   bare relay deployment is unsuitable for private communities.
+   The compensation is sufficient to avoid treating anonymous
+   configuration alone as evidence that MoQ cannot enforce isolation.
+   [S7 isolation](#3-audience-isolation-design-6)
+
+**Blocked / unproven coverage:** Fedora Wayland portal, PipeWire
+per-app capture, real headset/mic/speaker, device switches, acoustic
+AEC/NS/AGC, actual Linux native render and resource bounds, VAAPI
+or equivalent supported hardware, Android native integration,
+all physical mobile lifecycle/performance, automatic video adaptation
+and full Linux mixed-video/chat sizing still lack required proof.
+These gaps defer those checks under DESIGN §7–§8. Missing hardware,
+calibration or reference loads do not independently trigger fallback.
+
+**Strengths:** G1 passed all synthetic browser voice paths, including
+15-minute WebKit WSS with no >1 s pulse gap. G2's native and mixed
+voice transport passed with zero missing pulses and small CPU/RSS;
+G4's synthetic stereo selection/skew and incremental cost passed.
+S7's 50-publisher host control delivered 100 directed voice tracks
+with mean relay 0.399 core and peak 64.61 MiB. These results warrant
+keeping the MoQ candidate and its experiment intact while comparing
+the essential processing miss. Voice-first is an appropriate order
+of investigation. The current Phase 1 release is text-only and this
+spike is non-blocking; the broader phase-one media requirements still
+include processing, video, game audio, adaptation and mobile feasibility
+(Decisions 019, 021, 022 and 025). Removing AGC or other mandatory
+checks would require a separate scope decision.
+
+**Proposed recommendation: trigger a separately authorized ≤1-day
+LiveKit comparison for the G2 AGC failure while retaining moq.dev
+as a conditional candidate pending the comparison and Fedora proofs.**
+The trigger is the required digital AGC bar missed on a valid
+controlled fixture after the bounded upstream API retry (evidence 1).
+Neither spent-effort cap has been exceeded. Evidence 2–4 identifies
+additional risks, with plausible upstream or application-policy
+remedies; they do not establish a requirement for a custom subsystem.
+The comparison is a recommendation for Paul to authorize, not a
+selection of LiveKit. Re-run the decisive mono 48 kHz/10 ms block,
+12 dB level-spread fixture with equivalent near-end integrity/no
+clipping and ≥6 dB improvement using LiveKit's supported processing
+path on the same host; record whether it exposes a supported native
+integration. If it clears the failure, propose the selection to Paul
+subject to the remaining reference proofs. If both fail, report the
+shared constraint for Paul's scope decision. A supported existing
+MoQ AGC path passing the same fixture within the remaining glue
+allowance would remove this specific trigger on review. No LiveKit
+work was performed in Spec 009.
+
+### Reference proof plan and decision boundaries
+
+Paul supplies the graphical Fedora host after code-complete per
+DESIGN §7; the follow-up operator/agent runs the locked experiment
+and §4 reference repeats with the prerequisites and evidence already
+listed in S3–S7. The following obligations apply to either candidate
+before a final selection, using equivalent fixtures where comparing:
+
+- **Voice (G2):** Native Linux Tauri release GUI plus independent peer,
+  real capture/playout, join p95 ≤2 s, latency ≤200 ms, ≤1% missing,
+  ≤1 core/450 MiB; real device switch ≤2 s, ten PTT/activation cycles
+  with no correlated voice after 200 ms. Establish ≥6 dB each
+  AEC/NS/AGC reduction without clipping or near-end mute. Repeat the
+  deterministic AGC fixture against an existing supported processor.
+- **Video (G3):** consented Wayland display and window 1080p60,
+  portal cancel/deny/revoke ≤1 s and fresh consent, actual supported
+  hardware encode/decode and native surface, ≥57 fps, ≥55 fps in
+  ≥95% windows, ≤5% missing, join ≤3 s, display p95 ≤300 ms,
+  5–10 Mb/s at representative 8 Mb/s target, ≤2 cores/750 MiB
+  each endpoint; camera-shaped 1080p30 ≥29 fps and actual camera
+  device proof where available. Repeat the Mac direction controls
+  with representative motion and the supported upstream settings.
+- **Game audio (G4):** actual per-app PipeWire graph with game,
+  unrelated app and mic; ≥40 dB exclusion and no detectable
+  unintended source, 48 kHz stereo/48–160 kb/s, join ≤2 s,
+  playout ≤250 ms, ≤1% missing, A/V skew ≤80 ms, added ≤0.5 core/
+  100 MiB, revoke/stop ≤1 s and intended-source restart.
+- **S7 policy and quality:** close admission ≤1 s before graceful
+  drain ≤12 s; verify scope, revocation and receiver drain ≤2 s,
+  repeat slow-subscriber/disconnect controls, enforce aggregate
+  principal/publisher, rate and cache policies. Re-run independent
+  uplink/downlink automatic rendition adaptation, distinct selection
+  and unselected drain ≤1 s, downswitch ≤5 s, restore ≤15 s, outage
+  recovery ≤5 s and higher-rung limits with actual offered video load.
+  Run both five-minute 50-peer mixes on Linux arm64 Docker with
+  ≤4 vCPU/4 GiB relay budget; 20 msg/s authenticated chat baseline
+  and co-run, delivery/latency/RSS-growth bars of §6. Qualify embed
+  and standalone where applicable; prefer standalone if the embedded
+  topology alone fails.
+- **Mobile (G5):** follow S6 procedures I/A on physical handsets
+  with toolchains, specifically confirm Android native duplex and
+  decoder-to-surface integration without media IPC or custom
+  subsystem, then supported transport, routing, interruption and
+  device/package proof for both platforms. This requires a later
+  device phase beyond Fedora.
+
+If a supported existing AGC path meets the fixture and Fedora acoustic
+bars, reconsider the decisive MoQ failure. A valid repeated failure of
+any mandatory Fedora voice processing, capture/render, game-source
+isolation, bounded fan-out/adaptation or policy path after the bounded
+retry would independently support a fallback comparison under §8, as
+would evidence that remaining glue exceeds the cap or needs a prohibited
+subsystem. Missing hardware or instrumentation keeps that cell blocked.
+Final proceed-with-moq.dev requires the mandatory checks to pass,
+including credible Android feasibility; no host substitute waives them.
+
+### Final cleanup verification
+
+S8 performed repository, process and environment checks only; no
+new media measurements.
+
+- Process listing found no spike standalone/embedded relay, native
+  runner, browser harness, Tauri harness or S7 measurement process
+  (the invoking Codex command itself mentions these names).
+- `lsof` showed no TCP/UDP sockets on 4443, 4444 or 5179; also clear
+  at the S7 auxiliary endpoints 4445 (TCP/UDP), 4451, 4452 (TCP/UDP),
+  4460, 4463, 4465 and 55439 (TCP).
+- Login keychain query for `Roomchord S2` found no certificate;
+  `security dump-trust-settings` reported no user trust settings.
+  No CA removal needed. `ls -la experiments/moq-media/certs` reported
+  the directory absent; recursive file check found no PEM, key, CRT,
+  CER, P12 or CSR files in the experiment directory.
+- Docker lists only the pre-existing `roomchord-test-postgres-1`
+  container on 5433; no spike router or scratch PostgreSQL container,
+  no spike private network. The S7 scratch container used Docker
+  `--rm`. S7 already recorded both scratch DB
+  drops; read-only database listing in the remaining PostgreSQL
+  container showed only chat, postgres, template0 and template1.
+  No disposable S7 database or listener remains.
+- Root locked Cargo metadata lists chat-core, client-transport and
+  server only. Root Cargo.toml/Cargo.lock diff against `547912e`
+  is empty, and the spike stayed under its independent workspace.
+- Git ignore checks cover certs, logs, results/raw, build/install
+  output and node_modules; no tracked raw logs or generated secrets.
+  All 17 sanitized result JSON files remain tracked. No .gitignore
+  change needed.
+
+Both README exit criteria are satisfied for the bounded host spike
+and the verdict record. Outstanding reference checks remain explicitly
+recorded above.
+
+### Appendix — Decision 022 amendment draft (PROPOSED — NOT accepted)
+
+> Retain moq.dev as the conditional media candidate based on Spec 009's
+> synthetic browser/native voice and selected game-audio results,
+> with final selection deferred pending the essential AGC comparison
+> and remaining reference validation. Authorize any LiveKit comparison
+> separately; its result and a selection change require Paul's decision.
+> Where qualified, embed the upstream relay library with its own TCP/UDP
+> listener and application-owned TLS/admission lifecycle alongside chat,
+> or deploy it separately for process isolation. Keep media sessions and
+> high-bandwidth data independent of application transport and UI IPC.
+> Require application authorization to issue principal- and
+> audience-scoped publish/subscribe grants with active revalidation,
+> revocation and shutdown admission closure. Enforce aggregate session
+> and publisher quotas, bandwidth and quality policy, bounded cache and
+> subscriber/live-edge behavior; verify these controls under required
+> load. Resolve the pinned AGC gap using a supported existing processing
+> library or OS API within the remaining glue budget. Establish Fedora
+> native device/acoustic, portal/PipeWire, hardware encode/decode,
+> rendering, game-audio isolation and resource proofs, full mixed-media
+> adaptation/load and credible iOS/Android integration before
+> unconditional continuation. Preserve Decision 021's media envelope
+> and Decision 025's Rust-owned native state. A reproducible essential
+> failure after bounded retry, excessive necessary glue or a prohibited
+> custom subsystem triggers the fallback comparison procedure; missing
+> target evidence defers selection.
+
+This draft is for review only. The accepted Decision 022 text is retained.

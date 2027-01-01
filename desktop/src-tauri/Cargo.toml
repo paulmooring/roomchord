@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-tauri = "2"
+tauri = { version = "2", features = [] }
 chat-core = { path = "../../chat-core" }
 client-transport = { path = "../../client-transport" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
@@ -23,6 +23,6 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [workspace]

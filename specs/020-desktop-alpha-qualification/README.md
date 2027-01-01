@@ -39,3 +39,4 @@ Record validation in this spec’s VALIDATION.md with the commit, environment, r
 - [Invited tester guide](TESTER.md)
 - [Seven-day trial protocol](TRIAL.md)
 - [Candidate validation and release decision](VALIDATION.md)
+- [Linux memory investigation and platform test candidates](MEMORY.md)

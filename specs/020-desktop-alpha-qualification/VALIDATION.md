@@ -1,6 +1,6 @@
 # Desktop alpha qualification record
 
-**Release decision: HOLD.** Engineering qualification produced a locally installable ARM64 candidate. The seven-day invited trial, private delivery of an x86-64 tester package, physical Fedora qualification, platform follow-up and license choice remain open. No release tag or public binary distribution is authorized.
+**Release decision: HOLD.** Engineering qualification produced a locally installable ARM64 candidate. The seven-day invited trial, physical Fedora and interactive Mac qualification, memory follow-up and license choice remain open. No release tag or public binary distribution is authorized.
 
 ## Candidate and retained builds
 
@@ -59,3 +59,7 @@ Toolchains: macOS 27.3.1 ARM64, Rust 1.100.1, wasm-bindgen 0.2.130, Tauri CLI 2.
 ## Reproduce and continue
 
 Follow [operator runbook](OPERATOR.md), [tester guide](TESTER.md), [trial plan](TRIAL.md) and [desktop packaging](../../desktop/README.md). Generate frontend before standalone Tauri check. Use disposable UTF-8 PostgreSQL and the shared [011 checks](../011-desktop-alpha-experience/#implementation-checks). Run all ignored SQLx checks with DATABASE_URL set. For timeline seeding and private test follow 015 and 016, then stop old server before backup. Compare deterministic digests on fixture only, e.g. `SELECT count(*), md5(coalesce(string_agg(row_to_json(t)::text, ',' ORDER BY row_to_json(t)::text), '')) FROM messages t;` on both databases. Check duplicate sequence pairs grouped by conversation and sequence; never print message content. Serve candidate frontend on both upgraded and restored HTTPS instances, sign in and verify acknowledged messages. Run slice5 on fresh owners/codes with `SQUELCH_TEST_WSS=1` and separately `SQUELCH_TEST_REQUIRE_WT=1`, and execute 019 restart fixture. Use disposable users, tokens and private test certificates. Retain local candidate and prior package, remove disposable databases and credentials after run. The qualification database clusters, fixture credentials and temporary certificates have been removed. The existing development database container was untouched. Local candidate and prior build checksum manifests were verified.
+
+## Follow-up pre-trial packages and memory investigation
+
+[Memory investigation and tester builds](MEMORY.md) records the follow-up. An encrypted-delivery native x86-64 CI build passed and was recovered locally with the package checksum matching the runner log. A release-mode unsigned Apple Silicon DMG was built, verified, mounted, copied and launched. Both packages are in gitignored `desktop/dist/alpha-test/`. Physical Fedora and interactive Mac testing are still due. Blank WebKitGTK exceeded the proposed memory target in the headless comparison, and the 1,000-message history test identified sustained native CPU and memory retention after navigation. Keep the release decision on hold pending the physical measurements, memory follow-up and actual trial.

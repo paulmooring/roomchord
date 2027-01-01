@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub mod fallback;
 pub mod session;
 pub mod ticket;

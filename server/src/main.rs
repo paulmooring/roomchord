@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::{env, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};

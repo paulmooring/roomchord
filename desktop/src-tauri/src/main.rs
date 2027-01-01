@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use serde_json::{Value, json};
 use squelch_desktop::controller::{Command, Controller};
 use tauri::{Emitter, Manager, State};

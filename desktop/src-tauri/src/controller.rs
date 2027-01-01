@@ -104,7 +104,18 @@ pub fn handle_chat_command(
 }
 
 fn http_client() -> Result<Client> {
+    // Preserve reqwest 0.12's WebPKI roots and Ring provider. Reqwest 0.13
+    // otherwise uses the platform verifier by default.
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[allow(deprecated)] // Keep the existing TLS provider for this migration.
+    let provider = rustls::crypto::ring::default_provider();
+    let mut tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Client::builder()
+        .tls_backend_preconfigured(tls)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(IO_TIMEOUT)
         .build()?)

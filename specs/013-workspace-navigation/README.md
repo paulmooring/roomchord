@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -25,9 +25,11 @@ Give a signed-in member one clear place to find channels, unread conversations, 
 
 ## Acceptance
 
-- [ ] Switch rapidly among two channels and a DM during live updates. Header, messages and send destination always resolve to the same ID.
-- [ ] Collapse and reopen sections, resize with a thread open, traverse by keyboard and revoke the active channel. Hidden panes never advance read markers.
-- [ ] Check long names, hundreds of rows, archived and restricted channels, empty membership and a user with only DMs. No offscreen navigation or inaccessible account actions.
-- [ ] Run the read-state browser regression and verify the same behavior in Tauri. Keep legacy selectors working or update them to semantic queries.
+- [x] Switch rapidly among two channels and a DM during live updates. Header, messages and send destination always resolve to the same ID.
+- [x] Collapse and reopen sections, resize with a thread open, traverse by keyboard and revoke the active channel. Hidden panes never advance read markers.
+- [x] Check long names, hundreds of rows, archived and restricted channels, empty membership and a user with only DMs. No offscreen navigation or inaccessible account actions.
+- [x] Run the read-state browser regression and verify the same behavior in Tauri. Keep legacy selectors working or update them to semantic queries.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).
+
+The workspace acceptance checks passed using the browser, mocked Tauri boundary and final authenticated Linux AppImage. The local macOS bundle built and launched. Broader platform accessibility and release qualification remain in 019 and 020. See the [validation record](VALIDATION.md).

@@ -37,7 +37,9 @@ status=0
 for row in ${VIDEO_ROWS:-browser-native native-browser camera vp8}; do
   echo "$(date -u +%FT%TZ) $row"
   row_status=0
-  DEBUG=pw:browser node video-matrix.mjs "$row" >"logs/${VIDEO_ID}-$row.log" 2>&1 &
+  runner=video-matrix.mjs
+  if [ "$row" = game ]; then runner=game-matrix.mjs; fi
+  DEBUG=pw:browser node "$runner" "$row" >"logs/${VIDEO_ID}-$row.log" 2>&1 &
   runner_pid=$!
   wait "$runner_pid" || row_status=$?
   runner_pid=

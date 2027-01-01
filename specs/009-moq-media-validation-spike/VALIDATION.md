@@ -749,3 +749,223 @@ capture permissions were used. All raw logs are ignored. No commit
 was made. Total elapsed S4 time was approximately 39 minutes, including
 five 300 s steady intervals, warmups, join trials, the short VP8
 control, and checks; Wayland proof remains the later Fedora phase.
+
+## Gate 4 · S5 synthetic game-audio routing (Mac host control)
+
+**Gate 4 is BLOCKED on this Mac.** The host experiment exercises selected
+synthetic broadcast transport and decoded A/V timing under DESIGN §5.4.
+The required Fedora graph, capture, permission and lifecycle observations
+remain outstanding. The host sub-results below apply to this transport
+control.
+
+### Environment and procedure
+
+S5 began approximately 00:17 PST on 2027-01-01, on
+`roomchord/spec-009-moq-media-spike` at S4 commit `948be71`. Host macOS
+27.3.1 (26C91), Apple M6 arm64, Rust 1.100.1, Node 26.15.1. It uses the
+existing pinned Hang 0.22.7, moq-audio/moq-video/moq-mux 0.22.11 and
+moq-net/moq-tokio 0.22.6. The audio backend is the same default Opus
+backend used in S3 (kodecs-opus), with 48 kHz stereo, 128 kb/s requested,
+20 ms frames, default codec tuning, legacy Hang container and OpusHead.
+The effective catalog advertises two channels and 48 kHz. All media
+connections use the S1 standalone relay on loopback 4443, scoped leaf
+trust, system roots disabled, WebSocket disabled, no reconnect, and
+WebTransport / `moq-lite-07`. There is no physical capture device or
+OS audio permission involved.
+
+The publisher generates three distinct numbered synthetic pulse/noise
+fixtures, with independently selected `game.hang`, `unrelated.hang`
+and `mic.hang` broadcasts and `audio/main` renditions. The game audio
+producer runs in the same native process as the S4 video publisher; a
+separate native control publisher runs both other sources. The primary
+watcher requests only the game broadcast and S4 video broadcast. The
+short independent diagnostic subscribes to both other broadcasts.
+The actual PCM detector sees both channels, and uses the higher
+correlation amplitude at each of the three carrier frequencies. Each
+100 ms pulse contains the numbered counter in three frequency-coded
+digits. Carrier frequencies are 400, 800 and 1200 Hz. A 0.08 amplitude
+threshold plus confident digit classification identifies pulse onset and
+ID. For attenuation, measure the maximum three-consecutive-20-ms-window
+median correlation for unwanted carriers relative to the selected
+sustained pulse median, with quiet-window noise levels calibrated from
+the decoded samples and positive subscribed control. Retain maximal
+single-window correlation levels separately to show onset/offset codec
+spectral transients.
+
+The S4 1920×1080@30 H.264 chart uses the same video generation and
+VideoToolbox encode/decode path with its fixed 4 Mb/s target. Chart
+generation timestamp and the audio half-second impulse schedule share
+the host epoch; scheduled audio ticks use a monotonic interval anchored
+to the epoch. Match each expected pulse ID to its actual decoded onset.
+Validate video frame ID and low 32-bit burned-in source timestamp, then
+pair each pulse with the nearest source video generation timestamp
+within 34 ms. Skew is the absolute difference between the decoded video
+callback time and the decoded audio onset time for those pairs. This
+matches by source time independently of arrival order. Digital audio
+decode-detector and video readback timestamps exclude audio-device
+buffering and physical display scanout. Native processes share the OS
+epoch, and the S3 conservative clock bound (twice the sum of one ms and the
+worst reported runner Date/performance offset) is retained.
+
+The S5 Mac minimum is one 300 s video-only steady interval and one
+300 s video-plus-game interval, each after at least 30 s warmup, with
+five independent game-only watcher joins. This is a reduced repetition
+count from DESIGN §4 (three steady repeats and ten joins).
+Use S4's cumulative CPU-time and summed process-tree RSS method at 1 Hz,
+no idle subtraction. The dedicated unrelated/mic publisher's cost is
+separate from the matched publisher comparison. Native VideoToolbox
+service activity outside the observed process trees is unaccounted for.
+Application payload is measured from the game consumer's encoded byte
+counter; separate partial macOS socket-traffic snapshots are logged as
+network diagnostics.
+
+### Fedora reference cells
+
+| Required DESIGN §5.4 proof | Status | Missing environment/evidence |
+| --- | --- | --- |
+| Real game process selected via existing PipeWire per-app capture | BLOCKED | Graphical Fedora Wayland session, real game/test process and anonymized node graph/source labels |
+| Unrelated process exclusion on actual OS routing | BLOCKED | Independently routed unrelated audio process |
+| Mic accidental-capture exclusion | BLOCKED | Separate microphone signal on the real capture graph |
+| Game node stop/restart lifecycle | BLOCKED | Actual PipeWire node removal and new node selection |
+| Revoke/stop capture within 1 s of notification | BLOCKED | Real OS revoke event and last capture/publication timestamp |
+| Restart reselects only intended source | BLOCKED | Explicit intended-node selection after Fedora process restart |
+| Distinguish a global-monitor diagnostic from per-app capture | BLOCKED | Actual graph and source identification on Fedora |
+
+No custom audio graph engine or alternate capture stack is involved.
+The synthetic publisher route disable/recreation only establishes the
+host transport selection behavior. Decision 022 remains conditional.
+
+### Probe and effort record
+
+Initial source/API and implementation review 00:17–00:20 PST. The first
+short probe attempted subscription before the scheduled game route was
+announced and returned `unroutable`; the runner then waits until the
+route is published before watcher start. A second short probe ran
+00:20–00:21 PST with eight seconds steady, two fresh joins and a short
+diagnostic. It decoded 16/16 game impulses, detected both unwanted
+sources on their explicit control subscriptions and verified no game
+frames after disable. The probe exposed 20 ms tick phase jitter from
+rounding wall time, addressed by anchoring the monotonic source interval
+to the scheduled start epoch. Probe raw data remains ignored, including
+the failed first attempt. Neither probe is included in the final
+performance matrix.
+
+### Mac sub-results vs DESIGN §5.4 bars
+
+Final run `s5-final` started 00:21:45 PST. Video-only steady
+00:22:19–00:27:19; combined steady 00:27:54.5–00:32:54.5.
+Both provided 300 process-tree samples at 1 Hz. The game source and both
+control publishers each wrote 600 scheduled numbered impulses in the
+combined interval. There were 15,000 decoded 960-sample stereo frames,
+14,400,000 samples per channel and zero decoder errors. The 48 kHz
+stereo effective payload rate is derived from 4,814,603 bytes over
+14,999 inter-frame intervals. Native hardware VideoToolbox H.264 High
+L4.0 (`avc3.640028`) encode and decode both logged
+`hardware=Some(true)` on the actual sessions.
+
+| Mac synthetic sub-result | DESIGN adapted bar | Measured | Status |
+| --- | --- | --- | --- |
+| Game audio effective stereo Opus | 48 kHz, two channels | 48 kHz, stereo, 128 kb/s configured, 20 ms packets | PASS |
+| Game audio payload | 48–160 kb/s | 128.40 kb/s received application payload | PASS |
+| Game-only fresh joins | p95 ≤2 s, n≥5 | median 20.46 ms, p95/max 301.42 ms (n=5) | PASS |
+| Scheduled input → decoded audio onset | p95 ≤250 ms | median 4.48 ms, p95 5.56 ms, max 6.48 ms; clock bound 6.89 ms | PASS |
+| Late/missing numbered impulses | ≤1% | 0/600 (0%), no duplicate or unexpected IDs | PASS |
+| Unrelated-app sustained signature | ≥40 dB below game or undetectable | 50.09 dB below game (0.001091 versus 0.348874 selected) | PASS |
+| Mic sustained signature | ≥40 dB below game or undetectable | 60.71 dB below game (0.000321 versus 0.348874 selected) | PASS |
+| Positive diagnostic control | Both other signatures detectable | Unrelated and mic IDs 1–4 each; pulse medians 0.346745 and 0.350524 | PASS |
+| Absolute A/V decode-callback skew | p95 ≤80 ms | median 5.11 ms, p95 6.60 ms, max 27.03 ms (600/600 matched) | PASS |
+| Added publisher CPU | ≤0.5 logical core | +0.02763 core (0.06806 → 0.09569) | PASS |
+| Added publisher peak RSS | ≤100 MiB | +4.66 MiB (82.28 → 86.94) | PASS |
+| Synthetic disable | No payload after 1 s | 0 frames, 0 impulses, bytes unchanged at 5,353,960 through pre-restart window | PASS |
+| Fresh subscription after synthetic restart | Only intended game source | Game IDs 678–683 consecutive and matched restarted publisher; unrelated/mic 62.12/68.08 dB below game | PASS |
+
+The five fresh join times were 25.42, 17.99, 16.27, 301.42 and
+20.46 ms. The onset and confident digit timestamps coincided for these
+600 steady impulses. Scheduled generation lag p95 was 3.07 ms
+(max 4.01 ms); actual-write-to-detector p95 2.78 ms. The conservative
+native clock bounds were 4.27 ms for video-only and 6.89 ms combined.
+The audio and video observations are digital callbacks within these
+bounds. The video frame paired to an impulse had a median source
+timestamp offset of −15.69 ms (nearest source frame, within one 30 Hz
+frame); skew uses the two observed callback times. All 600 matched
+pairs contribute to the skew percentile.
+
+Isolation uses the sustained marker rather than a single FFT-like
+window. With the selected pulse median 0.348874, the effective 40 dB
+correlation threshold is 0.003489, and neither unwanted sustained
+signature reached it. In quiet windows of the game subscription,
+unrelated/mic p95 sustained amplitude was 0.00002925/0.00002818.
+The short diagnostic's corresponding quiet p95 was
+0.00002965/0.00026489, with fully detectable numbered pulses above
+0.34 amplitude. Maximal single-window unwanted amplitudes were
+0.010600 (30.35 dB below selected) and 0.005926 (35.40 dB below
+selected), including codec spectral transients at pulse boundaries.
+No single window reached the pulse detection threshold 0.08 for
+either unwanted source. The sustained signature test, positive control
+and full game sequence support Mac synthetic subscription isolation.
+
+### Matched resource and disable observations
+
+| Steady process tree | Video-only mean/p95 cores | Video-only peak MiB | Combined mean/p95 cores | Combined peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Native video/game publisher | 0.06806 / 0.07008 | 82.28 | 0.09569 / 0.10012 | 86.94 |
+| Native watcher | 0.03104 / 0.04003 | 36.53 | 0.04652 / 0.05024 | 40.94 |
+| Separate unrelated/mic publisher | — | — | 0.04850 / 0.05044 | 30.80 |
+| Standalone relay | 0.01605 / 0.02007 | 30.72 | 0.02666 / 0.03013 | 39.80 |
+
+The baseline video decoded 30.000 fps and the combined run 29.997 fps.
+Video application payload 0.37210 and 0.37192 Mb/s respectively, fixed
+4 Mb/s configuration. These match S4's low-complexity chart control;
+this is no additional G3 payload-capability validation. Partial
+`nettop -n -P -x -L 1 -J bytes_in,bytes_out -p <pid>` counters
+sampled two times in each steady interval independently from media
+payload: baseline measured 4,823,316 publisher outbound bytes in
+98.94 s and combined 6,825,765 in 101.87 s. Watcher inbound bytes
+4,820,364 and 6,824,391 respectively. These are partial socket traffic
+diagnostics, not full-interval link rates. The control publisher
+continued generating both tracks during the steady run, with no
+steady control subscription demand.
+
+The game route was withdrawn at 00:32:56.503, 19.52 ms after the last
+decoded payload callback. The old game consumer reported upstream
+`moq: unroutable` 10.29 ms after withdrawal. From one second after
+withdrawal until restart at 00:33:00.503 it received no game payload
+or impulses; counter stayed at 5,353,960 bytes. A fresh game-only
+subscription after recreation detected IDs 678–683, verified against
+the restarted publisher's records, with the other signature levels
+62.12 and 68.08 dB below the selected amplitude. The observer records
+the upstream terminal route error explicitly. This demonstrates the
+synthetic publication/selection lifecycle and leaves the real OS
+revoke/restart cells blocked.
+
+### Evidence, verification and cleanup
+
+- [Sanitized S5 aggregate](../../experiments/moq-media/results/s5-game-summary.json)
+- [Synthetic fixture and detector](../../experiments/moq-media/src/game_audio.rs)
+- [Native S4/S5 CLI](../../experiments/moq-media/src/bin/native-video.rs)
+- [Matched runner](../../experiments/moq-media/game-matrix.mjs)
+- [Runbook](../../experiments/moq-media/README.md)
+
+Reproduce the aggregate with `node summarize-game.mjs s5-final` from
+the experiment directory. Raw per-peer JSONL events, stderr, CPU/RSS
+samples and partial socket counters remain ignored in
+`results/raw/s5-final-game/`. The default replay command runs the
+same local S1 relay setup with a fresh `VIDEO_ID` and
+`VIDEO_ROWS=game`. Final combined trial including disable/rejoin
+finished 00:33:04; supervisor exited successfully at approximately
+00:33:17 after relay drain and certificate removal. Review, adaptation,
+probes and complete measurement runs took approximately 17 minutes
+including the two full five-minute intervals and warmups. No custom
+codec or graph engine was needed.
+
+The locked experiment all-target Cargo check, all-target Clippy
+(`-D warnings`), formatting check, Node syntax checks and shell syntax
+check passed. Root locked Cargo metadata contains only chat-core,
+client-transport and server, excluding this experiment. Root manifests,
+lockfile and production files are untouched. Ports 4443 TCP/UDP, 4444
+TCP/UDP, 5179 TCP were clear and generated `certs/` absent. No native
+runners, measurement runner or relay remained. The experiment used no
+global trust installation or external network path. No commit was made.
+
+**G4 remains BLOCKED pending Fedora reference proof**, with all listed Mac
+synthetic transport sub-results meeting their adapted thresholds.

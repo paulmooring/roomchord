@@ -1,0 +1,666 @@
+{
+  "id": "s5-final",
+  "started": "2027-01-01T08:21:45.345Z",
+  "config": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "bitrate": 4000000
+  },
+  "seconds": 300,
+  "warmup": 30,
+  "joinCount": 5,
+  "environment": {
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+    "hardware": "Apple M6",
+    "arch": "arm64",
+    "commit": "948be711e35b3526236406d436755f4b7d9af879",
+    "node": "v26.15.1",
+    "pins": [
+      "hang 0.22.7",
+      "moq-audio/video/mux 0.22.11",
+      "moq-net/tokio 0.22.6",
+      "kodecs-opus 0.2.1"
+    ],
+    "fixtureSha256": [
+      "91cb70d7214c287f9963faf50160c210879737e9c67816c15d7ccac086100ccc",
+      "e93e9533b59f66513e0c146df4d2e08ee251569d16841410fb4869f6d68eefe2"
+    ],
+    "trust": "scoped S1 PEM, loopback WT",
+    "command": "VIDEO_ID=s5-final VIDEO_ROWS=game ./video-matrix.sh",
+    "fixtureFiles": [
+      "src/game_audio.rs",
+      "src/bin/native-video.rs"
+    ]
+  },
+  "baseline": {
+    "start": 1798791739000,
+    "end": 1798792039000,
+    "publisher": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.0699938481969361,
+        "p95": 0.0700756015828603,
+        "max": 0.08011113072382332,
+        "mean": 0.06806014359570356
+      },
+      "peakRSSMiB": 82.28125,
+      "processCounts": [
+        1
+      ]
+    },
+    "watcher": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.03001136416646163,
+        "p95": 0.040032917692086695,
+        "max": 0.04020220847141804,
+        "mean": 0.031036819328287415
+      },
+      "peakRSSMiB": 36.53125,
+      "processCounts": [
+        1
+      ]
+    },
+    "clockDeltaMs": {
+      "n": 666,
+      "median": 0.337158203125,
+      "p95": 0.8916015625,
+      "max": 1.136474609375
+    },
+    "videoCatalog": {
+      "kind": "catalog",
+      "catalog": {
+        "codec": "avc3.640028",
+        "codedWidth": 1920,
+        "codedHeight": 1080,
+        "color": {
+          "primaries": 1,
+          "transfer": 1,
+          "matrix": 1,
+          "range": "limited"
+        },
+        "bitrate": 4000000,
+        "framerate": 30,
+        "reorder": 0,
+        "container": {
+          "kind": "legacy"
+        }
+      }
+    },
+    "videoBackend": {
+      "kind": "backend",
+      "name": "videotoolbox",
+      "applied": "Applied { preset: Some(LowLatency), controls: \"real-time, no frame reordering, QP 25-51 under a 5-frame and 1 s limit at the bitrate\", cut: true, frame_drops: Allowed }"
+    },
+    "transport": {
+      "kind": "connection",
+      "transport": "Some(WebTransport)",
+      "protocol": "moq-lite-07"
+    },
+    "videoFrames": 9000,
+    "videoStats": {
+      "kind": "stats",
+      "time": 1798792040148.812,
+      "bytes": 15551980,
+      "frames": 10030
+    },
+    "relay": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.019944961450372684,
+        "p95": 0.020068392257696372,
+        "max": 0.020213390433529373,
+        "mean": 0.016053588335857003
+      },
+      "peakRSSMiB": 30.71875,
+      "processCounts": [
+        1
+      ]
+    },
+    "videoPayloadMbps": 0.3720991574634674,
+    "videoDecodedFps": 30,
+    "clockUncertaintyMs": 4.27294921875,
+    "watcherTransport": {
+      "kind": "connection",
+      "transport": "Some(WebTransport)",
+      "protocol": "moq-lite-07"
+    },
+    "hardwareVideo": {
+      "encoder": true,
+      "decoder": true
+    }
+  },
+  "control": [
+    {
+      "source": "unrelated",
+      "ids": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "peak": 0.35227456113771544,
+      "sustainedPeak": 0.35085859013273735,
+      "pulseMedian": 0.3467447849390661,
+      "quietP95": 0.00002964916572978367,
+      "subscription": {
+        "kind": "audio_subscription",
+        "source": "unrelated",
+        "catalog": {
+          "codec": "opus",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "bitrate": 128000,
+          "description": "4f707573486561640102380180bb0000000000",
+          "container": {
+            "kind": "legacy"
+          },
+          "warmup": 80
+        }
+      }
+    },
+    {
+      "source": "mic",
+      "ids": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "peak": 0.35821023201253893,
+      "sustainedPeak": 0.35398143494837647,
+      "pulseMedian": 0.35052356177420285,
+      "quietP95": 0.0002648862236778645,
+      "subscription": {
+        "kind": "audio_subscription",
+        "source": "mic",
+        "catalog": {
+          "codec": "opus",
+          "sampleRate": 48000,
+          "numberOfChannels": 2,
+          "bitrate": 128000,
+          "description": "4f707573486561640102380180bb0000000000",
+          "container": {
+            "kind": "legacy"
+          },
+          "warmup": 80
+        }
+      }
+    }
+  ],
+  "joins": [
+    {
+      "ms": 25.41650390625,
+      "id": 4
+    },
+    {
+      "ms": 17.992431640625,
+      "id": 4
+    },
+    {
+      "ms": 16.265380859375,
+      "id": 4
+    },
+    {
+      "ms": 301.418212890625,
+      "id": 5
+    },
+    {
+      "ms": 20.455078125,
+      "id": 5
+    }
+  ],
+  "combined": {
+    "start": 1798792074500,
+    "end": 1798792374500,
+    "publisher": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.099931809226856,
+        "p95": 0.10012239082296298,
+        "max": 0.10996563573883104,
+        "mean": 0.09568546075133123
+      },
+      "peakRSSMiB": 86.9375,
+      "processCounts": [
+        1
+      ]
+    },
+    "watcher": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.04988515210343401,
+        "p95": 0.05023531861775389,
+        "max": 0.060017920389804386,
+        "mean": 0.04652211234694572
+      },
+      "peakRSSMiB": 40.9375,
+      "processCounts": [
+        1
+      ]
+    },
+    "clockDeltaMs": {
+      "n": 662,
+      "median": 1.04736328125,
+      "p95": 2.097412109375,
+      "max": 2.44287109375
+    },
+    "videoCatalog": {
+      "kind": "catalog",
+      "catalog": {
+        "codec": "avc3.640028",
+        "codedWidth": 1920,
+        "codedHeight": 1080,
+        "color": {
+          "primaries": 1,
+          "transfer": 1,
+          "matrix": 1,
+          "range": "limited"
+        },
+        "bitrate": 4000000,
+        "framerate": 30,
+        "reorder": 0,
+        "container": {
+          "kind": "legacy"
+        }
+      }
+    },
+    "videoBackend": {
+      "kind": "backend",
+      "name": "videotoolbox",
+      "applied": "Applied { preset: Some(LowLatency), controls: \"real-time, no frame reordering, QP 25-51 under a 5-frame and 1 s limit at the bitrate\", cut: true, frame_drops: Allowed }"
+    },
+    "transport": {
+      "kind": "connection",
+      "transport": "Some(WebTransport)",
+      "protocol": "moq-lite-07"
+    },
+    "videoFrames": 8999,
+    "videoStats": {
+      "kind": "stats",
+      "time": 1798792375597.775,
+      "bytes": 15578657,
+      "frames": 10049
+    },
+    "audio": {
+      "expected": 600,
+      "received": 600,
+      "duplicates": [],
+      "latencyMs": {
+        "n": 600,
+        "median": 4.48388671875,
+        "p95": 5.56103515625,
+        "max": 6.48486328125
+      },
+      "missingLatePercent": 0,
+      "payloadKbps": 128.3971586453325,
+      "selectedAmplitude": 0.3488735575057599,
+      "levels": [
+        {
+          "source": "unrelated",
+          "sustainedPeak": 0.001091238487065435,
+          "singleWindowPeak": 0.010599774132898017,
+          "quietP95": 0.000029254596454175487,
+          "belowSelectedDb": 50.094967580605356,
+          "singleWindowBelowSelectedDb": 30.347428853791456,
+          "singleWindowAboveDetectionThreshold": 0,
+          "aboveFortyDbThreshold": false,
+          "controlPulseMedian": 0.3467447849390661,
+          "controlQuietP95": 0.00002964916572978367
+        },
+        {
+          "source": "mic",
+          "sustainedPeak": 0.00032133823629982954,
+          "singleWindowPeak": 0.005925897738824671,
+          "quietP95": 0.000028184838451732455,
+          "belowSelectedDb": 60.71411296264655,
+          "singleWindowBelowSelectedDb": 35.39827802152283,
+          "singleWindowAboveDetectionThreshold": 0,
+          "aboveFortyDbThreshold": false,
+          "controlPulseMedian": 0.35052356177420285,
+          "controlQuietP95": 0.0002648862236778645
+        }
+      ],
+      "frames": 15000,
+      "decoderErrors": 0,
+      "unexpectedIds": [],
+      "confirmedLatencyMs": {
+        "n": 600,
+        "median": 4.48388671875,
+        "p95": 5.56103515625,
+        "max": 6.48486328125
+      },
+      "actualGenerationLatencyMs": {
+        "n": 600,
+        "median": 2.417724609375,
+        "p95": 2.784912109375,
+        "max": 3.19970703125
+      },
+      "decodedSamplesPerChannel": 14400000,
+      "packetDelta": 14999,
+      "payloadBytesDelta": 4814603,
+      "signatureDetectionThreshold": 0.08,
+      "fortyDbCorrelationThreshold": 0.003488735575057599
+    },
+    "skew": {
+      "matched": 600,
+      "expected": 600,
+      "absoluteMs": {
+        "n": 600,
+        "median": 5.10791015625,
+        "p95": 6.598876953125,
+        "max": 27.030029296875
+      },
+      "sourceOffsetMs": {
+        "n": 600,
+        "median": -15.691162109375,
+        "p95": -14.843994140625,
+        "max": 16.427978515625
+      },
+      "videoFrames": 10002
+    },
+    "audioCatalog": {
+      "kind": "audio_catalog",
+      "time": 1798792042502.065,
+      "source": "game",
+      "catalog": {
+        "renditions": {
+          "audio/main": {
+            "codec": "opus",
+            "sampleRate": 48000,
+            "numberOfChannels": 2,
+            "bitrate": 128000,
+            "description": "4f707573486561640102380180bb0000000000",
+            "container": {
+              "kind": "legacy"
+            },
+            "warmup": 80
+          }
+        }
+      },
+      "config": "Config { codec: Opus, sample_rate: 48000, layout: Stereo, bitrate: Some(Rate(128000)), kind: None, frame_duration: 20ms, backend: Auto }"
+    },
+    "subscription": {
+      "kind": "audio_subscription",
+      "source": "game",
+      "catalog": {
+        "codec": "opus",
+        "sampleRate": 48000,
+        "numberOfChannels": 2,
+        "bitrate": 128000,
+        "description": "4f707573486561640102380180bb0000000000",
+        "container": {
+          "kind": "legacy"
+        },
+        "warmup": 80
+      }
+    },
+    "sources": [
+      "unrelated",
+      "mic"
+    ],
+    "publisherPulses": 600,
+    "otherPublisherPulses": [
+      {
+        "source": "unrelated",
+        "count": 600
+      },
+      {
+        "source": "mic",
+        "count": 600
+      }
+    ],
+    "scheduleLagMs": {
+      "n": 600,
+      "median": 2.0859375,
+      "p95": 3.06884765625,
+      "max": 4.009033203125
+    },
+    "audioErrors": [],
+    "publisherAudioErrors": [],
+    "disable": {
+      "event": {
+        "kind": "disabled",
+        "source": "game",
+        "time": 1798792376503.128
+      },
+      "afterOneSecond": 0,
+      "impulsesAfterOneSecond": 0,
+      "bytesAtCutoff": 5353960,
+      "bytesBeforeRestart": 5353960,
+      "lastFrame": {
+        "kind": "audio_frame",
+        "time": 1798792376483.6062,
+        "source": "game",
+        "levels": [
+          0.000006159154409721186,
+          0.00002081678354092853,
+          0.000018978870531129103
+        ],
+        "bytes": 5353960,
+        "packets": 16680,
+        "errors": 0,
+        "samples": 960
+      },
+      "end": [],
+      "errors": [
+        {
+          "kind": "audio_error",
+          "source": "game",
+          "time": 1798792376513.422,
+          "error": "moq: unroutable: unroutable"
+        }
+      ]
+    },
+    "resubscribe": {
+      "records": [
+        {
+          "kind": "audio_subscription",
+          "source": "game",
+          "catalog": {
+            "codec": "opus",
+            "sampleRate": 48000,
+            "numberOfChannels": 2,
+            "bitrate": 128000,
+            "description": "4f707573486561640102380180bb0000000000",
+            "container": {
+              "kind": "legacy"
+            },
+            "warmup": 80
+          }
+        }
+      ],
+      "ids": [
+        678,
+        679,
+        680,
+        681,
+        682,
+        683
+      ],
+      "levels": [
+        0.35245909967609906,
+        0.00027613649458108454,
+        0.0001389634114934899
+      ],
+      "singleWindowLevels": [
+        0.352957151274265,
+        0.009691651322756283,
+        0.004270342139032928
+      ],
+      "publisherCatalogs": [
+        {
+          "kind": "audio_catalog",
+          "time": 1798792042502.065,
+          "source": "game",
+          "catalog": {
+            "renditions": {
+              "audio/main": {
+                "codec": "opus",
+                "sampleRate": 48000,
+                "numberOfChannels": 2,
+                "bitrate": 128000,
+                "description": "4f707573486561640102380180bb0000000000",
+                "container": {
+                  "kind": "legacy"
+                },
+                "warmup": 80
+              }
+            }
+          },
+          "config": "Config { codec: Opus, sample_rate: 48000, layout: Stereo, bitrate: Some(Rate(128000)), kind: None, frame_duration: 20ms, backend: Auto }"
+        },
+        {
+          "kind": "audio_catalog",
+          "time": 1798792380503.143,
+          "source": "game",
+          "catalog": {
+            "renditions": {
+              "audio/main": {
+                "codec": "opus",
+                "sampleRate": 48000,
+                "numberOfChannels": 2,
+                "bitrate": 128000,
+                "description": "4f707573486561640102380180bb0000000000",
+                "container": {
+                  "kind": "legacy"
+                },
+                "warmup": 80
+              }
+            }
+          },
+          "config": "Config { codec: Opus, sample_rate: 48000, layout: Stereo, bitrate: Some(Rate(128000)), kind: None, frame_duration: 20ms, backend: Auto }"
+        }
+      ],
+      "belowSelectedDb": [
+        62.1196984026505,
+        68.08416520414099
+      ],
+      "consecutiveIds": true,
+      "publishedIdsMatch": true
+    },
+    "relay": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.029941418328496117,
+        "p95": 0.030128302730599243,
+        "max": 0.030670321746350693,
+        "mean": 0.0266557019825576
+      },
+      "peakRSSMiB": 39.796875,
+      "processCounts": [
+        1
+      ]
+    },
+    "videoPayloadMbps": 0.37192124913262475,
+    "videoDecodedFps": 29.996666666666666,
+    "clockUncertaintyMs": 6.8857421875,
+    "watcherTransport": {
+      "kind": "connection",
+      "transport": "Some(WebTransport)",
+      "protocol": "moq-lite-07"
+    },
+    "hardwareVideo": {
+      "encoder": true,
+      "decoder": true
+    },
+    "controlPublisher": {
+      "samples": 300,
+      "cores": {
+        "n": 299,
+        "median": 0.04995176776330543,
+        "p95": 0.05044349884777967,
+        "max": 0.06011354944630391,
+        "mean": 0.04849531387778236
+      },
+      "peakRSSMiB": 30.796875,
+      "processCounts": [
+        1
+      ]
+    }
+  },
+  "added": {
+    "meanCpu": 0.027625317155627674,
+    "peakRSSMiB": 4.65625
+  },
+  "finished": "2027-01-01T08:33:04.058Z",
+  "joinMs": {
+    "n": 5,
+    "median": 20.455078125,
+    "p95": 301.418212890625,
+    "max": 301.418212890625
+  },
+  "macSubResults": {
+    "stereoOpus": "PASS",
+    "payload": "PASS",
+    "join": "PASS",
+    "callbackLatency": "PASS",
+    "missingLate": "PASS",
+    "isolation": "PASS",
+    "callbackSkew": "PASS",
+    "addedCpu": "PASS",
+    "addedRss": "PASS",
+    "disable": "PASS",
+    "resubscribe": "PASS"
+  },
+  "partialNetworkCounters": {
+    "baseline-relay": {
+      "samples": 2,
+      "start": 1798791827065.6628,
+      "end": 1798791926005.6938,
+      "bytesInDelta": 4930616,
+      "bytesOutDelta": 4927724
+    },
+    "baseline-publisher": {
+      "samples": 2,
+      "start": 1798791827076.575,
+      "end": 1798791926015.737,
+      "bytesInDelta": 107380,
+      "bytesOutDelta": 4823316
+    },
+    "baseline-watcher": {
+      "samples": 2,
+      "start": 1798791827086.208,
+      "end": 1798791926024.289,
+      "bytesInDelta": 4820364,
+      "bytesOutDelta": 107649
+    },
+    "combined-relay": {
+      "samples": 2,
+      "start": 1798792171883.986,
+      "end": 1798792273757.072,
+      "bytesInDelta": 6947695,
+      "bytesOutDelta": 6946731
+    },
+    "combined-publisher": {
+      "samples": 2,
+      "start": 1798792171893.758,
+      "end": 1798792273766.9321,
+      "bytesInDelta": 120359,
+      "bytesOutDelta": 6825765
+    },
+    "combined-control": {
+      "samples": 2,
+      "start": 1798792171902.6711,
+      "end": 1798792273775.475,
+      "bytesInDelta": 1650,
+      "bytesOutDelta": 1650
+    },
+    "combined-watcher": {
+      "samples": 2,
+      "start": 1798792171910.5598,
+      "end": 1798792273783.6191,
+      "bytesInDelta": 6824391,
+      "bytesOutDelta": 120245
+    }
+  },
+  "fedoraGate": "BLOCKED",
+  "deviation": "One matched 300 s steady interval per scenario and five fresh joins, native decode-detector callbacks only."
+}

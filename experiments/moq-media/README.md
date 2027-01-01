@@ -438,3 +438,77 @@ test ! -e certs
 Gate 3 Fedora portal, PipeWire, Linux hardware and native rendering remain
 separate blocked cells. See Spec 009 VALIDATION.md for the measured Mac
 sub-results and the remaining quality/adaptation rows.
+
+## S5 / Gate 4 synthetic game audio (Mac host control)
+
+Run the native S4 1080p30 chart with a matching stereo Opus source. Three
+separately named Hang broadcasts use the same run ID:
+`spike/<run>/game.hang`, `unrelated.hang`, and `mic.hang`. Each carries
+`audio/main`. The game subscriber selects the game broadcast and the S4
+`video.hang` broadcast. A separate short subscriber explicitly selects
+the two other broadcasts as a positive detection control. No OS capture
+permissions or audio device are needed.
+
+```sh
+cargo build --release --locked --bin native-video
+OPENSSL="$(brew --prefix openssl@3)/bin/openssl" VIDEO_ID=s5-local \
+  VIDEO_ROWS=game ./video-matrix.sh
+node summarize-game.mjs s5-local
+```
+
+Use a fresh ID for each invocation. The supervisor uses S1 scoped leaf
+trust, loopback WebTransport, and its existing relay/certificate cleanup
+trap. Default measurements are one 30 s warmup and one 300 s steady
+interval for video-only and video-plus-game respectively, with five fresh
+game joins during the combined warmup. The background unrelated and mic
+tracks are hosted by a separate native process, keeping the measured
+publisher tree comparable. The raw JSONL and intermediate summary are in
+`results/raw/<id>-game/`, and the sanitizer writes
+`results/s5-game-summary.json`. Short investigations can set
+`GAME_SECONDS`, `GAME_WARMUP`, `GAME_JOINS` and
+`GAME_ONLY=baseline|combined`; those investigations cannot establish the
+default steady-duration and join-count bars.
+
+The audio source sends 48 kHz, two-channel PCM to the upstream Opus
+producer, with 128 kb/s requested and 20 ms frames. Every half second a
+100 ms pulse contains a 12-bit counter (three 16-frequency digits) and a
+source-specific tone (400, 800 or 1200 Hz), over low-level stereo
+background tones/noise. Its schedule is anchored to the host epoch using
+a monotonic Tokio interval. The S4 chart carries its own generated frame
+counter and low 32 bits of the same host epoch. The receiver reads actual
+decoded PCM with the upstream consumer and detects onset and confirmed
+counter. Match audio to the expected scheduled ID and the nearest
+validated chart generation timestamp before measuring the difference in
+receiver callback times. The metrics are digital decode-detector timing.
+The physical audio device and physical display are deferred.
+
+The correlation detector measures both PCM channels with a Goertzel
+amplitude at each source's signature frequency and uses the larger
+channel amplitude. A signature spans five 20 ms windows; use the maximum
+three-consecutive-window median to quantify sustained leakage, with
+single-window maxima retained for codec transients. The short control
+establishes detectable numbered source IDs and signal levels; quiet
+windows establish the detector noise floor. Report attenuation in
+20 log10(selected sustained amplitude / measured unwanted amplitude).
+The detector requires amplitude 0.08 and confident digits to identify a
+pulse. Compare the sustained levels to the 40 dB bar and retain the
+single-window threshold-crossing count. The receiver payload rate uses
+upstream consumed Opus packet-byte counters.
+
+Sample the same native video publisher process tree at 1 Hz using the
+S4 cumulative CPU/RSS method. After steady measurement, remove the game
+producer and route, observe the original subscriber through the disable
+window and establish a fresh game-only subscriber after restoration.
+The same source labels and sequence schedule are retained. Check
+subscription catalogs, received bytes, impulses, and signature levels.
+This experiment establishes synthetic routing/transport evidence. The
+Fedora reference still requires real PipeWire per-process/node selection,
+exclusion of unrelated process and microphone capture, node stop/restart,
+revocation within one second, intended-node reselection, and distinction
+from a global-monitor diagnostic (DESIGN §5.4).
+
+The optional partial socket diagnostic uses two timestamped snapshots
+from `nettop -n -P -x -L 1 -J bytes_in,bytes_out -p <pid>` per native
+process and relay during steady time. Store each JSONL record with
+`role`, `time` (epoch ms) and `nettop` (CSV text) in the run's
+`network.jsonl`; the sanitizer reports counter deltas separately.

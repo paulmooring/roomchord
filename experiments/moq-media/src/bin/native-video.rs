@@ -1,6 +1,6 @@
 //! Gate 3 synthetic chart source and decode-only observer.
 use anyhow::{Context, Result, ensure};
-use moq_media_smoke::native_voice::epoch_ms;
+use moq_media_smoke::{game_audio, native_voice::epoch_ms};
 use moq_mux::catalog::{self, Stream};
 use moq_video::{Frame, FrameRate, I420, Size, Surface, decode, encode};
 use serde::Deserialize;
@@ -16,6 +16,14 @@ struct Config {
     height: u32,
     fps: u32,
     bitrate: u64,
+    #[serde(default)]
+    audio: Vec<usize>,
+    #[serde(default)]
+    audio_only: bool,
+    #[serde(default)]
+    epoch: f64,
+    disable: Option<f64>,
+    restart: Option<f64>,
 }
 
 // 24-bit frame counter and 32-bit millisecond timestamp, low bits first.
@@ -105,6 +113,32 @@ async fn main() -> Result<()> {
         "{}",
         json!({"kind":"connection","transport":format!("{:?}",connection.transport()),"protocol":connection.version().map(|v|v.to_string())})
     );
+    ensure!(
+        cfg.audio.iter().all(|s| *s < game_audio::SOURCES.len()),
+        "audio source"
+    );
+    for &source in &cfg.audio {
+        let origin = origin.clone();
+        let connection = connection.clone();
+        let run = cfg.run.clone();
+        let (publish, epoch, disable, restart) = (cfg.publish, cfg.epoch, cfg.disable, cfg.restart);
+        tokio::spawn(async move {
+            let result = if publish {
+                game_audio::publish(&origin, &run, source, epoch, disable, restart).await
+            } else {
+                game_audio::watch(&connection, &run, source).await
+            };
+            if let Err(error) = result {
+                println!(
+                    "{}",
+                    json!({"kind":"audio_error","source":game_audio::SOURCES[source],"time":epoch_ms(),"error":format!("{error:#}")})
+                );
+            }
+        });
+    }
+    if cfg.audio_only {
+        std::future::pending::<()>().await;
+    }
     if cfg.publish {
         let route = origin.route(path, Default::default())?;
         let mut broadcast = route.broadcast().clone();

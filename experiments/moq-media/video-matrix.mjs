@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import { stats } from "./voice-measure.mjs";
+import { tree, resources } from "./process-measure.mjs";
 
 const row = process.argv[2];
 const variants = {
@@ -26,19 +27,6 @@ const now = () => performance.timeOrigin + performance.now();
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const hash = new X509Certificate(readFileSync("certs/localhost.pem")).fingerprint256.replaceAll(":","").toLowerCase();
 const raw = (name,data) => appendFileSync(join(dir,name+".jsonl"),JSON.stringify(data,(_,v)=>typeof v==="bigint"?String(v):v)+"\n");
-const cpuSeconds = t=>t.split(":").reduce((a,b)=>a*60+Number(b),0);
-function tree(pid,profile) {
-  const rows=execFileSync("ps",["-axo","pid=,ppid=,rss=,time=,command="],{encoding:"utf8"}).trim().split("\n").map(r=>r.trim().split(/\s+/,5));
-  // Profile may occur after the command's first token, so collect browser root separately.
-  const roots=profile?execFileSync("ps",["-axo","pid=,command="],{encoding:"utf8"}).split("\n").filter(r=>r.includes("--user-data-dir="+profile)).map(r=>r.trim().split(/\s+/)[0]):[String(pid)];
-  const pids=new Set(roots);
-  for(let size=0;size!==pids.size;) {
-    size=pids.size;
-    for(const [p,parent] of rows) if(pids.has(parent)) pids.add(p);
-  }
-  const selected=rows.filter(([p])=>pids.has(p));
-  return {count:selected.length,rssMiB:selected.reduce((s,r)=>s+Number(r[2]),0)/1024,cpu:selected.reduce((s,r)=>s+cpuSeconds(r[3]),0)};
-}
 function native(publisher,run,name) {
   const child=spawn("target/release/native-video",[JSON.stringify({...config,run,publish:publisher})],{stdio:["ignore","pipe","pipe"]});
   const events=[]; const samples=[]; let error,backend=[],catalog,connection;
@@ -106,12 +94,6 @@ async function browser(publisher,run,name) {
     rmSync(profile,{recursive:true,force:true});
     throw e;
   }
-}
-function resources(p,start,end) {
-  const samples=p.samples.filter(s=>s.time>=start&&s.time<=end);
-  const cores=[];
-  for(let i=1;i<samples.length;i++)cores.push((samples[i].tree.cpu-samples[i-1].tree.cpu)*1000/(samples[i].time-samples[i-1].time));
-  return {samples:samples.length,cores:{...stats(cores),mean:cores.length?(samples.at(-1).tree.cpu-samples[0].tree.cpu)*1000/(samples.at(-1).time-samples[0].time):null},peakRSSMiB:Math.max(0,...samples.map(s=>s.tree.rssMiB)),processCounts:[...new Set(samples.map(s=>s.tree.count))]};
 }
 function summarize(sender,receiver,start,end,seconds) {
   const sent=new Map(sender.events.filter(e=>e.kind==="sent").map(e=>[e.id,e]));

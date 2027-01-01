@@ -1,0 +1,5830 @@
+{
+  "scope": "Mac synthetic controls only; Fedora Gate 3 blocked",
+  "id": "s4-final",
+  "rows": {
+    "browser-native": {
+      "environment": {
+        "id": "s4-final",
+        "row": "browser-native",
+        "config": {
+          "publisher": "browser",
+          "fps": 60,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 8000000,
+          "codec": "avc1"
+        },
+        "started": "2027-01-01T07:43:37.464Z",
+        "node": "v26.15.1",
+        "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+        "arch": "arm64",
+        "hardware": "Apple M6",
+        "commit": "3c86ecb1b91c78004f0cfea5f5455584f5241075",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "5d87c1a2fee9b65cb5e198f6046d8813fb104030eeac81155e0ce579438a45cb",
+          "b40e49e5934cac72f4366bbe6aa666d2c9bd96a8eeade4cb3b709ee23a4e771a"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      },
+      "observer": "decode-only",
+      "join": {
+        "n": 5,
+        "median": 112.090087890625,
+        "p95": 743.797119140625,
+        "max": 743.797119140625
+      },
+      "joinStatus": "PASS",
+      "trials": [
+        {
+          "name": "join-1",
+          "joinMs": 113.719970703125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 4,
+            "median": 1.325439453125,
+            "p95": 1.4720458984375,
+            "max": 1.4720458984375
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.158935546875,
+              "upper": 1.298095703125,
+              "intersection": true,
+              "wallDelta": 1.15478515625,
+              "maxPerSampleBound": 1.4720458984375
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "frames": 99,
+              "bytes": 1973504,
+              "keyframes": 6,
+              "skipped": 3,
+              "bitrate": 8000000
+            },
+            null
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "bitrate": 8000000,
+              "framerate": 60,
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "optimizeForLatency": true,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "optimizeForLatency": true,
+              "container": {
+                "kind": "legacy"
+              }
+            }
+          ],
+          "transport": [
+            "webtransport",
+            "Some(WebTransport)"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            {
+              "configs": [
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                },
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                },
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                },
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                }
+              ]
+            },
+            [
+              "2027-01-01T07:43:40.048607Z  INFO moq_tokio::client: connected version=moq-lite-07 transport=webtransport\n2027-01-01T07:43:40.048659Z  INFO moq_tokio::connection: connected peer=https://127.0.0.1:4443 transport=webtransport\n2027-01-01T07:43:40.130437Z  INFO moq_video::decode::backend::videotoolbox: opened video decoder decoder=\"videotoolbox\" codec=H264 hardware=Some(true)"
+            ]
+          ]
+        },
+        {
+          "name": "join-2",
+          "joinMs": 112.090087890625,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.20166015625,
+            "p95": 1.30029296875,
+            "max": 1.30029296875
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.173583984375,
+              "upper": 1.229736328125,
+              "intersection": true,
+              "wallDelta": 0.314208984375,
+              "maxPerSampleBound": 1.30029296875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "frames": 76,
+              "bytes": 1600830,
+              "keyframes": 5,
+              "skipped": 4,
+              "bitrate": 8000000
+            },
+            null
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "bitrate": 8000000,
+              "framerate": 60,
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "optimizeForLatency": true,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "optimizeForLatency": true,
+              "container": {
+                "kind": "legacy"
+              }
+            }
+          ],
+          "transport": [
+            "webtransport",
+            "Some(WebTransport)"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            {
+              "configs": [
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                },
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                },
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                },
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                }
+              ]
+            },
+            [
+              "2027-01-01T07:43:42.566664Z  INFO moq_video::decode::backend::videotoolbox: opened video decoder decoder=\"videotoolbox\" codec=H264 hardware=Some(true)"
+            ]
+          ]
+        },
+        {
+          "name": "join-3",
+          "joinMs": 743.797119140625,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.9312744140625,
+            "p95": 6.591064453125,
+            "max": 6.591064453125
+          },
+          "clockAlignment": [
+            {
+              "lower": -2.2220458984375,
+              "upper": 1.6405029296875,
+              "intersection": true,
+              "wallDelta": 0.440673828125,
+              "maxPerSampleBound": 6.591064453125
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "frames": 66,
+              "bytes": 1446914,
+              "keyframes": 6,
+              "skipped": 14,
+              "bitrate": 8000000
+            },
+            null
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "bitrate": 8000000,
+              "framerate": 60,
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "optimizeForLatency": true,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "optimizeForLatency": true,
+              "container": {
+                "kind": "legacy"
+              }
+            }
+          ],
+          "transport": [
+            "webtransport",
+            "Some(WebTransport)"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            {
+              "configs": [
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                },
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                },
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                },
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                }
+              ]
+            },
+            [
+              "2027-01-01T07:43:46.113770Z  INFO moq_video::decode::backend::videotoolbox: opened video decoder decoder=\"videotoolbox\" codec=H264 hardware=Some(true)"
+            ]
+          ]
+        },
+        {
+          "name": "join-4",
+          "joinMs": 86.9560546875,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.1075439453125,
+            "p95": 1.1644287109375,
+            "max": 1.1644287109375
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.8348388671875,
+              "upper": 1.3802490234375,
+              "intersection": true,
+              "wallDelta": 0.692138671875,
+              "maxPerSampleBound": 1.1644287109375
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "frames": 66,
+              "bytes": 1479024,
+              "keyframes": 5,
+              "skipped": 2,
+              "bitrate": 8000000
+            },
+            null
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "bitrate": 8000000,
+              "framerate": 60,
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "optimizeForLatency": true,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "optimizeForLatency": true,
+              "container": {
+                "kind": "legacy"
+              }
+            }
+          ],
+          "transport": [
+            "webtransport",
+            "Some(WebTransport)"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            {
+              "configs": [
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                },
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                },
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                },
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                }
+              ]
+            },
+            [
+              "2027-01-01T07:43:48.192746Z  INFO moq_video::decode::backend::videotoolbox: opened video decoder decoder=\"videotoolbox\" codec=H264 hardware=Some(true)"
+            ]
+          ]
+        },
+        {
+          "name": "join-5",
+          "joinMs": 80.427978515625,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.13232421875,
+            "p95": 1.25146484375,
+            "max": 1.25146484375
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.994384765625,
+              "upper": 1.17822265625,
+              "intersection": true,
+              "wallDelta": 0.716064453125,
+              "maxPerSampleBound": 1.25146484375
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "frames": 78,
+              "bytes": 1701147,
+              "keyframes": 6,
+              "skipped": 2,
+              "bitrate": 8000000
+            },
+            null
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "bitrate": 8000000,
+              "framerate": 60,
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "optimizeForLatency": true,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1072,
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "optimizeForLatency": true,
+              "container": {
+                "kind": "legacy"
+              }
+            }
+          ],
+          "transport": [
+            "webtransport",
+            "Some(WebTransport)"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            {
+              "configs": [
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                },
+                {
+                  "name": "VideoEncoder",
+                  "config": {
+                    "codec": "avc1.640028",
+                    "width": 1920,
+                    "height": 1072,
+                    "framerate": 60,
+                    "bitrate": 8000000,
+                    "hardwareAcceleration": "prefer-software",
+                    "bitrateMode": "constant",
+                    "latencyMode": "realtime",
+                    "avc": {
+                      "format": "annexb"
+                    }
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                },
+                {
+                  "name": "kVideoEncoderName",
+                  "value": "OpenH264RsVideoEncoder"
+                },
+                {
+                  "name": "kIsPlatformVideoEncoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                },
+                {
+                  "level": "info",
+                  "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+                }
+              ]
+            },
+            [
+              "2027-01-01T07:43:50.172501Z  INFO moq_video::decode::backend::videotoolbox: opened video decoder decoder=\"videotoolbox\" codec=H264 hardware=Some(true)"
+            ]
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "joinMs": 87.39404296875,
+        "seconds": 300,
+        "expectedFrames": 18000,
+        "generated": 16222,
+        "distinct": 12542,
+        "distinctFps": 41.806666666666665,
+        "windowCompliance": 0,
+        "missingLatePercent": 30.31666666666667,
+        "latencyMs": {
+          "n": 12543,
+          "median": 10.22314453125,
+          "p95": 14.3837890625,
+          "max": 169.62158203125
+        },
+        "clockBoundMs": {
+          "n": 332,
+          "median": 1.103515625,
+          "p95": 1.1751708984375,
+          "max": 4.6888427734375
+        },
+        "clockAlignment": [
+          {
+            "lower": -0.876708984375,
+            "upper": 1.10986328125,
+            "offset": 0.1165771484375,
+            "intersection": true,
+            "uncertainty": 2.138671875,
+            "wallDelta": 2.353515625
+          }
+        ],
+        "payloadMbps": 7.002830949689882,
+        "receiveMbps": null,
+        "publisherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.7201184960611183,
+            "p95": 0.7578828867212155,
+            "max": 0.8073215433890384,
+            "mean": 0.7156554619058898
+          },
+          "peakRSSMiB": 594.859375,
+          "processCounts": [
+            4
+          ]
+        },
+        "watcherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.020011510527051222,
+            "p95": 0.030032708963546508,
+            "max": 0.040068633186141143,
+            "mean": 0.02331114551211
+          },
+          "peakRSSMiB": 113.171875,
+          "processCounts": [
+            1
+          ]
+        },
+        "encodedStats": [
+          {
+            "frames": 13862,
+            "bytes": 290132331,
+            "keyframes": 804,
+            "skipped": 9,
+            "bitrate": 8000000
+          },
+          null
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.640028",
+            "bitrate": 8000000,
+            "framerate": 60,
+            "codedWidth": 1920,
+            "codedHeight": 1072,
+            "optimizeForLatency": true,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.640028",
+            "codedWidth": 1920,
+            "codedHeight": 1072,
+            "bitrate": 8000000,
+            "framerate": 60,
+            "reorder": 0,
+            "optimizeForLatency": true,
+            "container": {
+              "kind": "legacy"
+            }
+          }
+        ],
+        "transport": [
+          "webtransport",
+          "Some(WebTransport)"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "browserVersions": [],
+        "backendEvidence": [
+          {
+            "configs": [
+              {
+                "name": "VideoEncoder",
+                "config": {
+                  "codec": "avc1.640028",
+                  "width": 1920,
+                  "height": 1072,
+                  "framerate": 60,
+                  "bitrate": 8000000,
+                  "hardwareAcceleration": "prefer-software",
+                  "bitrateMode": "constant",
+                  "latencyMode": "realtime",
+                  "avc": {
+                    "format": "annexb"
+                  }
+                }
+              },
+              {
+                "name": "VideoEncoder",
+                "config": {
+                  "codec": "avc1.640028",
+                  "width": 1920,
+                  "height": 1072,
+                  "framerate": 60,
+                  "bitrate": 8000000,
+                  "hardwareAcceleration": "prefer-software",
+                  "bitrateMode": "constant",
+                  "latencyMode": "realtime",
+                  "avc": {
+                    "format": "annexb"
+                  }
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoEncoderName",
+                "value": "OpenH264RsVideoEncoder"
+              },
+              {
+                "name": "kIsPlatformVideoEncoder",
+                "value": "false"
+              },
+              {
+                "name": "kVideoEncoderName",
+                "value": "OpenH264RsVideoEncoder"
+              },
+              {
+                "name": "kIsPlatformVideoEncoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+              },
+              {
+                "level": "info",
+                "message": "Configured \"{codec: h264, profile: h264 high, level: (, hw_pref: prefer-software, options: {bitrate: CBR: 8000000 bps,  framerate: 60.000000,  frame_size: 1920x1072,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: true}, codec_string: avc1.640028, display_size: }\""
+              }
+            ]
+          },
+          [
+            "2027-01-01T07:43:52.155227Z  INFO moq_video::decode::backend::videotoolbox: opened video decoder decoder=\"videotoolbox\" codec=H264 hardware=Some(true)"
+          ]
+        ],
+        "relayResources": {
+          "samples": 0,
+          "cores": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null,
+            "mean": null
+          },
+          "peakRSSMiB": null,
+          "processCounts": []
+        },
+        "rafDistinctFps": null,
+        "fixedLatency": {
+          "n": 12543,
+          "median": 10.220703125,
+          "p95": 14.37744140625,
+          "max": 169.628662109375
+        },
+        "fixedMissingLatePercent": 30.31666666666667,
+        "fixedClockBoundMs": 4.3468017578125,
+        "clockUncertaintyMs": 4.4921875,
+        "timingValid": true,
+        "scorerInterval": {
+          "start": 1798789462122.4065,
+          "end": 1798789762122.4065,
+          "exact": false
+        },
+        "matched": 13811,
+        "observed": 13853,
+        "steadyGenerated": 14703,
+        "missing": 5457,
+        "late": 0,
+        "nativeGaps": 0
+      },
+      "cells": {
+        "geometry": "FAIL",
+        "distinctFps": "FAIL",
+        "windows": "FAIL",
+        "missingLate": "FAIL",
+        "join": "PASS",
+        "latency": "PASS",
+        "payload": "PASS",
+        "resources": "PASS"
+      },
+      "status": "FAIL"
+    },
+    "native-browser": {
+      "environment": {
+        "id": "s4-final",
+        "row": "native-browser",
+        "config": {
+          "publisher": "native",
+          "fps": 60,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 8000000,
+          "codec": "avc1"
+        },
+        "started": "2027-01-01T07:49:24.361Z",
+        "node": "v26.15.1",
+        "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+        "arch": "arm64",
+        "hardware": "Apple M6",
+        "commit": "3c86ecb1b91c78004f0cfea5f5455584f5241075",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "5d87c1a2fee9b65cb5e198f6046d8813fb104030eeac81155e0ce579438a45cb",
+          "b40e49e5934cac72f4366bbe6aa666d2c9bd96a8eeade4cb3b709ee23a4e771a"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      },
+      "observer": "rAF-only",
+      "join": {
+        "n": 5,
+        "median": 74.313232421875,
+        "p95": 117.517578125,
+        "max": 117.517578125
+      },
+      "joinStatus": "PASS",
+      "trials": [
+        {
+          "name": "join-1",
+          "start": 1798789766104.1057,
+          "end": 1798789766104.1057,
+          "joinMs": 117.517578125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.09814453125,
+            "p95": 1.178466796875,
+            "max": 1.178466796875
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.0322265625,
+              "upper": 1.126953125,
+              "intersection": true,
+              "wallDelta": 0.661376953125,
+              "maxPerSampleBound": 1.178466796875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798789765480.556,
+              "bytes": 96492,
+              "frames": 61
+            },
+            {
+              "frames": 46,
+              "bytes": 68775,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:49:24.437348Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:49:24.474163Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-2",
+          "start": 1798789768017.1338,
+          "end": 1798789768017.1338,
+          "joinMs": 97.239990234375,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.115966796875,
+            "p95": 1.119384765625,
+            "max": 1.119384765625
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.934814453125,
+              "upper": 1.24072265625,
+              "intersection": true,
+              "wallDelta": 0.790771484375,
+              "maxPerSampleBound": 1.119384765625
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798789767405.165,
+              "bytes": 96442,
+              "frames": 61
+            },
+            {
+              "frames": 45,
+              "bytes": 68543,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:49:26.360655Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:49:26.398282Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-3",
+          "start": 1798789769912.9119,
+          "end": 1798789769912.9119,
+          "joinMs": 74.313232421875,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.073974609375,
+            "p95": 1.1219482421875,
+            "max": 1.1219482421875
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.93798828125,
+              "upper": 1.2099609375,
+              "intersection": true,
+              "wallDelta": 0.483154296875,
+              "maxPerSampleBound": 1.1219482421875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798789769334.904,
+              "bytes": 96497,
+              "frames": 61
+            },
+            {
+              "frames": 43,
+              "bytes": 65808,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:49:28.286565Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:49:28.326102Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-4",
+          "start": 1798789771786.1333,
+          "end": 1798789771786.1333,
+          "joinMs": 35.099853515625,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.498779296875,
+            "p95": 1.498779296875,
+            "max": 1.498779296875
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.02880859375,
+              "upper": 1.96875,
+              "intersection": true,
+              "wallDelta": 0.158447265625,
+              "maxPerSampleBound": 1.498779296875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798789771209.521,
+              "bytes": 96485,
+              "frames": 61
+            },
+            {
+              "frames": 37,
+              "bytes": 57057,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:49:30.165454Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:49:30.201072Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-5",
+          "start": 1798789773568.0737,
+          "end": 1798789773568.0737,
+          "joinMs": 35.5,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.2935791015625,
+            "p95": 1.2935791015625,
+            "max": 1.2935791015625
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.9676513671875,
+              "upper": 1.6195068359375,
+              "intersection": true,
+              "wallDelta": 0.00390625,
+              "maxPerSampleBound": 1.2935791015625
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798789772998.9841,
+              "bytes": 96477,
+              "frames": 61
+            },
+            {
+              "frames": 37,
+              "bytes": 57051,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:49:31.953391Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:49:31.991525Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "start": 1798789805391.153,
+        "end": 1798790105391.153,
+        "joinMs": 79.88037109375,
+        "seconds": 300,
+        "expectedFrames": 18000,
+        "generated": 19957,
+        "distinct": 5659,
+        "distinctFps": 18.863333333333333,
+        "windowCompliance": 0,
+        "missingLatePercent": 68.56666666666666,
+        "latencyMs": {
+          "n": 5658,
+          "median": 115.490966796875,
+          "p95": 124.30029296875,
+          "max": 137.09130859375
+        },
+        "clockBoundMs": {
+          "n": 331,
+          "median": 1.0982666015625,
+          "p95": 1.1348876953125,
+          "max": 1.194580078125
+        },
+        "clockAlignment": [
+          {
+            "lower": -0.8572998046875,
+            "upper": 1.1343994140625,
+            "offset": 0.1385498046875,
+            "intersection": true,
+            "uncertainty": 1.1151123046875,
+            "wallDelta": 2.357177734375
+          }
+        ],
+        "payloadMbps": 0.7183853572706754,
+        "receiveMbps": 0.7190610394921335,
+        "publisherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.08001512004465695,
+            "p95": 0.09016022369831529,
+            "max": 0.10007476288437926,
+            "mean": 0.08167196925276735
+          },
+          "peakRSSMiB": 85.84375,
+          "processCounts": [
+            1
+          ]
+        },
+        "watcherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.4101501013188142,
+            "p95": 0.4490897599640601,
+            "max": 0.47949744079264267,
+            "mean": 0.4107976978618211
+          },
+          "peakRSSMiB": 1003.296875,
+          "processCounts": [
+            4
+          ]
+        },
+        "encodedStats": [
+          {
+            "kind": "stats",
+            "time": 1798790105802.5042,
+            "bytes": 29844604,
+            "frames": 19921
+          },
+          {
+            "frames": 19839,
+            "bytes": 29719463,
+            "late": 0,
+            "errors": 0,
+            "stalls": 0,
+            "stalled": {},
+            "arrival": {
+              "timestamp": {},
+              "wall": {}
+            }
+          }
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.64002a",
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "bitrate": 8000000,
+            "framerate": 60,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.64002a",
+            "container": {
+              "kind": "legacy"
+            },
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "framerate": 60,
+            "reorder": 0,
+            "bitrate": 8000000
+          }
+        ],
+        "transport": [
+          "Some(WebTransport)",
+          "webtransport"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "browserVersions": [],
+        "backendEvidence": [
+          [
+            "2027-01-01T07:49:33.737314Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+            "2027-01-01T07:49:33.773298Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+          ],
+          {
+            "configs": [
+              {
+                "name": "VideoDecoder",
+                "config": {
+                  "codec": "avc3.64002a",
+                  "optimizeForLatency": true,
+                  "flip": false
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoDecoderName",
+                "value": "FFmpegVideoDecoder"
+              },
+              {
+                "name": "kIsPlatformVideoDecoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+              }
+            ]
+          }
+        ],
+        "nativeEncoder": {
+          "kind": "backend",
+          "name": "videotoolbox",
+          "applied": "Applied { preset: Some(LowLatency), controls: \"real-time, no frame reordering, QP 25-51 under a 5-frame and 1 s limit at the bitrate\", cut: true, frame_drops: Allowed }"
+        },
+        "relayResources": {
+          "samples": 0,
+          "cores": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null,
+            "mean": null
+          },
+          "peakRSSMiB": null,
+          "processCounts": []
+        },
+        "rafDistinctFps": 18.863333333333333,
+        "fixedLatency": {
+          "n": 5658,
+          "median": 115.502685546875,
+          "p95": 124.329345703125,
+          "max": 137.02880859375
+        },
+        "fixedMissingLatePercent": 68.56666666666666,
+        "fixedClockBoundMs": 4.35302734375,
+        "clockUncertaintyMs": 3.4722900390625,
+        "timingValid": true,
+        "scorerInterval": {
+          "start": 1798789805391.153,
+          "end": 1798790105391.153,
+          "exact": true
+        },
+        "matched": 6334,
+        "observed": 6334,
+        "steadyGenerated": 17999,
+        "missing": 12342,
+        "late": 0,
+        "nativeGaps": 0
+      },
+      "cells": {
+        "geometry": "PASS",
+        "distinctFps": "FAIL",
+        "windows": "FAIL",
+        "missingLate": "FAIL",
+        "join": "PASS",
+        "latency": "PASS",
+        "payload": "FAIL",
+        "resources": "FAIL"
+      },
+      "status": "FAIL"
+    },
+    "camera": {
+      "environment": {
+        "id": "s4-final",
+        "row": "camera",
+        "config": {
+          "publisher": "native",
+          "fps": 30,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 4000000,
+          "codec": "avc1"
+        },
+        "started": "2027-01-01T07:55:06.621Z",
+        "node": "v26.15.1",
+        "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+        "arch": "arm64",
+        "hardware": "Apple M6",
+        "commit": "3c86ecb1b91c78004f0cfea5f5455584f5241075",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "5d87c1a2fee9b65cb5e198f6046d8813fb104030eeac81155e0ce579438a45cb",
+          "b40e49e5934cac72f4366bbe6aa666d2c9bd96a8eeade4cb3b709ee23a4e771a"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      },
+      "observer": "rAF-only",
+      "join": {
+        "n": 5,
+        "median": 78.137939453125,
+        "p95": 162.755859375,
+        "max": 162.755859375
+      },
+      "joinStatus": "PASS",
+      "trials": [
+        {
+          "name": "join-1",
+          "start": 1798790108381.798,
+          "end": 1798790108381.798,
+          "joinMs": 109.208251953125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.1236572265625,
+            "p95": 1.1456298828125,
+            "max": 1.1456298828125
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.0467529296875,
+              "upper": 1.1307373046875,
+              "intersection": true,
+              "wallDelta": 0.39013671875,
+              "maxPerSampleBound": 1.1456298828125
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790107745.196,
+              "bytes": 54479,
+              "frames": 31
+            },
+            {
+              "frames": 24,
+              "bytes": 37980,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:55:06.691530Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:55:06.732662Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-2",
+          "start": 1798790110264.908,
+          "end": 1798790110264.908,
+          "joinMs": 77.908935546875,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.08837890625,
+            "p95": 1.118408203125,
+            "max": 1.118408203125
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.05908203125,
+              "upper": 1.056640625,
+              "intersection": true,
+              "wallDelta": 0.29931640625,
+              "maxPerSampleBound": 1.118408203125
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790109695.632,
+              "bytes": 54497,
+              "frames": 31
+            },
+            {
+              "frames": 22,
+              "bytes": 35050,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:55:08.640927Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:55:08.680659Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-3",
+          "start": 1798790112165.169,
+          "end": 1798790112165.169,
+          "joinMs": 71.7880859375,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.087646484375,
+            "p95": 1.1123046875,
+            "max": 1.1123046875
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.951416015625,
+              "upper": 1.223876953125,
+              "intersection": true,
+              "wallDelta": 0.788818359375,
+              "maxPerSampleBound": 1.1123046875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790111588.362,
+              "bytes": 54427,
+              "frames": 31
+            },
+            {
+              "frames": 22,
+              "bytes": 35054,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:55:10.538806Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:55:10.575953Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-4",
+          "start": 1798790114040.485,
+          "end": 1798790114040.485,
+          "joinMs": 162.755859375,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 3,
+            "median": 1.097412109375,
+            "p95": 1.1021728515625,
+            "max": 1.1021728515625
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.1051025390625,
+              "upper": 1.02685546875,
+              "intersection": true,
+              "wallDelta": 0.824462890625,
+              "maxPerSampleBound": 1.1021728515625
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790113476.271,
+              "bytes": 54484,
+              "frames": 31
+            },
+            {
+              "frames": 24,
+              "bytes": 37956,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:55:12.425556Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:55:12.465733Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-5",
+          "start": 1798790116028.0283,
+          "end": 1798790116028.0283,
+          "joinMs": 78.137939453125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.0806884765625,
+            "p95": 1.0877685546875,
+            "max": 1.0877685546875
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.9910888671875,
+              "upper": 1.1153564453125,
+              "intersection": true,
+              "wallDelta": 0.017822265625,
+              "maxPerSampleBound": 1.0877685546875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790115449.036,
+              "bytes": 54541,
+              "frames": 31
+            },
+            {
+              "frames": 22,
+              "bytes": 35039,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T07:55:14.396354Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T07:55:14.435694Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "start": 1798790147908.9207,
+        "end": 1798790447908.9207,
+        "joinMs": 140.609619140625,
+        "seconds": 300,
+        "expectedFrames": 9000,
+        "generated": 9492,
+        "distinct": 3278,
+        "distinctFps": 10.926666666666666,
+        "windowCompliance": 0,
+        "missingLatePercent": 64.54444444444445,
+        "latencyMs": {
+          "n": 3277,
+          "median": 130.180908203125,
+          "p95": 210.23583984375,
+          "max": 1571.0166015625
+        },
+        "clockBoundMs": {
+          "n": 331,
+          "median": 1.120849609375,
+          "p95": 9.0977783203125,
+          "max": 55.860107421875
+        },
+        "clockAlignment": [
+          {
+            "lower": -0.9962158203125,
+            "upper": 0.9891357421875,
+            "offset": -0.0035400390625,
+            "intersection": true,
+            "uncertainty": 27.9176025390625,
+            "wallDelta": 3.069580078125
+          }
+        ],
+        "payloadMbps": 0.3718330420564823,
+        "receiveMbps": 0.37122846544649624,
+        "publisherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.05999254487174373,
+            "p95": 0.07016341772585503,
+            "max": 0.08014144103448208,
+            "mean": 0.05381309991747954
+          },
+          "peakRSSMiB": 82.4375,
+          "processCounts": [
+            1
+          ]
+        },
+        "watcherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.3241632414021898,
+            "p95": 0.37777247053021246,
+            "max": 0.40787617600541126,
+            "mean": 0.2815788191968592
+          },
+          "peakRSSMiB": 1043.5,
+          "processCounts": [
+            4
+          ]
+        },
+        "encodedStats": [
+          {
+            "kind": "stats",
+            "time": 1798790448551.668,
+            "bytes": 15421679,
+            "frames": 9481
+          },
+          {
+            "frames": 9446,
+            "bytes": 15364429,
+            "late": 178,
+            "errors": 0,
+            "stalls": 1,
+            "stalled": {},
+            "arrival": {
+              "timestamp": {},
+              "wall": {}
+            }
+          }
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.640028",
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "bitrate": 4000000,
+            "framerate": 30,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.640028",
+            "container": {
+              "kind": "legacy"
+            },
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "framerate": 30,
+            "reorder": 0,
+            "bitrate": 4000000
+          }
+        ],
+        "transport": [
+          "Some(WebTransport)",
+          "webtransport"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "browserVersions": [
+          "HeadlessChrome/161.0.8219.4"
+        ],
+        "backendEvidence": [
+          [
+            "2027-01-01T07:55:16.292250Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+            "2027-01-01T07:55:16.332606Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+          ],
+          {
+            "configs": [
+              {
+                "name": "VideoDecoder",
+                "config": {
+                  "codec": "avc3.640028",
+                  "optimizeForLatency": true,
+                  "flip": false
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoDecoderName",
+                "value": "FFmpegVideoDecoder"
+              },
+              {
+                "name": "kIsPlatformVideoDecoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+              }
+            ]
+          }
+        ],
+        "nativeEncoder": {
+          "kind": "backend",
+          "name": "videotoolbox",
+          "applied": "Applied { preset: Some(LowLatency), controls: \"real-time, no frame reordering, QP 25-51 under a 5-frame and 1 s limit at the bitrate\", cut: true, frame_drops: Allowed }"
+        },
+        "relayResources": {
+          "samples": 0,
+          "cores": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null,
+            "mean": null
+          },
+          "peakRSSMiB": null,
+          "processCounts": []
+        },
+        "rafDistinctFps": 10.926666666666666,
+        "fixedLatency": {
+          "n": 3277,
+          "median": 130.250732421875,
+          "p95": 210.646484375,
+          "max": 1574.939453125
+        },
+        "fixedMissingLatePercent": 64.60000000000001,
+        "fixedClockBoundMs": 5.062255859375,
+        "clockUncertaintyMs": 30.9871826171875,
+        "timingValid": true,
+        "scorerInterval": {
+          "start": 1798790147908.9207,
+          "end": 1798790447908.9207,
+          "exact": true
+        },
+        "matched": 3621,
+        "observed": 3621,
+        "steadyGenerated": 8520,
+        "missing": 5723,
+        "late": 91,
+        "nativeGaps": 0
+      },
+      "cells": {
+        "geometry": "PASS",
+        "distinctFps": "FAIL",
+        "windows": "FAIL",
+        "missingLate": "FAIL",
+        "join": "PASS",
+        "latency": "PASS",
+        "payload": "diagnostic",
+        "resources": "FAIL"
+      },
+      "status": "FAIL"
+    },
+    "vp8": {
+      "environment": {
+        "id": "s4-vp8",
+        "row": "vp8",
+        "config": {
+          "publisher": "browser",
+          "fps": 30,
+          "width": 1280,
+          "height": 720,
+          "bitrate": 2000000,
+          "codec": "vp8"
+        },
+        "started": "2027-01-01T08:01:08.840Z",
+        "node": "v26.15.1",
+        "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+        "arch": "arm64",
+        "hardware": "Apple M6",
+        "commit": "3c86ecb1b91c78004f0cfea5f5455584f5241075",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "823146e4af985d06a14d4ace8aec37b59cc9d4e110f053f907aa38aea6109022",
+          "b40e49e5934cac72f4366bbe6aa666d2c9bd96a8eeade4cb3b709ee23a4e771a"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      },
+      "observer": "painted-timestamp",
+      "join": {
+        "n": 0,
+        "median": null,
+        "p95": null,
+        "max": null
+      },
+      "joinStatus": "BLOCKED",
+      "trials": [],
+      "steady": {
+        "name": "probe",
+        "start": 1798790501023.6118,
+        "end": 1798790531023.6118,
+        "joinMs": 47.5,
+        "seconds": 30,
+        "expectedFrames": 900,
+        "generated": 1144,
+        "distinct": 446,
+        "distinctFps": 14.866666666666667,
+        "windowCompliance": 0,
+        "missingLatePercent": 50.77777777777778,
+        "latencyMs": {
+          "n": 443,
+          "median": 119.294677734375,
+          "p95": 164.08251953125,
+          "max": 189.86669921875
+        },
+        "clockBoundMs": {
+          "n": 122,
+          "median": 1.3663330078125,
+          "p95": 2.082763671875,
+          "max": 2.3951416015625
+        },
+        "clockAlignment": [
+          {
+            "lower": -1.196533203125,
+            "upper": 0.945556640625,
+            "offset": -0.12548828125,
+            "intersection": true,
+            "uncertainty": 1.7841796875,
+            "wallDelta": 0.833984375
+          },
+          {
+            "lower": -1.078125,
+            "upper": 1.0584716796875,
+            "offset": -0.00982666015625,
+            "intersection": true,
+            "uncertainty": 2.01123046875,
+            "wallDelta": 0.863525390625
+          }
+        ],
+        "payloadMbps": 0.48860647314636874,
+        "receiveMbps": 0.48987233929920526,
+        "publisherResources": {
+          "samples": 30,
+          "cores": {
+            "n": 29,
+            "median": 0.18135730177881554,
+            "p95": 0.21566288563364455,
+            "max": 0.22061684923482877,
+            "mean": 0.18139021354832924
+          },
+          "peakRSSMiB": 417.453125,
+          "processCounts": [
+            4
+          ]
+        },
+        "watcherResources": {
+          "samples": 30,
+          "cores": {
+            "n": 29,
+            "median": 0.10997129899447661,
+            "p95": 0.14989701899134716,
+            "max": 0.1604822302955273,
+            "mean": 0.10896743360190593
+          },
+          "peakRSSMiB": 874.21875,
+          "processCounts": [
+            4
+          ]
+        },
+        "encodedStats": [
+          {
+            "frames": 940,
+            "bytes": 3836409,
+            "keyframes": 59,
+            "skipped": 8,
+            "bitrate": 2000000
+          },
+          {
+            "frames": 929,
+            "bytes": 3804185,
+            "late": 8,
+            "errors": 0,
+            "stalls": 1,
+            "stalled": {},
+            "arrival": {
+              "timestamp": {},
+              "wall": {}
+            }
+          }
+        ],
+        "catalog": [
+          {
+            "codec": "vp8",
+            "bitrate": 2000000,
+            "framerate": 30,
+            "codedWidth": 1280,
+            "codedHeight": 720,
+            "optimizeForLatency": true,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "vp8",
+            "container": {
+              "kind": "legacy"
+            },
+            "codedWidth": 1280,
+            "codedHeight": 720,
+            "framerate": 30,
+            "reorder": 0,
+            "bitrate": 2000000,
+            "optimizeForLatency": true
+          }
+        ],
+        "transport": [
+          "webtransport",
+          "webtransport"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "browserVersions": [
+          "HeadlessChrome/161.0.8219.4",
+          "HeadlessChrome/161.0.8219.4"
+        ],
+        "backendEvidence": [
+          {
+            "configs": [
+              {
+                "name": "VideoEncoder",
+                "config": {
+                  "codec": "vp8",
+                  "width": 1280,
+                  "height": 720,
+                  "framerate": 30,
+                  "bitrate": 2000000,
+                  "hardwareAcceleration": "prefer-software",
+                  "bitrateMode": "constant",
+                  "latencyMode": "realtime"
+                }
+              },
+              {
+                "name": "VideoEncoder",
+                "config": {
+                  "codec": "vp8",
+                  "width": 1280,
+                  "height": 720,
+                  "framerate": 30,
+                  "bitrate": 2000000,
+                  "hardwareAcceleration": "prefer-software",
+                  "bitrateMode": "constant",
+                  "latencyMode": "realtime"
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoEncoderName",
+                "value": "VpxVideoEncoder"
+              },
+              {
+                "name": "kIsPlatformVideoEncoder",
+                "value": "false"
+              },
+              {
+                "name": "kVideoEncoderName",
+                "value": "VpxVideoEncoder"
+              },
+              {
+                "name": "kIsPlatformVideoEncoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Configured \"{codec: vp8, profile: vp8, level: \\u0000, hw_pref: prefer-software, options: {bitrate: CBR: 2000000 bps,  framerate: 30.000000,  frame_size: 1280x720,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: false}, codec_string: vp8, display_size: }\""
+              },
+              {
+                "level": "info",
+                "message": "Configured \"{codec: vp8, profile: vp8, level: \\u0000, hw_pref: prefer-software, options: {bitrate: CBR: 2000000 bps,  framerate: 30.000000,  frame_size: 1280x720,  keyframe_interval: 10000,  latency_mode: realtime,  produce_annexb: false}, codec_string: vp8, display_size: }\""
+              }
+            ]
+          },
+          {
+            "configs": [
+              {
+                "name": "VideoDecoder",
+                "config": {
+                  "codec": "vp8",
+                  "optimizeForLatency": true,
+                  "flip": false
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoDecoderName",
+                "value": "VpxVideoDecoder"
+              },
+              {
+                "name": "kIsPlatformVideoDecoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Initialized VideoDecoder: codec: vp8, profile: vp8, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+              }
+            ]
+          }
+        ],
+        "relayResources": {
+          "samples": 30,
+          "cores": {
+            "n": 29,
+            "median": 0.00997385029825363,
+            "p95": 0.010238305560429758,
+            "max": 0.010240064000400012,
+            "mean": 0.008964582248371203
+          },
+          "peakRSSMiB": 31.640625,
+          "processCounts": [
+            1
+          ]
+        },
+        "rafDistinctFps": 8.8,
+        "fixedLatency": {
+          "n": 443,
+          "median": 119.2841796875,
+          "p95": 163.684326171875,
+          "max": 189.484375
+        },
+        "fixedMissingLatePercent": 50.77777777777778,
+        "fixedClockBoundMs": 4.83685302734375,
+        "clockUncertaintyMs": 5.492919921875,
+        "timingValid": true,
+        "scorerInterval": {
+          "start": 1798790501023.6118,
+          "end": 1798790531023.6118,
+          "exact": true
+        },
+        "matched": 925,
+        "observed": 925,
+        "steadyGenerated": 548,
+        "missing": 457,
+        "late": 0,
+        "nativeGaps": 0
+      },
+      "cells": {
+        "geometry": "PASS",
+        "distinctFps": "BLOCKED",
+        "windows": "BLOCKED",
+        "missingLate": "BLOCKED",
+        "join": "BLOCKED",
+        "latency": "BLOCKED",
+        "payload": "diagnostic",
+        "resources": "BLOCKED"
+      },
+      "status": "DIAGNOSTIC"
+    },
+    "native-browser-paint-retry": {
+      "environment": {
+        "id": "s4-paint",
+        "row": "native-browser",
+        "config": {
+          "publisher": "native",
+          "fps": 60,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 8000000,
+          "codec": "avc1",
+          "paintedObserver": true
+        },
+        "started": "2027-01-01T08:02:18.853Z",
+        "node": "v26.15.1",
+        "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+        "arch": "arm64",
+        "hardware": "Apple M6",
+        "commit": "3c86ecb1b91c78004f0cfea5f5455584f5241075",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "823146e4af985d06a14d4ace8aec37b59cc9d4e110f053f907aa38aea6109022",
+          "b40e49e5934cac72f4366bbe6aa666d2c9bd96a8eeade4cb3b709ee23a4e771a"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      },
+      "observer": "painted-timestamp",
+      "join": {
+        "n": 5,
+        "median": 37,
+        "p95": 40.54345703125,
+        "max": 40.54345703125
+      },
+      "joinStatus": "PASS",
+      "trials": [
+        {
+          "name": "join-1",
+          "start": 1798790540641.1016,
+          "end": 1798790540641.1016,
+          "joinMs": 40.54345703125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 2,
+            "median": 1.0958251953125,
+            "p95": 1.1005859375,
+            "max": 1.1005859375
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.0406494140625,
+              "upper": 1.099365234375,
+              "intersection": true,
+              "wallDelta": 0.344482421875,
+              "maxPerSampleBound": 1.1005859375
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790540019.146,
+              "bytes": 96492,
+              "frames": 61
+            },
+            {
+              "frames": 46,
+              "bytes": 68777,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:02:18.969324Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:02:19.009547Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-2",
+          "start": 1798790542545.4465,
+          "end": 1798790542545.4465,
+          "joinMs": 37,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.0809326171875,
+            "p95": 1.0809326171875,
+            "max": 1.0809326171875
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.0660400390625,
+              "upper": 1.0958251953125,
+              "intersection": true,
+              "wallDelta": 0.412353515625,
+              "maxPerSampleBound": 1.0809326171875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790541950.592,
+              "bytes": 96540,
+              "frames": 61
+            },
+            {
+              "frames": 38,
+              "bytes": 57445,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:02:20.906573Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:02:20.943197Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-3",
+          "start": 1798790544355.3096,
+          "end": 1798790544355.3096,
+          "joinMs": 36.400146484375,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.134765625,
+            "p95": 1.134765625,
+            "max": 1.134765625
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.947265625,
+              "upper": 1.322265625,
+              "intersection": true,
+              "wallDelta": 0.759033203125,
+              "maxPerSampleBound": 1.134765625
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790543763.481,
+              "bytes": 96471,
+              "frames": 61
+            },
+            {
+              "frames": 38,
+              "bytes": 57456,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:02:22.719096Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:02:22.756319Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-4",
+          "start": 1798790546174.994,
+          "end": 1798790546174.994,
+          "joinMs": 37.800048828125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.084716796875,
+            "p95": 1.084716796875,
+            "max": 1.084716796875
+          },
+          "clockAlignment": [
+            {
+              "lower": -0.853759765625,
+              "upper": 1.315673828125,
+              "intersection": true,
+              "wallDelta": 0.57470703125,
+              "maxPerSampleBound": 1.084716796875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790545580.072,
+              "bytes": 96487,
+              "frames": 61
+            },
+            {
+              "frames": 38,
+              "bytes": 57429,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:02:24.534029Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:02:24.571363Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-5",
+          "start": 1798790547969.6401,
+          "end": 1798790547969.6401,
+          "joinMs": 35.5,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.115478515625,
+            "p95": 1.115478515625,
+            "max": 1.115478515625
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.10302734375,
+              "upper": 1.1279296875,
+              "intersection": true,
+              "wallDelta": 0.26953125,
+              "maxPerSampleBound": 1.115478515625
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790547395.446,
+              "bytes": 96519,
+              "frames": 61
+            },
+            {
+              "frames": 37,
+              "bytes": 57090,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.64002a",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 8000000,
+              "framerate": 60,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.64002a",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 60,
+              "reorder": 0,
+              "bitrate": 8000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:02:26.351273Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:02:26.387768Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.64002a",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "start": 1798790579786.2642,
+        "end": 1798790879786.2642,
+        "joinMs": 37.39990234375,
+        "seconds": 300,
+        "expectedFrames": 18000,
+        "generated": 19857,
+        "distinct": 17890,
+        "distinctFps": 59.63333333333333,
+        "rafDistinctFps": 16.886666666666667,
+        "windowCompliance": 0.97,
+        "missingLatePercent": 0.6166666666666654,
+        "latencyMs": {
+          "n": 17889,
+          "median": 108.464111328125,
+          "p95": 115.77783203125,
+          "max": 190.937255859375
+        },
+        "clockBoundMs": {
+          "n": 331,
+          "median": 1.105224609375,
+          "p95": 1.2099609375,
+          "max": 8.990234375
+        },
+        "clockAlignment": [
+          {
+            "lower": -0.9342041015625,
+            "upper": 1.0552978515625,
+            "offset": 0.060546875,
+            "intersection": true,
+            "uncertainty": 3.7567138671875,
+            "wallDelta": 2.043701171875
+          }
+        ],
+        "payloadMbps": 0.7180219951245331,
+        "receiveMbps": 0.7185098802163582,
+        "publisherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.07001434131649376,
+            "p95": 0.090011075581566,
+            "max": 0.10001655547475931,
+            "mean": 0.07217386212650823
+          },
+          "peakRSSMiB": 88.84375,
+          "processCounts": [
+            1
+          ]
+        },
+        "watcherResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.3855138074665018,
+            "p95": 0.4309914065019607,
+            "max": 0.47238962721579036,
+            "mean": 0.3823250075257357
+          },
+          "peakRSSMiB": 1019.125,
+          "processCounts": [
+            4
+          ]
+        },
+        "encodedStats": [
+          {
+            "kind": "stats",
+            "time": 1798790880306.97,
+            "bytes": 29838082,
+            "frames": 19830
+          },
+          {
+            "frames": 19753,
+            "bytes": 29715202,
+            "late": 3,
+            "errors": 0,
+            "stalls": 0,
+            "stalled": {},
+            "arrival": {
+              "timestamp": {},
+              "wall": {}
+            }
+          }
+        ],
+        "observedGeometry": [
+          "1920x1080"
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.64002a",
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "bitrate": 8000000,
+            "framerate": 60,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.64002a",
+            "container": {
+              "kind": "legacy"
+            },
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "framerate": 60,
+            "reorder": 0,
+            "bitrate": 8000000
+          }
+        ],
+        "transport": [
+          "Some(WebTransport)",
+          "webtransport"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "browserVersions": [
+          "HeadlessChrome/161.0.8219.4"
+        ],
+        "backendEvidence": [
+          [
+            "2027-01-01T08:02:28.144535Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+            "2027-01-01T08:02:28.180736Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+          ],
+          {
+            "configs": [
+              {
+                "name": "VideoDecoder",
+                "config": {
+                  "codec": "avc3.64002a",
+                  "optimizeForLatency": true,
+                  "flip": false
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoDecoderName",
+                "value": "FFmpegVideoDecoder"
+              },
+              {
+                "name": "kIsPlatformVideoDecoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+              }
+            ]
+          }
+        ],
+        "nativeEncoder": {
+          "kind": "backend",
+          "name": "videotoolbox",
+          "applied": "Applied { preset: Some(LowLatency), controls: \"real-time, no frame reordering, QP 25-51 under a 5-frame and 1 s limit at the bitrate\", cut: true, frame_drops: Allowed }"
+        },
+        "relayResources": {
+          "samples": 300,
+          "cores": {
+            "n": 299,
+            "median": 0.019948123191349077,
+            "p95": 0.020895469850913652,
+            "max": 0.03025533851114585,
+            "mean": 0.01844739476198496
+          },
+          "peakRSSMiB": 36.625,
+          "processCounts": [
+            1
+          ]
+        },
+        "fixedLatency": {
+          "n": 17889,
+          "median": 108.474365234375,
+          "p95": 115.818359375,
+          "max": 191.54833984375
+        },
+        "fixedMissingLatePercent": 0.6166666666666654,
+        "fixedClockBoundMs": 4.0384521484375,
+        "clockUncertaintyMs": 5.8004150390625,
+        "timingValid": true,
+        "scorerInterval": {
+          "start": 1798790579786.2642,
+          "end": 1798790879786.2642,
+          "exact": true
+        },
+        "matched": 19730,
+        "observed": 19730,
+        "steadyGenerated": 17908,
+        "missing": 111,
+        "late": 0,
+        "nativeGaps": 0
+      },
+      "cells": {
+        "geometry": "PASS",
+        "distinctFps": "PASS",
+        "windows": "PASS",
+        "missingLate": "PASS",
+        "join": "PASS",
+        "latency": "PASS",
+        "payload": "FAIL",
+        "resources": "FAIL"
+      },
+      "status": "FAIL"
+    },
+    "camera-paint-retry": {
+      "environment": {
+        "id": "s4-paint",
+        "row": "camera",
+        "config": {
+          "publisher": "native",
+          "fps": 30,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 4000000,
+          "codec": "avc1",
+          "paintedObserver": true
+        },
+        "started": "2027-01-01T08:08:01.682Z",
+        "node": "v26.15.1",
+        "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+        "arch": "arm64",
+        "hardware": "Apple M6",
+        "commit": "3c86ecb1b91c78004f0cfea5f5455584f5241075",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "823146e4af985d06a14d4ace8aec37b59cc9d4e110f053f907aa38aea6109022",
+          "b40e49e5934cac72f4366bbe6aa666d2c9bd96a8eeade4cb3b709ee23a4e771a"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      },
+      "observer": "painted-timestamp",
+      "join": {
+        "n": 5,
+        "median": 302.300048828125,
+        "p95": 351.800048828125,
+        "max": 351.800048828125
+      },
+      "joinStatus": "PASS",
+      "trials": [
+        {
+          "name": "join-1",
+          "start": 1798790884454.1785,
+          "end": 1798790884454.1785,
+          "joinMs": 337.099853515625,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.5015869140625,
+            "p95": 1.5015869140625,
+            "max": 1.5015869140625
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.2713623046875,
+              "upper": 1.7318115234375,
+              "intersection": true,
+              "wallDelta": 0.694091796875,
+              "maxPerSampleBound": 1.5015869140625
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790884083.2852,
+              "bytes": 94304,
+              "frames": 55
+            },
+            {
+              "frames": 17,
+              "bytes": 33064,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:08:01.956284Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:08:02.024360Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-2",
+          "start": 1798790887686.2136,
+          "end": 1798790887686.2136,
+          "joinMs": 297.2001953125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 8.643798828125,
+            "p95": 8.643798828125,
+            "max": 8.643798828125
+          },
+          "clockAlignment": [
+            {
+              "lower": -5.95263671875,
+              "upper": 11.3349609375,
+              "intersection": true,
+              "wallDelta": 0.31201171875,
+              "maxPerSampleBound": 8.643798828125
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790887560.804,
+              "bytes": 100903,
+              "frames": 60
+            },
+            {
+              "frames": 13,
+              "bytes": 22893,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:08:05.392004Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:08:05.515665Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-3",
+          "start": 1798790890971.5693,
+          "end": 1798790890971.5693,
+          "joinMs": 117.2001953125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 1.36669921875,
+            "p95": 1.36669921875,
+            "max": 1.36669921875
+          },
+          "clockAlignment": [
+            {
+              "lower": -1.233154296875,
+              "upper": 1.500244140625,
+              "intersection": true,
+              "wallDelta": 0.188232421875,
+              "maxPerSampleBound": 1.36669921875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790890868.0562,
+              "bytes": 103724,
+              "frames": 57
+            },
+            {
+              "frames": 9,
+              "bytes": 17275,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:08:08.724728Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:08:08.817776Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-4",
+          "start": 1798790895427.269,
+          "end": 1798790895427.269,
+          "joinMs": 302.300048828125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 19.0960693359375,
+            "p95": 19.0960693359375,
+            "max": 19.0960693359375
+          },
+          "clockAlignment": [
+            {
+              "lower": -21.8609619140625,
+              "upper": 16.3311767578125,
+              "intersection": true,
+              "wallDelta": 0.05712890625,
+              "maxPerSampleBound": 19.0960693359375
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790895734.177,
+              "bytes": 151081,
+              "frames": 73
+            },
+            {
+              "frames": 24,
+              "bytes": 46911,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:08:12.489310Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:08:12.674473Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "join-5",
+          "start": 1798790899575.213,
+          "end": 1798790899575.213,
+          "joinMs": 351.800048828125,
+          "seconds": 0,
+          "expectedFrames": 0,
+          "generated": 0,
+          "distinct": 0,
+          "distinctFps": null,
+          "rafDistinctFps": null,
+          "windowCompliance": null,
+          "missingLatePercent": null,
+          "latencyMs": {
+            "n": 0,
+            "median": null,
+            "p95": null,
+            "max": null
+          },
+          "clockBoundMs": {
+            "n": 1,
+            "median": 5.4324951171875,
+            "p95": 5.4324951171875,
+            "max": 5.4324951171875
+          },
+          "clockAlignment": [
+            {
+              "lower": -6.3460693359375,
+              "upper": 4.5189208984375,
+              "intersection": true,
+              "wallDelta": 0.333984375,
+              "maxPerSampleBound": 5.4324951171875
+            }
+          ],
+          "payloadMbps": null,
+          "receiveMbps": null,
+          "publisherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "watcherResources": {
+            "samples": 0,
+            "cores": {
+              "n": 0,
+              "median": null,
+              "p95": null,
+              "max": null,
+              "mean": null
+            },
+            "peakRSSMiB": 0,
+            "processCounts": []
+          },
+          "encodedStats": [
+            {
+              "kind": "stats",
+              "time": 1798790898920.947,
+              "bytes": 92037,
+              "frames": 42
+            },
+            {
+              "frames": 20,
+              "bytes": 45034,
+              "late": 0,
+              "errors": 0,
+              "stalls": 0,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            }
+          ],
+          "observedGeometry": [
+            "1920x1080"
+          ],
+          "catalog": [
+            {
+              "codec": "avc3.640028",
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "bitrate": 4000000,
+              "framerate": 30,
+              "reorder": 0,
+              "container": {
+                "kind": "legacy"
+              }
+            },
+            {
+              "codec": "avc3.640028",
+              "container": {
+                "kind": "legacy"
+              },
+              "codedWidth": 1920,
+              "codedHeight": 1080,
+              "color": {
+                "primaries": 1,
+                "transfer": 1,
+                "matrix": 1,
+                "range": "limited"
+              },
+              "framerate": 30,
+              "reorder": 0,
+              "bitrate": 4000000
+            }
+          ],
+          "transport": [
+            "Some(WebTransport)",
+            "webtransport"
+          ],
+          "protocol": [
+            "moq-lite-07",
+            "moq-lite-07"
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "completed": true,
+          "backendEvidence": [
+            [
+              "2027-01-01T08:08:16.560743Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+              "2027-01-01T08:08:16.872773Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+            ],
+            {
+              "configs": [
+                {
+                  "name": "VideoDecoder",
+                  "config": {
+                    "codec": "avc3.640028",
+                    "optimizeForLatency": true,
+                    "flip": false
+                  }
+                }
+              ],
+              "properties": [
+                {
+                  "name": "kVideoDecoderName",
+                  "value": "FFmpegVideoDecoder"
+                },
+                {
+                  "name": "kIsPlatformVideoDecoder",
+                  "value": "false"
+                }
+              ],
+              "messages": [
+                {
+                  "level": "info",
+                  "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "start": 1798790935605.7976,
+        "end": 1798791235605.7976,
+        "joinMs": 618,
+        "seconds": 300,
+        "expectedFrames": 9000,
+        "generated": 9287,
+        "distinct": 8667,
+        "distinctFps": 28.89,
+        "rafDistinctFps": 17.983333333333334,
+        "windowCompliance": 0.8766666666666667,
+        "missingLatePercent": 4.8888888888888875,
+        "latencyMs": {
+          "n": 8666,
+          "median": 110.2490234375,
+          "p95": 128.470458984375,
+          "max": 998.021484375
+        },
+        "clockBoundMs": {
+          "n": 331,
+          "median": 1.107421875,
+          "p95": 6.7886962890625,
+          "max": 98.0123291015625
+        },
+        "clockAlignment": [
+          {
+            "lower": -0.819580078125,
+            "upper": 1.162353515625,
+            "offset": 0.17138671875,
+            "intersection": true,
+            "uncertainty": 85.5625,
+            "wallDelta": 2.197021484375
+          }
+        ],
+        "payloadMbps": 0.3856915460349818,
+        "receiveMbps": 0.3866874114773827,
+        "publisherResources": {
+          "samples": 316,
+          "cores": {
+            "n": 315,
+            "median": 0.0599542731568985,
+            "p95": 0.070044376258885,
+            "max": 0.08480910704043969,
+            "mean": 0.052401884058021216
+          },
+          "peakRSSMiB": 81.359375,
+          "processCounts": [
+            1
+          ]
+        },
+        "watcherResources": {
+          "samples": 316,
+          "cores": {
+            "n": 315,
+            "median": 0.31872579713669846,
+            "p95": 0.36566107779201495,
+            "max": 0.40233543144974915,
+            "mean": 0.29175139898584496
+          },
+          "peakRSSMiB": 982.46875,
+          "processCounts": [
+            4
+          ]
+        },
+        "encodedStats": [
+          {
+            "kind": "stats",
+            "time": 1798791235661.967,
+            "bytes": 15933016,
+            "frames": 9258
+          },
+          {
+            "frames": 9151,
+            "bytes": 15707135,
+            "late": 263,
+            "errors": 0,
+            "stalls": 1,
+            "stalled": {},
+            "arrival": {
+              "timestamp": {},
+              "wall": {}
+            }
+          }
+        ],
+        "observedGeometry": [
+          "1920x1080"
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.640028",
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "bitrate": 4000000,
+            "framerate": 30,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.640028",
+            "container": {
+              "kind": "legacy"
+            },
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "framerate": 30,
+            "reorder": 0,
+            "bitrate": 4000000
+          }
+        ],
+        "transport": [
+          "Some(WebTransport)",
+          "webtransport"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "browserVersions": [
+          "HeadlessChrome/161.0.8219.4"
+        ],
+        "backendEvidence": [
+          [
+            "2027-01-01T08:08:20.573660Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)",
+            "2027-01-01T08:08:20.650680Z  INFO moq_video::encode::backend::videotoolbox: opened video encoder encoder=\"videotoolbox\" codec=H264 width=1920 height=1080 hardware=Some(true)"
+          ],
+          {
+            "configs": [
+              {
+                "name": "VideoDecoder",
+                "config": {
+                  "codec": "avc3.640028",
+                  "optimizeForLatency": true,
+                  "flip": false
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoDecoderName",
+                "value": "FFmpegVideoDecoder"
+              },
+              {
+                "name": "kIsPlatformVideoDecoder",
+                "value": "false"
+              }
+            ],
+            "messages": [
+              {
+                "level": "info",
+                "message": "Initialized VideoDecoder: codec: h264, profile: h264 high, level: not available, alpha_mode: is_opaque, coded size: [1280,720], visible rect: [0,0,1280,720], natural size: [1280,720], has extra data: false, encryption scheme: Unencrypted, rotation: 0°, flipped: 0, color space: {primaries:BT709, transfer:BT709, matrix:BT709, range:LIMITED}, spatial format: [projection_type: none, stereo_mode: mono]"
+              }
+            ]
+          }
+        ],
+        "nativeEncoder": {
+          "kind": "backend",
+          "name": "videotoolbox",
+          "applied": "Applied { preset: Some(LowLatency), controls: \"real-time, no frame reordering, QP 25-51 under a 5-frame and 1 s limit at the bitrate\", cut: true, frame_drops: Allowed }"
+        },
+        "relayResources": {
+          "samples": 317,
+          "cores": {
+            "n": 316,
+            "median": 0.019660991891281312,
+            "p95": 0.020322137634852033,
+            "max": 0.0822207635530827,
+            "mean": 0.015817477610307572
+          },
+          "peakRSSMiB": 32.59375,
+          "processCounts": [
+            1
+          ]
+        },
+        "fixedLatency": {
+          "n": 8666,
+          "median": 110.331787109375,
+          "p95": 129.6416015625,
+          "max": 967.480712890625
+        },
+        "fixedMissingLatePercent": 4.877777777777781,
+        "fixedClockBoundMs": 4.18798828125,
+        "clockUncertaintyMs": 87.759521484375,
+        "timingValid": true,
+        "scorerInterval": {
+          "start": 1798790935605.7976,
+          "end": 1798791235605.7976,
+          "exact": true
+        },
+        "matched": 9131,
+        "observed": 9131,
+        "steadyGenerated": 8682,
+        "missing": 334,
+        "late": 105,
+        "nativeGaps": 0
+      },
+      "cells": {
+        "geometry": "PASS",
+        "distinctFps": "FAIL",
+        "windows": "FAIL",
+        "missingLate": "PASS",
+        "join": "PASS",
+        "latency": "PASS",
+        "payload": "diagnostic",
+        "resources": "FAIL"
+      },
+      "status": "FAIL"
+    }
+  }
+}

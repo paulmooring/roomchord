@@ -443,3 +443,309 @@ certificate/key files were removed, ports 4443 TCP/UDP, 4444 TCP/UDP and
 5179 TCP are clear, and the prior S2 login-keychain CA is absent with no
 matching trust setting. S3 required no CA installation. No router was
 started. No commit was made.
+
+## Gate 3 · S4 generated screen/camera video (Mac host control)
+
+**Gate 3 remains BLOCKED on the Mac.** The deferred reference is a graphical
+Fedora Wayland session with portal consent, PipeWire capture, Linux hardware
+codec attribution and actual native rendering. These measurements are
+synthetic host sub-results of DESIGN §5.3. No ScreenCaptureKit substitute,
+physical camera, production capture path or new renderer was used.
+
+### Environment and implementation
+
+S4 started 2026-12-31 at approximately 23:37 PST on the Spec 009 master
+worktree, base S3 commit `3c86ecb`. The independent experiment workspace
+adds `moq-video = 0.22.11` with OpenH264 software fallback enabled and
+uses the existing Hang 0.22.7, moq-mux 0.22.11, moq-net/moq-tokio 0.22.6
+and locked browser packages. The loopback topology uses the S1 relay and
+scoped leaf trust, WebTransport only. No credentials, network shaping or
+external relay. The native path uses upstream VideoToolbox on Apple
+when it opens, and upstream Hang-aware Publisher/Consumer for framing
+and timing. The browser uses upstream Publish and Watch APIs around
+the generated chart and Canvas2D renderer. Each frame contains its
+source sequence and timestamp as 56 binary luma cells on top of a
+moving tiled chart with a moving square. No pre-encoded input.
+
+The experiment uses one 30 s warmup and one 300 s steady trial per required
+direction and 1080p30 control, and five independent watcher joins per
+row. This is the user's permitted Mac sub-matrix repetition count, reduced
+from DESIGN §4's three steady and ten join repetitions. Joins start at
+the watcher's connect/start operation following publisher startup. Native
+observations are decoded luma readback timestamps, never physical render
+timestamps. Browser measurements are rAF samples of the real upstream
+Canvas2D output; repeated counters are not distinct rendered frames.
+Frame matching verifies both the ID and the low 32 bits of the generation
+epoch. Source pacing skips overdue nominal ticks, which count against
+the requested rate. Measured latency is generation to decoded callback
+or observed canvas, excluding physical scanout. Browser clock round
+trips bound the browser epoch against the Node runner; host wall clock
+offset is checked separately. The scorer uses a common intersection of
+the clock intervals when available and records its uncertainty.
+Design §4 blocks latency when alignment uncertainty exceeds one frame.
+
+1 Hz cumulative CPU time and RSS are summed for each native or browser
+process tree via macOS `ps`. CPU is logical cores; browser helpers and
+shared pages are included, and no idle baseline is subtracted. System
+VideoToolbox service activity outside of those trees is unaccounted for.
+Payload uses native encoder access-unit totals or browser encoder stats;
+browser receiver bytes are independently recorded where available.
+
+### Bounded upstream probes
+
+The initial browser-to-native attempt had no live relay and failed the WT
+handshake. After starting the scoped relay, H.264 interop decoded via
+VideoToolbox. Initial native publish failed because the manually opened
+track lacked the catalog's timestamp track info; using
+`catalog.track_info(PRIORITY.video)` and the shared catalog clock fixed the
+adapter. The fresh browser watcher rendered real frames from the native
+VideoToolbox encoder. These early diagnostics, including failed runs, remain
+in the ignored `results/raw/s4-probe*` directories.
+
+The pinned Publish encoder's geometry resolver in the installed
+`@moq/publish` source rounds both dimensions down to multiples of 16
+(`16 * Math.floor(n.height * scale / 16)`). The generated 1920×1080 source
+therefore resolves to 1920×1072 even with no requested downscale. This is
+a measured candidate limitation of the browser publisher and must not be
+reported as 1080p interop. Native H.264 publishes 1920×1080. The browser
+encoder's actual CDP Media property `kVideoEncoderName` reported
+`OpenH264RsVideoEncoder` and `kIsPlatformVideoEncoder=false` in the probe.
+Native upstream log messages reported `hardware=Some(true)` for actual
+opened H.264 encode and decode VideoToolbox sessions. Hardware API hints
+alone are not evidence.
+
+### Fedora proof cells and remaining cross-cutting checks
+
+| DESIGN §5.3 / §6 item | Status | Required evidence |
+| --- | --- | --- |
+| Wayland portal picker consent and successful restart | BLOCKED | Fedora graphical login, portal grant and explicit re-consent |
+| Portal cancel and deny | BLOCKED | Both picker cancellations and denials terminate acquisition |
+| Portal revoke / publishing stops ≤1 s | BLOCKED | Revoke notification timestamp to last published frame, no automatic re-capture |
+| PipeWire capture | BLOCKED | Actual consented display and window frames |
+| Display vs window modes at 1920×1080 60 Hz | BLOCKED | Each mode independently meets Gate 3 limits |
+| Linux VAAPI/NVIDIA/V4L2 encode/decode | BLOCKED | Actual supported hardware backend and independent utilization attribution |
+| Fedora native/Tauri render path | BLOCKED | Upstream renderer on native surface, measured frame delivery and display timing |
+| Physical camera | BLOCKED | Actual camera capture and device path |
+| §6 quality / network | BLOCKED (later cross-check) | 1440p/4K allowances, enforcement, selective subscriptions, real shaped uplink/downlink automatic adaptation and outage recovery |
+
+The Mac single fixed rendition does not establish any of those network
+adaptation or policy checks. The video payload cap/configuration is only
+a fixed control here. No decision amendment or LiveKit comparison in S4.
+
+### Mac host steady measurements
+
+Environment of the measured row was macOS 27.3.1 (26C91), arm64,
+Apple M6, Node 26.15.1 and Playwright 1.66.1's Chromium headless shell
+(build 1260). The Chromium executable recorded by Playwright's
+`executablePath()` points to its full browser install, while the raw
+launch log establishes actual headless-shell execution.
+
+The initial complete browser → native row ran 23:43:37–23:49:24 PST,
+including its joins and a full 300 s interval. It decoded 41.81 distinct
+fps, 0% of 1 s windows above the 55 fps bar, 30.32% missing/late against
+18,000 expected frames. Only 14,703 source frames were generated in the
+steady interval; the remainder of the loss was in the downstream path.
+The 5 join observations had median 112.09 ms and p95/max 743.80 ms.
+Calibrated generation → decoded callback p95 14.38 ms (median 10.22,
+max 169.63 ms; fixed clock alignment bound 4.35 ms). This is a decode-only
+latency diagnostic. The source delivered 7.00 Mb/s with its 8 Mb/s cap.
+Publisher process-tree mean 0.716 cores, p95 0.758 cores, peak 594.86 MiB;
+native watcher mean 0.023 cores, p95 0.030 cores, peak 113.17 MiB. These
+pass the Mac resource and payload sub-bars, while resolution, distinct fps,
+window compliance and missing/late fail.
+
+The native → browser row ran 23:49:24–23:55:06 PST. Native VideoToolbox
+encoded 1920×1080 H.264 High L4.2 (`avc3.64002a`), reporting hardware use;
+Chromium used `FFmpegVideoDecoder`, platform decoder false. The native
+encoder supplied approximately 60 access units/s, and browser decoder byte
+and frame totals followed them without reported late frames, stalls or
+decode errors. Actual native payload was 0.718 Mb/s (browser receive
+0.719 Mb/s), despite the configured 8 Mb/s cap. The native low-latency
+preset reports QP 25–51 under a five-frame and one-second bitrate limit;
+the simple synthetic chart and this rate control yielded low bitrate, so
+this is a measured target miss without proving maximum available encoder
+throughput. The initial independent rAF observer measured only 18.86
+distinct counter fps on the output canvas, 0% windows ≥55, and 68.57%
+missing/late versus nominal. Five join observations had median 74.31 ms,
+p95/max 117.52 ms. Calibrated generation → observed canvas p95 124.33 ms,
+median 115.50, max 137.03, alignment bound 4.35 ms. Publisher mean/p95
+0.082/0.090 cores, peak 85.84 MiB; watcher mean/p95 0.411/0.449 cores,
+peak 1003.30 MiB. These observations include the canvas pixel-readback
+instrumentation. The original independent rAF sampler can undercount:
+the inspected pinned Watch Renderer configures the underlying renderer
+with `timing: "media"`, i.e. canvas paints may occur between rAF
+observations. The measurement therefore distinguishes the original rAF
+visible-sample diagnostic from a direct upstream painted-timestamp
+observer in the bounded retry.
+
+The initial 1080p30 native camera-shaped control ran 23:55:06–00:00:50
+PST (crossing into 2027-01-01), also at a fixed 4 Mb/s cap. It produced
+H.264 High L4.0 (`avc3.640028`) from hardware VideoToolbox and decoded
+with Chromium FFmpeg software. The rAF-only output observer found 10.93
+distinct fps with 64.60% missing/late, 0% of windows ≥29 fps. The five
+joins had median 78.14 and p95/max 162.76 ms. Generation → rAF-observed
+canvas p95 210.65 ms (median 130.25, max 1574.94, clock bound 5.06 ms);
+payload 0.372 Mb/s. Publisher mean/p95 0.054/0.070 cores, peak 82.44 MiB;
+watcher 0.282/0.378 cores, peak 1043.50 MiB. Decoder counters recorded
+178 late frames and one stall across the complete trial including warmup.
+This is also an independent-rAF observation diagnostic, followed by the
+direct-paint repeat.
+
+A 30 s browser → browser VP8 1280×720@30 control, after 30 s warmup, ran
+00:01:08–00:02:17 PST. This was a short portability probe, absent the
+five-minute and fresh-join repetitions. Actual Chromium CDP Media named
+`VpxVideoEncoder` and `VpxVideoDecoder`, both platform false, profile
+reported as VP8 with no additional explicit profile in its catalog codec
+string. The direct painted-counter observer measured 14.87 fps,
+0% of windows ≥29, 50.78% missing/late, p95 latency 163.68 ms (clock
+bound 4.84 ms), payload 0.489 Mb/s at the 2 Mb/s cap. Publisher mean
+0.182 cores, peak 417.45 MiB; watcher mean 0.109 cores, peak 874.22 MiB.
+These are diagnostic values; there is no VP8 candidate pass. The native
+crate supports VP8 decode through opt-in libvpx, absent on this Mac, and
+its native encoder supports H.264/H.265, not VP8. No alternate codec stack
+was introduced.
+
+### Direct painted-timestamp retry
+
+The retry uses the same generated chart and upstream Canvas2D renderer,
+with its context explicitly optimized for readback (`willReadFrequently`).
+It subscribes to the renderer's timestamp signal, which is published after
+the upstream renderer paints a frame, and reads the actual counter strip
+in that callback. An independent rAF observer logs the most recent
+counter to quantify the headless animation cadence without a second
+pixel readback. The earlier rAF-only rows are retained as diagnostic
+observations and cannot establish actual canvas paint rate. The retry
+reports digital canvas paints and independent rAF counts separately;
+physical display remains unmeasured. Chromium CDP `Browser.getVersion`
+reports HeadlessChrome/161.0.8219.4.
+
+The 1080p60 retry ran 00:02:18–00:08:01 PST. Actual native encode
+and browser decode identities were the same as the first row.
+The direct paint observer found 59.63 distinct fps, 97% of 1 s windows
+at ≥55, and 0.62% missing/late. Independent rAF observations were
+16.89 distinct fps; the upstream media-timed canvas paints are the
+reference for the digital path. Five joins had median 37.00 ms and
+p95/max 40.54 ms. Calibrated generation → observed canvas paint p95
+115.82 ms (median 108.47, max 191.55, alignment bound 4.04 ms). The
+native encoder delivered 0.718 Mb/s and browser received 0.719 Mb/s.
+Native publisher mean/p95 0.072/0.090 cores, peak 88.84 MiB; browser
+watcher mean/p95 0.382/0.431 cores, peak 1019.13 MiB. Relay mean/p95
+0.018/0.021 cores, peak 36.63 MiB. This meets Mac frame cadence,
+missing/late, join and digital paint latency limits, and misses
+payload and watcher RSS. The original low rAF counts do not establish
+a decoder throughput limit. The retry confirms that the same decoder
+can feed nearly 60 distinct paints/s while headless animation samples
+remain substantially lower.
+
+The 1080p30 direct-paint retry ran 00:08:01–00:13:56 PST. Actual
+encoder/decoder identities were hardware VideoToolbox H.264 High L4.0
+and software FFmpeg. It painted 28.89 distinct fps at 1920×1080,
+87.67% of 1 s windows ≥29, with 4.88% missing/late. The independent
+rAF observer recorded 17.98 distinct fps. Five fresh joins had
+median 302.30 ms and p95/max 351.80 ms. Generation → canvas paint
+p95 129.64 ms (median 110.33, max 967.48, clock bound 4.19 ms). The
+actual payload was 0.386 Mb/s (receive 0.387 Mb/s), 4 Mb/s configured.
+Native publisher mean/p95 0.052/0.070 cores, peak 81.36 MiB; watcher
+mean/p95 0.292/0.366 cores, peak 982.47 MiB. Relay mean/p95
+0.016/0.020 cores, peak 32.59 MiB. Source produced 8682 frames of
+9000 nominal; the decoder's full-run stats reported 263 late frames
+and one stall (including warmup). The camera cadence narrowly misses
+the ≥29 fps target. Sample scheduling was nominally 1 Hz, with 316
+process samples in the steady interval as catch-up samples followed
+delays; time-weighted cumulative CPU differences are reported in the
+aggregate to avoid overweighting such bursts. The checked-in runner
+now skips overdue sampling ticks.
+
+### Mac sub-result table vs DESIGN §5.3 adapted thresholds
+
+The reference results below use decode-only for native receive and the
+direct painted-timestamp observer for browser receive. The earlier
+rAF-only measurements and both complete repeats remain in the aggregate.
+The 30 fps camera check applies ≥29 fps and ≤3 s p95 join;
+its 1 s window, missing/late, latency, resource and actual payload values
+are retained as additional diagnostic checks. Native receive does not
+qualify the Fedora display or native-renderer timing cells.
+
+| Mac host check | 1080p60 browser → native | 1080p60 native → browser (paint retry) | 1080p30 native → browser (paint retry) |
+| --- | --- | --- | --- |
+| Effective geometry | **FAIL** 1920×1072 | PASS 1920×1080 | PASS 1920×1080 |
+| Distinct fps ≥57 / ≥29 | **FAIL** 41.81 decoded | PASS 59.63 painted | **FAIL** 28.89 painted |
+| ≥55 fps in ≥95% of 1 s windows (camera diagnostic ≥29) | **FAIL** 0% | PASS 97.00% | 87.67% diagnostic miss |
+| Missing/late ≤5% | **FAIL** 30.32% | PASS 0.62% | 4.88% diagnostic |
+| Fresh joins median / p95 (n=5), ≤3 s | PASS 112 / 744 ms | PASS 37 / 41 ms | PASS 302 / 352 ms |
+| Input → observation p95 ≤300 ms | PASS 14.38 ms decode-only | PASS 115.82 ms canvas paint | 129.64 ms canvas paint |
+| Same-host alignment bound ≤ frame | PASS 4.35 ms | PASS 4.04 ms | PASS 4.19 ms |
+| Payload 5–10 Mb/s at 8 Mb/s target (camera 4 Mb/s control) | PASS 7.003 | **FAIL** 0.718 | 0.386 diagnostic |
+| Publisher ≤2 cores / ≤750 MiB (mean / p95; peak RSS) | PASS 0.716 / 0.758; 594.86 | PASS 0.072 / 0.090; 88.84 | 0.052 / 0.070; 81.36 |
+| Watcher ≤2 cores / ≤750 MiB (mean / p95; peak RSS) | PASS 0.023 / 0.030; 113.17 | **FAIL** 0.382 / 0.431; 1019.13 | 0.292 / 0.366; 982.47 diagnostic miss |
+| Effective codec / encoder → decoder | `avc3.640028` High L4.0; OpenH264Rs SW → VideoToolbox HW | `avc3.64002a` High L4.2; VideoToolbox HW → FFmpeg SW | `avc3.640028` High L4.0; VideoToolbox HW → FFmpeg SW |
+| Digital Mac sub-result | **FAIL** | **FAIL** | **FAIL** |
+
+The payload rates are application payload, not network throughput. Native
+consumer does not expose actual byte counts in its API, so the browser →
+native row uses encoder output bytes. The initial supervisor did not
+export the relay PID to the runner, so relay resource samples are present
+for VP8 and the direct-paint retries only. The initial browser → native
+scorer reconstructs the interval start from the first resource sample plus
+30 s; its original online summary retained the exact interval-scored
+frame/window values, and the calibrated latency and missing/late scores
+agree to reported precision. All actual transports negotiated WT /
+`moq-lite-07`. Wire traffic counters, higher rungs, independent publish and
+receive bandwidth adaptation, concurrent publisher selection, and actual
+Fedora services are deferred as specified above. No claim of a viable
+Linux renderer or portal capture path follows from these controls.
+
+### Evidence and reproduction
+
+- [Sanitized S4 aggregate](../../experiments/moq-media/results/s4-video-summary.json)
+- [S4 native CLI](../../experiments/moq-media/src/bin/native-video.rs)
+- [S4 experiment runbook](../../experiments/moq-media/README.md)
+
+Raw per-trial JSONL, browser Media domain properties, process samples,
+clock pings and native logs remain gitignored under
+`experiments/moq-media/results/raw/s4-final-*`,
+`results/raw/s4-paint-*`, `results/raw/s4-vp8-vp8` and
+`results/raw/s4-probe*`. Each completed run has incremental aggregate
+JSON, with the scorer retaining all completed repeats. Reproduce the
+sanitized aggregate with `node summarize-video.mjs s4-final s4-vp8 s4-paint`
+from the experiment directory. Final input validation guards and
+sampling/interrupt cleanup improvements do not change the measured chart
+or codec path. The initial supervisor script was edited while running
+and ended with a shell parse error after all three rows completed;
+its EXIT trap drained the relay and deleted the certificates. The VP8
+and direct-paint supervisors exited normally, with the latter completing
+its drain at 00:14:06 PST.
+
+Elapsed effort: source/API and adapter review 23:37–23:43 PST
+(2026-12-31); primary matrix 23:43–00:00; VP8 and observer adaptation
+00:01–00:02; painted retry matrix 00:02–00:14 PST (2027-01-01).
+Elapsed times include measurement waits. No prohibited custom media
+stack work was required. The actual Fedora capture/permission/renderer
+path, Linux hardware evidence and subsequent quality/adaptation checks
+remain outstanding and independently blocked.
+
+### Final verification and cleanup
+
+At 00:15 PST, the experiment's locked all-target Cargo check and
+all-target Clippy with warnings denied passed. Cargo formatting, browser
+and Node JavaScript syntax checks, shell syntax and the locked
+`npm ci` passed; npm reported its existing fsevents install-script
+allowlist warning and zero vulnerabilities. The release native video
+binary rebuilt with the final guards. Final fresh-join smoke
+`s4-closeout` (00:15:38–00:15:56) joined browser → native in
+115.83 ms and native → browser in 333.14 ms, with expected effective
+geometry, no errors and `moq-lite-07` WT in both directions. This
+smoke verifies the final harness and is excluded from the performance
+matrix.
+
+Root locked Cargo metadata still contains only chat-core,
+client-transport and server. The experiment remains outside the root
+workspace, and root Cargo manifests/lockfile have no changes. Only
+experiment files and this Spec 009 validation record changed. At
+00:16 PST all experiment relays and native/browser runners were gone;
+ports 4443 TCP/UDP, 4444 TCP/UDP and 5179 TCP were clear and generated
+certs/ was absent. No test CA, Docker router, external relay or physical
+capture permissions were used. All raw logs are ignored. No commit
+was made. Total elapsed S4 time was approximately 39 minutes, including
+five 300 s steady intervals, warmups, join trials, the short VP8
+control, and checks; Wayland proof remains the later Fedora phase.

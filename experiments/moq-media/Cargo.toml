@@ -21,3 +21,5 @@ sonora = "=0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 url = "2"
 
+moq-video = { version = "=0.22.11", default-features = false, features = ["openh264"] }
+tracing-subscriber = "0.3"

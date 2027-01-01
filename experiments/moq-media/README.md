@@ -337,3 +337,104 @@ After stopping the relay, ensure ports 4443, 4444 and 5179 are clear, and
 delete `certs/`. The S3 self-signed leaf is pinned by Chromium and loaded
 as a scoped Rust trust PEM, so no login-keychain trust installation is
 needed. The S2 cleanup commands above verify that no test CA remains.
+
+## S4 — Gate 3 synthetic video on macOS
+
+The standalone WT relay and the S1 scoped certificate flow are reused. The
+experiment adds pinned `moq-video 0.22.11` (VideoToolbox on Apple, OpenH264
+software fallback enabled). The native CLI opens upstream `encode::Sink` and
+`encode::Publisher` to measure actual encoded access-unit bytes, or upstream
+`decode::Consumer` for a decode-only observer. No custom codec, container or
+native renderer participates. Browser publishing feeds paced canvas
+`VideoFrame`s into upstream Publish Video Capture/Encoder; the watcher uses
+Watch Video Source/Decoder/Renderer with its Canvas2D backend and 100 ms Sync
+delay. All source frames are generated live.
+
+The chart uses a moving tiled grayscale background and moving square, plus
+56 black/white 16-pixel cells containing a 24-bit counter and the low 32
+bits of epoch milliseconds. This is a binary visual counter and timestamp,
+read at cell centers without OCR. Each source schedules its counter from
+elapsed time at the target rate, skipping missed source ticks. Browser
+watcher observations subscribe to the upstream renderer's painted timestamp
+and sample pixels from its actual output canvas. An independent
+requestAnimationFrame observer tracks the most recently observed counter for
+comparison. The default canvas uses a readback-optimized 2D context. Set
+`VIDEO_PAINT_OBSERVER=0` to reproduce the initial rAF-only observer. That
+observer can miss actual media-timed canvas paints between animation callbacks.
+The native observer reads the decoded I420 luma plane. Native timing ends
+at decode callback, and browser timing ends at canvas observation; physical
+scanout and Fedora native rendering are separate proofs.
+
+From this directory, with the S1 relay installed, run:
+
+```sh
+npm ci
+npx playwright install chromium # only when the pinned runtime is absent
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --release --locked --bin native-video
+OPENSSL="$(brew --prefix openssl@3)/bin/openssl" VIDEO_ID=s4-local \
+  VIDEO_ROWS="browser-native native-browser camera" ./video-matrix.sh
+```
+
+Each interop row uses five independent fresh watcher joins with a live
+publisher, then 30 s warmup and one 300 s steady interval. Rows are sequential
+so competing workloads do not contaminate the resource measurements.
+The camera row is 1920×1080 at 30 fps with a 4 Mb/s target. The optional
+`vp8` row is a 1280×720 at 30 fps, 2 Mb/s browser-to-browser software
+portability control. Native VP8 encoding is absent from this pinned crate,
+and libvpx decoding is an opt-in system dependency. Example of a short
+VP8 diagnostic:
+
+```sh
+OPENSSL="$(brew --prefix openssl@3)/bin/openssl" VIDEO_ID=s4-vp8 \
+  VIDEO_ROWS=vp8 VIDEO_TRIAL=probe VIDEO_SECONDS=30 ./video-matrix.sh
+```
+
+For background supervision use `nohup` with the same command, redirect stdout
+and stderr to a file in `logs/`, and record the supervisor PID.
+Use a new run ID for a new independent repetition. To resume a stopped
+matrix with completed rows or joins, use the original ID and
+`VIDEO_RESUME=1`; completed trial summaries are skipped. An interrupted
+trial preserves its JSONL. On resume the runner archives partial trial files
+into a timestamped subdirectory before restarting that trial. `VIDEO_TRIAL=join-1`, `steady`, or `probe` selects one
+trial. `VIDEO_SECONDS` and `VIDEO_JOINS` are diagnostic overrides. The
+supervisor stops its own relay and deletes its generated identities at exit,
+including when interrupted. It refuses existing certs and occupied ports.
+
+Raw logs are under `results/raw/<id>-<row>/`, with per-trial source and
+observed counter events, error logs, backend/media log evidence, clock pings,
+process resource samples and incremental summary JSON. Chromium CDP Media
+domain properties identify the active WebCodecs implementation where exposed,
+and Rust logs VideoToolbox's actual session hardware flag. Browser
+WebCodecs configure requests alone do not establish a hardware backend.
+Resource samples at one-second intervals use cumulative CPU time and summed
+RSS of each process tree from macOS `ps`. CPU is reported in logical cores,
+with shared pages counted in each process's RSS. OS codec-service utilization
+outside the tree is not attributed to the participant. The summary records
+sender access-unit rate and browser decoder byte rate where available.
+The smoke runner exit code reflects completion or execution errors; the
+scorer below evaluates measured thresholds, including failures.
+
+Recreate the archived aggregate after the required rows, optional VP8
+control and painted-observer retry complete:
+
+```sh
+node summarize-video.mjs s4-final s4-vp8 s4-paint
+```
+
+The scorer retains both the initial and retry results. Per-row clock
+interval intersections determine whether generation-to-observation latency
+is qualified under DESIGN §4. Browser canvas timestamps measure digital
+paint or rAF observation, and no claim is made about physical scanout.
+
+Check teardown after each run:
+
+```sh
+lsof -nP -iTCP:4443 -iUDP:4443 -iTCP:4444 -iUDP:4444 -iTCP:5179
+test ! -e certs
+```
+
+Gate 3 Fedora portal, PipeWire, Linux hardware and native rendering remain
+separate blocked cells. See Spec 009 VALIDATION.md for the measured Mac
+sub-results and the remaining quality/adaptation rows.

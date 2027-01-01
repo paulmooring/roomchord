@@ -9,7 +9,8 @@ import { createServer } from "vite";
 import { tree, resources } from "./process-measure.mjs";
 
 const mode = process.argv[2];
-const f2c = mode === "f2c" || mode === "f2d";
+const fps = mode === "f6" ? 30 : 60;
+const f2c = mode === "f2c" || mode === "f2d" || mode === "f6";
 const run = f2c ? `fedora-${mode}-live` : "fedora-f2b-" + mode;
 const steadySeconds = f2c ? 120 : 300;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -33,12 +34,12 @@ async function watcher(){
   page.on("pageerror",e=>watcherErrors.push(String(e)));
   await page.goto("http://127.0.0.1:5179/video.html");
   await page.waitForFunction(()=>window.startVideo);
-  await page.evaluate(c=>{void window.startVideo(c);},{run,url:"https://127.0.0.1:4443",hash,publisher:false,width:1920,height:1080,fps:60,bitrate:8000000,cellWidth:12,cellHeight:12});
+  await page.evaluate(c=>{void window.startVideo(c);},{run,url:"https://127.0.0.1:4443",hash,publisher:false,width:1920,height:1080,fps,bitrate:fps===30?4000000:8000000,cellWidth:12,cellHeight:12});
   return page;
 }
 const percentile = (values,p)=>values.length?[...values].sort((a,b)=>a-b)[Math.ceil(values.length*p)-1]:null;
 try {
-  capture=spawn("portal-probe/target/release/portal-probe",["live",...(process.env.F2C_APP_ID?["--app-id",process.env.F2C_APP_ID]:[])],{env:{...process.env,F2B_RUN:run,F2B_SECONDS:f2c?"210":mode==="revoke"?"90":"340"},detached:true,stdio:["ignore","pipe","inherit"]});
+  capture=spawn("portal-probe/target/release/portal-probe",["live",...(process.env.F2C_APP_ID?["--app-id",process.env.F2C_APP_ID]:[])],{env:{...process.env,F2B_RUN:run,F2B_SECONDS:mode==="f6"?"140":f2c?"210":mode==="revoke"?"90":"340"},detached:true,stdio:["ignore","pipe","inherit"]});
   capture.on("exit",(code,signal)=>{exited={code,signal,time:now()};});
   createInterface({input:capture.stdout}).on("line",line=>{
     try {const e=JSON.parse(line);events.push(e);if(e.kind!=="capture_frame")console.log(line);}
@@ -76,7 +77,7 @@ try {
       }
     }
     if(exited&&now()-exited.time>3000)break;
-    if(f2c&&end&&now()>end&&!announced){console.log("STEADY COMPLETE; stop sharing now");announced=true;}
+    if(f2c&&end&&now()>end&&!announced){console.log(mode==="f6"?"STEADY COMPLETE; waiting for automatic close":"STEADY COMPLETE; stop sharing now");announced=true;}
     if(mode==="steady"&&end&&now()>end+1000)break;
     await sleep(500);
   }
@@ -109,7 +110,16 @@ try {
   if(stopOutcome&&publisherEnd?.last_published_ms!=null){
     stopOutcome.lastPublishedMinusNotificationMs=publisherEnd.last_published_ms-stopOutcome.notificationEpochMs;
   }
-  const summary={mode,portal,transport,protocol,exited,joins,joinP95:percentile(joins,.95),stopOutcome,publisherEndAfterCaptureEndMs:publisherEnd&&captureEnd?publisherEnd.time-captureEnd.time:null,seconds,start,actualEnd,distinct:lat.length,distinctFps:seconds?lat.length/seconds:null,windows,windowCompliance:seconds?windows.filter(v=>v>=55).length/seconds:null,missingLatePercent:seconds?100*(1-lat.filter(v=>v<=300).length/(seconds*60)):null,latencyP95:percentile(lat,.95),payloadMbps:a&&b&&b!==a?(b.bytes-a.bytes)*8/(b.time-a.time)/1000:null,publisherResources:resources({samples:publisherSamples},start,start+seconds*1000),watcherResources:resources({samples:watcherSamples},start,start+seconds*1000),catalog,configs,watcherErrors:[...new Set(watcherErrors.map(JSON.stringify))],captureStart:events.find(e=>e.kind==="capture_start"),captureEnd,captureBus:events.findLast(e=>e.kind==="capture_bus"),backend:events.find(e=>e.kind==="backend"),lastStats:events.findLast(e=>e.kind==="stats"),publisherEnd,lastPaint:[...unique.values()].at(-1),watcherObservedThrough:watcherSamples.at(-1)?.time};
+  const summary={mode,portal,transport,protocol,exited,joins,joinP95:percentile(joins,.95),stopOutcome,publisherEndAfterCaptureEndMs:publisherEnd&&captureEnd?publisherEnd.time-captureEnd.time:null,seconds,start,actualEnd,distinct:lat.length,distinctFps:seconds?lat.length/seconds:null,windows,windowCompliance:seconds?windows.filter(v=>v>=(fps===30?29:55)).length/seconds:null,missingLatePercent:seconds?100*(1-lat.filter(v=>v<=300).length/(seconds*fps)):null,latencyP95:percentile(lat,.95),payloadMbps:a&&b&&b!==a?(b.bytes-a.bytes)*8/(b.time-a.time)/1000:null,publisherResources:resources({samples:publisherSamples},start,start+seconds*1000),watcherResources:resources({samples:watcherSamples},start,start+seconds*1000),catalog,configs,watcherErrors:[...new Set(watcherErrors.map(JSON.stringify))],captureStart:events.find(e=>e.kind==="capture_start"),captureEnd,captureBus:events.findLast(e=>e.kind==="capture_bus"),backend:events.find(e=>e.kind==="backend"),lastStats:events.findLast(e=>e.kind==="stats"),publisherEnd,lastPaint:[...unique.values()].at(-1),watcherObservedThrough:watcherSamples.at(-1)?.time};
+  if(mode==="f6"){
+    Object.assign(summary,{requestedFps:fps,requestedBitrate:4000000,requestedGeometry:"1920x1080",requestedSteadySeconds:steadySeconds,pickerTimeoutSeconds:180});
+    if(!source.size){
+      summary.status="BLOCKED";
+      summary.reason="No chart frames acquired";
+      summary.publisherResources.peakRSSMiB=null;
+      summary.watcherResources.peakRSSMiB=null;
+    }
+  }
   writeFileSync("results/"+run+".json",JSON.stringify(summary,null,2)+"\n");
   console.log(JSON.stringify(summary));
 }

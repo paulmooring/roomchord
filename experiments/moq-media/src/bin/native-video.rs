@@ -22,6 +22,8 @@ struct Config {
     #[serde(default)]
     frames_stdin: bool,
     #[serde(default)]
+    high_motion: bool,
+    #[serde(default)]
     audio_only: bool,
     #[serde(default)]
     epoch: f64,
@@ -34,7 +36,11 @@ struct Config {
 fn chart(size: Size, id: u32, time: f64, backgrounds: &[Vec<u8>]) -> Result<Surface> {
     let w = size.width as usize;
     let h = size.height as usize;
-    let phase = (id / 2 % 7) as usize;
+    let phase = if backgrounds.len() == 7 {
+        (id / 2 % 7) as usize
+    } else {
+        id as usize % backgrounds.len()
+    };
     let mut data = backgrounds[phase].clone();
     let stamp = time as u64 as u32;
     for bit in 0..56 {
@@ -55,12 +61,33 @@ fn chart(size: Size, id: u32, time: f64, backgrounds: &[Vec<u8>]) -> Result<Surf
     Ok(Surface::I420(I420::new(size, data)?))
 }
 
-fn backgrounds(size: Size) -> Result<Vec<Vec<u8>>> {
+fn backgrounds(size: Size, high_motion: bool) -> Result<Vec<Vec<u8>>> {
     let w = size.width as usize;
     let h = size.height as usize;
-    (0..7)
+    (0..if high_motion { 31 } else { 7 })
         .map(|phase| {
             let mut data = vec![128; I420::len(size)?];
+            if high_motion {
+                // Moving triangular gradient with independently changing 8px noise tiles.
+                for (y, row) in data[..w * h].chunks_exact_mut(w).enumerate() {
+                    for (x, tile) in row.chunks_mut(8).enumerate() {
+                        let gradient = (x * 3 + y / 4 + phase * 13) % 256;
+                        let gradient = gradient.min(255 - gradient);
+                        let mut seed = (x as u32).wrapping_mul(73856093)
+                            ^ ((y / 8) as u32).wrapping_mul(19349663)
+                            ^ (phase as u32).wrapping_mul(83492791);
+                        seed ^= seed >> 13;
+                        seed = seed.wrapping_mul(1274126177);
+                        let noise = if (x / 16 + y / 128) % 3 == 0 {
+                            (seed % 96) as usize
+                        } else {
+                            0
+                        };
+                        tile.fill((32 + gradient + noise) as u8);
+                    }
+                }
+                return Ok(data);
+            }
             for (y, row) in data[..w * h].chunks_exact_mut(w).enumerate() {
                 for (x, tile) in row.chunks_mut(32).enumerate() {
                     let v = ((x * 17 + (y / 32) * 31 + phase) % 7) as u8;
@@ -172,7 +199,7 @@ async fn main() -> Result<()> {
         let backgrounds = if cfg.frames_stdin {
             Vec::new()
         } else {
-            backgrounds(config.size())?
+            backgrounds(config.size(), cfg.high_motion)?
         };
         let mut stdin = std::io::stdin().lock();
         let base = Instant::now();

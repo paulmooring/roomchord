@@ -1,0 +1,509 @@
+{
+  "rows": {
+    "f6-native": {
+      "environment": {
+        "id": "fedora-f6",
+        "row": "f6-native",
+        "config": {
+          "publisher": "native",
+          "fps": 30,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 4000000,
+          "codec": "avc1",
+          "high_motion": true,
+          "paintedObserver": true
+        },
+        "started": "2027-01-01T19:42:57.122Z",
+        "node": "v22.23.4",
+        "os": "Linux 7.3.11-300.fc45.x86_64\n",
+        "arch": "x64",
+        "hardware": "Intel(R) Core(TM) i9-14900KF",
+        "commit": "f4928fa04fa2beeb600515b7fff9ab19264ee99b",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "0a60142e24aeabf7189bd8dea7b11d3b88f99e6100e1f40aea0921bdb7c3a562",
+          "4c111d6fb238fccdcbd29322c90b2b9d5ac0223daf7b9c44578160e830804a6d"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "installed Google Chrome"
+      },
+      "browserVersion": "Chrome/159.0.8154.58",
+      "observer": "canvas paint",
+      "joins": {
+        "n": 3,
+        "median": 65.559326171875,
+        "p95": 66.38427734375,
+        "max": 66.38427734375
+      },
+      "joinTrials": [
+        {
+          "name": "join-1",
+          "joinMs": 64.7998046875,
+          "completed": true,
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-2",
+          "joinMs": 65.559326171875,
+          "completed": true,
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-3",
+          "joinMs": 66.38427734375,
+          "completed": true,
+          "errors": [
+            null,
+            null
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "start": 1798832614604.0425,
+        "end": 1798832734604.0425,
+        "joinMs": 63.463623046875,
+        "seconds": 120,
+        "expectedFrames": 3600,
+        "generated": 3600,
+        "distinct": 2622,
+        "distinctFps": 21.85,
+        "rafDistinctFps": 21.85,
+        "windowCompliance": 0,
+        "missingLatePercent": 27.194444444444443,
+        "latencyMs": {
+          "n": 2621,
+          "median": 121.8828125,
+          "p95": 122.7294921875,
+          "max": 127.210693359375
+        },
+        "clockBoundMs": {
+          "n": 152,
+          "median": 1.2315673828125,
+          "p95": 1.4639892578125,
+          "max": 1.5882568359375
+        },
+        "clockAlignment": [
+          {
+            "lower": -1.0867919921875,
+            "upper": 1.0078125,
+            "intersection": true,
+            "wallDelta": 1.010009765625,
+            "maxPerSampleBound": 1.5882568359375
+          }
+        ],
+        "payloadMbps": 3.9964716065997576,
+        "receiveMbps": 3.990482892139952,
+        "publisherResources": {
+          "samples": 120,
+          "cores": {
+            "n": 119,
+            "median": 0,
+            "p95": 1.000552551238013,
+            "max": 1.0012464246873733,
+            "mean": 0.44538025012809085
+          },
+          "peakRSSMiB": 190.625,
+          "processCounts": [
+            1
+          ]
+        },
+        "watcherResources": {
+          "samples": 120,
+          "cores": {
+            "n": 119,
+            "median": 0,
+            "p95": 1.0072026299398358,
+            "max": 2.0104019650501237,
+            "mean": 0.23527695109496302
+          },
+          "peakRSSMiB": 1682.37890625,
+          "processCounts": [
+            9
+          ]
+        },
+        "encodedStats": [
+          {
+            "kind": "stats",
+            "time": 1798832735874.2722,
+            "bytes": 76367151,
+            "frames": 3351
+          },
+          {
+            "frames": 3309,
+            "bytes": 75475861,
+            "late": 0,
+            "errors": 0,
+            "stalls": 0,
+            "stalled": {},
+            "arrival": {
+              "timestamp": {},
+              "wall": {}
+            }
+          }
+        ],
+        "observedGeometry": [
+          "1920x1080"
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.42c028",
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "bitrate": 4000000,
+            "framerate": 30,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.42c028",
+            "container": {
+              "kind": "legacy"
+            },
+            "codedWidth": 1920,
+            "codedHeight": 1080,
+            "color": {
+              "primaries": 1,
+              "transfer": 1,
+              "matrix": 1,
+              "range": "limited"
+            },
+            "framerate": 30,
+            "reorder": 0,
+            "bitrate": 4000000
+          }
+        ],
+        "transport": [
+          "Some(WebTransport)",
+          "webtransport"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "encoderFps": 21.837930417543692,
+        "backendEvidence": [
+          [
+            "2027-01-01T19:43:02.910679Z  INFO moq_video::encode::backend::openh264: opened H.264 encoder encoder=\"openh264\" width=1920 height=1080\n2027-01-01T19:43:02.910692Z  WARN moq_video::encode::backend: no hardware encoder available, falling back to software encoder=\"openh264\" refused=none in this build",
+            "2027-01-01T19:43:02.950531Z  INFO moq_video::encode::backend::openh264: opened H.264 encoder encoder=\"openh264\" width=1920 height=1080\n2027-01-01T19:43:02.950546Z  WARN moq_video::encode::backend: no hardware encoder available, falling back to software encoder=\"openh264\" refused=none in this build"
+          ],
+          {
+            "configs": [
+              {
+                "name": "VideoDecoder",
+                "config": {
+                  "codec": "avc3.42c028",
+                  "optimizeForLatency": true,
+                  "flip": false
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoDecoderName",
+                "value": "FFmpegVideoDecoder"
+              },
+              {
+                "name": "kIsPlatformVideoDecoder",
+                "value": "false"
+              }
+            ]
+          }
+        ]
+      },
+      "cells": {
+        "geometry": "PASS",
+        "fps": "FAIL",
+        "windows": "FAIL",
+        "missingLate": "FAIL",
+        "joins": "PASS",
+        "latency": "PASS",
+        "payload": "PASS",
+        "publisherResources": "PASS",
+        "watcherResources": "FAIL"
+      }
+    },
+    "f6-browser": {
+      "environment": {
+        "id": "fedora-f6",
+        "row": "f6-browser",
+        "config": {
+          "publisher": "browser",
+          "fps": 30,
+          "width": 1920,
+          "height": 1080,
+          "bitrate": 4000000,
+          "codec": "avc1",
+          "high_motion": true,
+          "paintedObserver": true
+        },
+        "started": "2027-01-01T19:45:37.012Z",
+        "node": "v22.23.4",
+        "os": "Linux 7.3.11-300.fc45.x86_64\n",
+        "arch": "x64",
+        "hardware": "Intel(R) Core(TM) i9-14900KF",
+        "commit": "f4928fa04fa2beeb600515b7fff9ab19264ee99b",
+        "pins": [
+          "moq-video 0.22.11",
+          "hang 0.22.7",
+          "@moq/publish 0.22.2",
+          "@moq/watch 0.22.1"
+        ],
+        "fixtureSha256": [
+          "0a60142e24aeabf7189bd8dea7b11d3b88f99e6100e1f40aea0921bdb7c3a562",
+          "4c111d6fb238fccdcbd29322c90b2b9d5ac0223daf7b9c44578160e830804a6d"
+        ],
+        "trust": "scoped S1 PEM / WT leaf pin",
+        "browser": "installed Google Chrome"
+      },
+      "browserVersion": "Chrome/159.0.8154.58",
+      "observer": "decode callback",
+      "joins": {
+        "n": 3,
+        "median": 35.56591796875,
+        "p95": 36.615234375,
+        "max": 36.615234375
+      },
+      "joinTrials": [
+        {
+          "name": "join-1",
+          "joinMs": 35.20068359375,
+          "completed": true,
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-2",
+          "joinMs": 36.615234375,
+          "completed": true,
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-3",
+          "joinMs": 35.56591796875,
+          "completed": true,
+          "errors": [
+            null,
+            null
+          ]
+        }
+      ],
+      "steady": {
+        "name": "steady",
+        "start": 1798832774656.3047,
+        "end": 1798832894656.3047,
+        "joinMs": 32.522216796875,
+        "seconds": 120,
+        "expectedFrames": 3600,
+        "generated": 3600,
+        "distinct": 3600,
+        "distinctFps": 30,
+        "rafDistinctFps": 0,
+        "windowCompliance": 1,
+        "missingLatePercent": 0,
+        "latencyMs": {
+          "n": 3600,
+          "median": 17.354736328125,
+          "p95": 20.013671875,
+          "max": 25.634521484375
+        },
+        "clockBoundMs": {
+          "n": 152,
+          "median": 1.4268798828125,
+          "p95": 1.5888671875,
+          "max": 1.6756591796875
+        },
+        "clockAlignment": [
+          {
+            "lower": -1.0628662109375,
+            "upper": 1.0452880859375,
+            "intersection": true,
+            "wallDelta": 1.005859375,
+            "maxPerSampleBound": 1.6756591796875
+          }
+        ],
+        "payloadMbps": 7.659065128744114,
+        "receiveMbps": null,
+        "publisherResources": {
+          "samples": 120,
+          "cores": {
+            "n": 119,
+            "median": 0.9984411544963369,
+            "p95": 1.0086193119571376,
+            "max": 2.017706159717994,
+            "mean": 0.6722713846659312
+          },
+          "peakRSSMiB": 1499.46875,
+          "processCounts": [
+            9
+          ]
+        },
+        "watcherResources": {
+          "samples": 119,
+          "cores": {
+            "n": 118,
+            "median": 0,
+            "p95": 1.0006852837453384,
+            "max": 1.0012995381701446,
+            "mean": 0.21186672170484086
+          },
+          "peakRSSMiB": 121.4140625,
+          "processCounts": [
+            1
+          ]
+        },
+        "encodedStats": [
+          {
+            "frames": 4575,
+            "bytes": 145712795,
+            "keyframes": 247,
+            "skipped": 2,
+            "bitrate": 4000000
+          },
+          null
+        ],
+        "observedGeometry": [
+          "1920x1072"
+        ],
+        "catalog": [
+          {
+            "codec": "avc3.640028",
+            "bitrate": 4000000,
+            "framerate": 30,
+            "codedWidth": 1920,
+            "codedHeight": 1072,
+            "optimizeForLatency": true,
+            "reorder": 0,
+            "container": {
+              "kind": "legacy"
+            }
+          },
+          {
+            "codec": "avc3.640028",
+            "codedWidth": 1920,
+            "codedHeight": 1072,
+            "bitrate": 4000000,
+            "framerate": 30,
+            "reorder": 0,
+            "optimizeForLatency": true,
+            "container": {
+              "kind": "legacy"
+            }
+          }
+        ],
+        "transport": [
+          "webtransport",
+          "Some(WebTransport)"
+        ],
+        "protocol": [
+          "moq-lite-07",
+          "moq-lite-07"
+        ],
+        "errors": [
+          null,
+          null
+        ],
+        "completed": true,
+        "encoderFps": 30.00011054071718,
+        "backendEvidence": [
+          {
+            "configs": [
+              {
+                "name": "VideoEncoder",
+                "config": {
+                  "codec": "avc1.640028",
+                  "width": 1920,
+                  "height": 1072,
+                  "framerate": 30,
+                  "bitrate": 4000000,
+                  "hardwareAcceleration": "prefer-software",
+                  "bitrateMode": "constant",
+                  "latencyMode": "realtime",
+                  "avc": {
+                    "format": "annexb"
+                  }
+                }
+              },
+              {
+                "name": "VideoEncoder",
+                "config": {
+                  "codec": "avc1.640028",
+                  "width": 1920,
+                  "height": 1072,
+                  "framerate": 30,
+                  "bitrate": 4000000,
+                  "hardwareAcceleration": "prefer-software",
+                  "bitrateMode": "constant",
+                  "latencyMode": "realtime",
+                  "avc": {
+                    "format": "annexb"
+                  }
+                }
+              }
+            ],
+            "properties": [
+              {
+                "name": "kVideoEncoderName",
+                "value": "OpenH264RsVideoEncoder"
+              },
+              {
+                "name": "kIsPlatformVideoEncoder",
+                "value": "false"
+              },
+              {
+                "name": "kVideoEncoderName",
+                "value": "OpenH264RsVideoEncoder"
+              },
+              {
+                "name": "kIsPlatformVideoEncoder",
+                "value": "false"
+              }
+            ]
+          },
+          []
+        ]
+      },
+      "cells": {
+        "geometry": "FAIL",
+        "fps": "PASS",
+        "windows": "PASS",
+        "missingLate": "PASS",
+        "joins": "PASS",
+        "latency": "PASS",
+        "payload": "FAIL",
+        "publisherResources": "FAIL",
+        "watcherResources": "PASS"
+      }
+    }
+  }
+}

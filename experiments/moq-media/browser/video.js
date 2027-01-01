@@ -21,12 +21,27 @@ for (const name of ["VideoEncoder", "VideoDecoder"]) {
   };
 }
 const backgrounds = new Map();
-function draw(ctx, width, height, id, time) {
-  const phase = Math.floor(id / 2) % 7;
+function draw(ctx, width, height, id, time, highMotion) {
+  const phase = highMotion ? id % 31 : Math.floor(id / 2) % 7;
   if (!backgrounds.has(phase)) {
     const bg = new OffscreenCanvas(width,height);
     const tiles = bg.getContext("2d");
-    for (let y = 0; y < height; y += 32) {
+    if (highMotion) {
+      const gradient = tiles.createLinearGradient(0,0,width,height);
+      gradient.addColorStop(0, `hsl(${phase*13},70%,30%)`);
+      gradient.addColorStop(1, `hsl(${phase*13+150},70%,65%)`);
+      tiles.fillStyle = gradient;
+      tiles.fillRect(0,0,width,height);
+      for (let y=32; y<height; y+=8) {
+        for (let x=0; x<width; x+=8) {
+          if ((Math.floor(x/128)+Math.floor(y/128))%3!==0) continue;
+          const noise = Math.imul(x+phase*31,73856093)^Math.imul(y,19349663);
+          const v = (noise>>>16)&255;
+          tiles.fillStyle = `rgb(${v},${v},${v})`;
+          tiles.fillRect(x,y,8,8);
+        }
+      }
+    } else for (let y = 0; y < height; y += 32) {
       for (let x = 0; x < width; x += 32) {
         const v = 32 + ((x / 32 * 17 + y / 32 * 31 + phase) % 7) * 30;
         tiles.fillStyle = `rgb(${v},${v},${v})`;
@@ -44,7 +59,7 @@ function draw(ctx, width, height, id, time) {
     ctx.fillRect(bit * 16, 0, 16, 16);
   }
 }
-window.startVideo = async ({ run, url, hash, publisher, width, height, fps, bitrate, codec, paintedObserver = true, cellWidth = 16, cellHeight = 16 }) => {
+window.startVideo = async ({ run, url, hash, publisher, width, height, fps, bitrate, codec, paintedObserver = true, cellWidth = 16, cellHeight = 16, high_motion = false }) => {
   started = now();
   try {
     canvas.width = width;
@@ -69,7 +84,7 @@ window.startVideo = async ({ run, url, hash, publisher, width, height, fps, bitr
         const time = now();
         const id = Math.floor((time - base) * fps / 1000);
         if (id !== last) {
-          draw(ctx, width, height, id, time);
+          draw(ctx, width, height, id, time, high_motion);
           if (controller.desiredSize > 0) controller.enqueue(new VideoFrame(canvas,{timestamp:Math.round(Publish.MediaClock.now().asMicros())}));
           events.push({kind:"sent", id, time});
           last = id;

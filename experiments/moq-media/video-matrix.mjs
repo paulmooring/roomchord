@@ -11,6 +11,8 @@ import { tree, resources } from "./process-measure.mjs";
 
 const row = process.argv[2];
 const variants = {
+  "f6-native": {publisher:"native", fps:30,width:1920,height:1080,bitrate:4000000,codec:"avc1",high_motion:true},
+  "f6-browser": {publisher:"browser", fps:30,width:1920,height:1080,bitrate:4000000,codec:"avc1",high_motion:true},
   "browser-native": {publisher:"browser", fps:60, width:1920,height:1080,bitrate:8000000,codec:"avc1"},
   "native-browser": {publisher:"native", fps:60,width:1920,height:1080,bitrate:8000000,codec:"avc1"},
   "camera": {publisher:"native", fps:30,width:1920,height:1080,bitrate:4000000,codec:"avc1"},
@@ -58,7 +60,7 @@ async function browser(publisher,run,name) {
   const profile=mkdtempSync(join(tmpdir(),"moq-video-"));
   let context;
   try {
-  context=await chromium.launchPersistentContext(profile,{headless:true,viewport:{width:1920,height:1080},args:["--disable-background-timer-throttling","--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows","--enable-logging=stderr","--vmodule=*video_encoder*=2,*video_decoder*=2"]});
+  context=await chromium.launchPersistentContext(profile,{...(process.platform==="linux"?{channel:"chrome"}:{}),headless:true,viewport:{width:1920,height:1080},args:["--disable-background-timer-throttling","--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows","--enable-logging=stderr","--vmodule=*video_encoder*=2,*video_decoder*=2"]});
   const page=context.pages()[0];
   const cdp=await context.newCDPSession(page);
   const media=[];
@@ -188,7 +190,7 @@ async function trial(name,seconds) {
 }
 try {
   await server.listen();
-  raw("environment",{id,row,config,started:new Date().toISOString(),node:process.version,os:execFileSync("sw_vers",{encoding:"utf8"}),arch:process.arch,hardware:execFileSync("sysctl",["-n","machdep.cpu.brand_string"],{encoding:"utf8"}).trim(),commit:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),pins:["moq-video 0.22.11","hang 0.22.7","@moq/publish 0.22.2","@moq/watch 0.22.1"],fixtureSha256:["browser/video.js","src/bin/native-video.rs"].map(p=>createHash("sha256").update(readFileSync(p)).digest("hex")),trust:"scoped S1 PEM / WT leaf pin",browser:chromium.executablePath().split("/").slice(-4).join("/")});
+  raw("environment",{id,row,config,started:new Date().toISOString(),node:process.version,os:execFileSync(process.platform==="linux"?"uname":"sw_vers",process.platform==="linux"?["-sr"]:[],{encoding:"utf8"}),arch:process.arch,hardware:process.platform==="linux"?readFileSync("/proc/cpuinfo","utf8").match(/^model name\s*:\s*(.*)$/m)?.[1]:execFileSync("sysctl",["-n","machdep.cpu.brand_string"],{encoding:"utf8"}).trim(),commit:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),pins:["moq-video 0.22.11","hang 0.22.7","@moq/publish 0.22.2","@moq/watch 0.22.1"],fixtureSha256:["browser/video.js","src/bin/native-video.rs"].map(p=>createHash("sha256").update(readFileSync(p)).digest("hex")),trust:"scoped S1 PEM / WT leaf pin",browser:process.platform==="linux"?"installed Google Chrome":chromium.executablePath().split("/").slice(-4).join("/")});
   const only=process.env.VIDEO_TRIAL;
   if(only==="probe")await trial("probe",Number(process.env.VIDEO_SECONDS??10));
   else {

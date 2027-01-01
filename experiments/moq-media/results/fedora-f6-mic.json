@@ -1,0 +1,13 @@
+{
+  "started": "2027-01-01 11:48:30 PST",
+  "probe": {
+    "samples": 240000,
+    "seconds": 5.0,
+    "rmsDbfs": -200.0,
+    "peakDbfs": -200.0,
+    "nonzeroSamples": 0,
+    "nonzeroFraction": 0.0
+  },
+  "outcome": "still-silent",
+  "ended": "2027-01-01 11:48:35 PST"
+}

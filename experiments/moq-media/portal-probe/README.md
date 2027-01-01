@@ -116,3 +116,38 @@ publisher records its last successful publish call timestamp;
 the portal logs both monotonic and epoch timestamps for Closed or
 client-close, and the watcher is sampled for three seconds after exit.
 The capture-worker exit preceding Closed is labeled separately.
+
+## Fedora F6 30 fps cap confirmation
+
+From the media experiment directory, with the original DP-3 mode and
+OpenSSL 3 selected as above:
+
+```sh
+cargo build --release --locked --bin native-video
+cargo build --release --locked --manifest-path portal-probe/Cargo.toml
+./fedora-f2b.sh f6
+VIDEO_ID=fedora-f6 VIDEO_ROWS="f6-native f6-browser" VIDEO_JOINS=3 VIDEO_SECONDS=120 ./video-matrix.sh
+node summarize-f6.mjs fedora-f6
+/usr/bin/python3 fedora-f6-mic.py
+```
+
+Select Entire screen, DP-3, Share for the single portal run. The picker
+has 180 seconds. A fresh desktop identity is registered for the run.
+After the first publisher stats the portal closes automatically after
+140 seconds, allowing three fresh watchers and a 120-second steady
+interval. Keep DP-3 on the counter chart until the session closes.
+The chart sequence advances at 30 Hz, and repeated captured sequence
+IDs are skipped before encoding. Capture is scaled to 1920×1080,
+with a 30 fps encoder configuration and 4 Mb/s target. The live chart
+remains the tiled screen fixture. The synthetic controls use moving
+gradients, changing noise tiles and the binary counter. Browser receive
+uses the direct paint callback; native receive uses the decode callback.
+The pinned browser encoder may round requested 1080 height to 1072.
+Report effective catalog and observed geometry separately.
+
+The synthetic runs each use three fresh independent joins and one 120 s
+steady trial after 30 s warm-up. Raw data is ignored under results/raw;
+the F6 summary retains numeric metrics and codec/backend evidence.
+The mic probe records five seconds from the explicit HyperX source.
+Only if the signal is present does it repeat room-tone and NS
+processing and a four-second moderate-volume bleed fixture on HyperX.

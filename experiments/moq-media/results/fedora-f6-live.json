@@ -1,0 +1,60 @@
+{
+  "mode": "f6",
+  "portal": [
+    "registered host app_id=org.spec009.Live.t1798832370",
+    "portal version=6 mode=live",
+    "waiting for KDE picker (180 seconds)",
+    "session close: Ok(())"
+  ],
+  "exited": {
+    "code": 1,
+    "signal": null,
+    "time": 1798832552637
+  },
+  "joins": [],
+  "joinP95": null,
+  "stopOutcome": null,
+  "publisherEndAfterCaptureEndMs": null,
+  "seconds": 0,
+  "actualEnd": 1798832552637,
+  "distinct": 0,
+  "distinctFps": null,
+  "windows": [],
+  "windowCompliance": null,
+  "missingLatePercent": null,
+  "latencyP95": null,
+  "payloadMbps": null,
+  "publisherResources": {
+    "samples": 0,
+    "cores": {
+      "n": 0,
+      "median": null,
+      "p95": null,
+      "max": null,
+      "mean": null
+    },
+    "peakRSSMiB": null,
+    "processCounts": []
+  },
+  "watcherResources": {
+    "samples": 0,
+    "cores": {
+      "n": 0,
+      "median": null,
+      "p95": null,
+      "max": null,
+      "mean": null
+    },
+    "peakRSSMiB": null,
+    "processCounts": []
+  },
+  "configs": [],
+  "watcherErrors": [],
+  "status": "BLOCKED",
+  "reason": "Portal Start picker timed out after 180 seconds; no consent grant or capture",
+  "pickerTimeoutSeconds": 180,
+  "requestedFps": 30,
+  "requestedBitrate": 4000000,
+  "requestedGeometry": "1920x1080",
+  "requestedSteadySeconds": 120
+}

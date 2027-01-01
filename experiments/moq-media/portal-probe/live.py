@@ -20,13 +20,15 @@ pipeline = Gst.parse_launch(
 )
 sink = pipeline.get_by_name("sink")
 bus = pipeline.get_bus()
+fps = int(os.environ.get("F2B_FPS", "60"))
 config = dict(run=os.environ["F2B_RUN"], publish=True, width=1920, height=1080,
-              fps=60, bitrate=8000000, frames_stdin=True)
+              fps=fps, bitrate=4000000 if fps == 30 else 8000000, frames_stdin=True)
 pub = subprocess.Popen(["target/release/native-video", json.dumps(config)], stdin=subprocess.PIPE)
 def log(**data):
     print(json.dumps(data), flush=True)
 last = None
 count = 0
+last_seq = None
 segment = None
 if os.environ.get("F2B_SEGMENT"):
     segment = os.fdopen(os.open(os.environ["F2B_SEGMENT"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
@@ -58,6 +60,9 @@ try:
         stamp = sum((x>128)<<i for i,x in enumerate(bits[24:]))
         age = (time.time_ns()//1_000_000-stamp)&0xffffffff
         if age < 5000 and all(x<55 or x>195 for x in bits):
+            if fps == 30 and seq == last_seq:
+                continue
+            last_seq = seq
             log(kind="capture_frame", id=seq, stamp=stamp, time=time.time_ns()/1e6)
             if segment and count < 120:
                 segment.write(data)

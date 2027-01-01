@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-case "${1:-}" in revoke|steady|smoke|f2c|f2d) ;; *) echo "usage: $0 revoke|steady|smoke|f2c|f2d" >&2; exit 2;; esac
+case "${1:-}" in revoke|steady|smoke|f2c|f2d|f6) ;; *) echo "usage: $0 revoke|steady|smoke|f2c|f2d|f6" >&2; exit 2;; esac
 test ! -e certs
 if lsof -nP -iTCP:4443 -iUDP:4443 -iTCP:5179 >/dev/null 2>&1; then exit 2; fi
 counter= relay= runner= desktop_file=
@@ -24,13 +24,14 @@ done
 if [ "$1" = smoke ]; then
   node fedora-f2b-pipe-smoke.mjs & runner=$!
 else
-  if [ "$1" = f2c ] || [ "$1" = f2d ]; then
+  if [ "$1" = f2c ] || [ "$1" = f2d ] || [ "$1" = f6 ]; then
     export F2C_APP_ID="org.spec009.Live.t$(date +%s)"
     desktop_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$desktop_dir"
     desktop_file="$desktop_dir/$F2C_APP_ID.desktop"
     printf '[Desktop Entry]\nType=Application\nName=Spec009 Live Probe\nExec=/bin/false\nNoDisplay=true\n' > "$desktop_file"
   fi
+  if [ "$1" = f6 ]; then export F2B_FPS=30; fi
   /usr/bin/python3 portal-probe/counter.py DP-3 --epoch & counter=$!
   sleep 2
   node fedora-f2b.mjs "$1" & runner=$!

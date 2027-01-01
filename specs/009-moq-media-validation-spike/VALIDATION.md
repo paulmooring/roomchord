@@ -2909,3 +2909,131 @@ Evidence: [audio aggregate](../../experiments/moq-media/results/fedora-f4-audio.
 [GUI aggregate](../../experiments/moq-media/results/fedora-f4-gui.json).
 WAVs, screenshot, raw graph, build logs and isolated XDG directories are
 under ignored `experiments/moq-media/results/raw-f4/`.
+
+### Fedora G3 F6 — 1080p30 cap confirmation (2027-01-01)
+
+**FAIL for full 1080p30 high-motion confirmation; BLOCKED for live
+portal capture.** Both synthetic interop directions completed 120 s.
+The native path delivered the requested geometry and bitrate but
+missed frame rate. The browser path delivered 30 decoded fps but
+rounded the geometry down and substantially exceeded the bitrate
+target. These measurements inform the launch decision recorded
+separately by F5.
+
+Fedora 45 x86_64, Linux 7.3.11-300.fc45, Intel Core i9-14900KF,
+Chrome 159.0.8154.58, Node 22.23.4; baseline `f4928fa`. Reused the
+S4 upstream packages (moq-video 0.22.11, hang 0.22.7, @moq/publish
+0.22.2, @moq/watch 0.22.1), loopback relay, WebTransport /
+moq-lite-07. Native synthetic publisher requested 1080p30 H.264
+at 4 Mb/s; browser synthetic publisher requested the same via
+canvas and WebCodecs. Each steady interval followed 30 s settling
+and three separate fresh join trials.
+
+**Portal live (screen-shaped).** Started first, with a fresh
+temporary desktop app identity, 180 s picker deadline and the F2
+fullscreen counter on DP-3 (2560×1440@59.95, intended scale to
+1920×1080). The counter advances its ID at 30 Hz; the capture
+worker skips repeated IDs and requests 30 fps / 4 Mb/s OpenH264.
+The portal returned `deadline has elapsed`, followed by a
+successful session Close. No consent grant, PipeWire remote,
+publisher or watcher started; no second picker. The planned run
+automatically closes after its 120 s steady interval (140 s from
+first publisher stats), but this acquisition never began.
+
+**Scoring.** The 30 fps-cap tracker and screen reference use ≥29
+distinct observed frames/s. Screen reference additionally applies
+≥29 in 95% of one-second windows, ≤5% missing/late, p95 join ≤3 s,
+and p95 draw-to-paint ≤300 ms. The camera-shaped synthetic tracker
+uses p95 join ≤2 s; window and missing/late scores are reported
+against the same thresholds for comparison. Payload is scored
+against a 4 Mb/s target, using 2.5–5 Mb/s as the proportional
+adaptation of DESIGN §5.3's 5–10 Mb/s band for 8 Mb/s. Each
+endpoint uses ≤2 logical cores mean and ≤750 MiB peak summed RSS.
+All rates below use the requested 30 fps schedule, including
+encoder omissions.
+
+| Adapted 30 fps criterion | Portal → browser (screen-shaped) | Native → browser (camera-shaped) | Browser → native (camera-shaped) |
+| --- | --- | --- | --- |
+| Effective geometry 1920×1080 | BLOCKED | PASS 1920×1080 | FAIL 1920×1072 |
+| Steady ≥120 s | BLOCKED | PASS 120 s | PASS 120 s |
+| Distinct observed fps ≥29 | BLOCKED | FAIL 21.85 painted (2,622) | PASS 30.00 decoded (3,600) |
+| ≥29 fps in ≥95% of 1 s windows | BLOCKED | FAIL 0/120 | PASS 120/120 |
+| Missing/late ≤5% | BLOCKED | FAIL 27.19% | PASS 0.00% |
+| Three fresh joins, p95 ≤3 s screen / ≤2 s tracker | BLOCKED | PASS 66.38 ms (64.80, 65.56, 66.38 ms) | PASS 36.62 ms (35.20, 36.62, 35.57 ms) |
+| Generation-to-observation p95 ≤300 ms | BLOCKED | PASS 122.73 ms canvas paint | PASS 20.01 ms decode callback |
+| Encoded application payload 2.5–5 Mb/s (4 target) | BLOCKED | PASS 3.996 Mb/s (3.990 received) | FAIL 7.659 Mb/s |
+| Publisher mean CPU ≤2 cores / peak RSS ≤750 MiB | BLOCKED | PASS 0.445 cores / 190.63 MiB | CPU PASS 0.672 cores; RSS FAIL 1,499.47 MiB |
+| Watcher mean CPU ≤2 cores / peak RSS ≤750 MiB | BLOCKED | CPU PASS 0.235 cores; RSS FAIL 1,682.38 MiB | PASS 0.212 cores / 121.41 MiB |
+| 1080p30 row outcome | **BLOCKED** | **FAIL** | **FAIL** |
+
+**Motion and bitrate.** Both synthetic sources generated all 3,600
+scheduled IDs. The native source cycles 31 precomputed moving
+triangular luma gradients with changing 8-pixel noise tiles in
+one-third of the grid and a moving box. The browser uses moving
+color gradients and changing 8-pixel grayscale noise tiles, also
+with the original binary counter. These are intentionally demanding
+synthetic motion cases; the charts differ and no natural-camera
+quality or rate claim follows. The earlier S4 4 Mb/s native camera
+control produced only 0.386 Mb/s. F6 reaches the target under
+load, but native timestamped encoder stats show 21.84 encoded
+fps over 119.20 s, closely tracking the 21.85 painted fps.
+The upstream OpenH264 software encoder reported LowLatency,
+low complexity, QP 22–51 and frame drops allowed. Browser watcher
+CDP reported software FFmpegVideoDecoder; no decoder late/error/stall
+counts. This localizes the principal observed rate loss to the
+native publisher encode output. Browser publisher CDP reported
+OpenH264RsVideoEncoder, software, constant bitrate mode 4 Mb/s,
+with a logged warning that bitrate control with frame skipping
+disabled cannot be controlled in the selected rate control modes.
+Actual output was 30.00 fps at 7.659 Mb/s. Both catalog and native
+decode confirmed 1920×1072, repeating the S4 geometry resolver
+limitation. No native decoder backend attribution was captured.
+No hardware publish-path verification in F6; F2b independent
+NVENC evidence remains separate.
+
+Latency uses matching binary ID and low-epoch timestamp and S4
+round-trip alignment. Browser maximum calibration bounds were
+1.59/1.68 ms (native→browser/browser→native), common intervals
+overlapped, and host wall discrepancy was ≤1.02 ms. Native
+observation is decode-only. Browser observations are canvas paint
+callbacks, with no physical scanout timing. Missing/late counts
+use source generation interval against 3,600 scheduled frames,
+while distinct fps uses observation interval. The two intervals
+can differ at their endpoints. Payload is encoder application
+bytes; native receiver does not expose byte counts in this harness.
+
+**Resources.** Each endpoint has 119–120 samples at nominal 1 Hz.
+CPU uses cumulative process-tree time deltas (Linux ps displays
+whole seconds, so individual intervals are quantized). RSS sums
+all browser helpers (nine processes) including shared pages,
+with no idle baseline subtracted. The watcher RSS miss is a
+headless Chrome harness measurement, and the browser publisher
+RSS has the same caveat. Native/Tauri production rendering and
+resource usage remain unproven.
+
+**HyperX recheck (G2).** Five seconds of mono 48 kHz s16le from
+the explicit HyperX source yielded 240,000 samples, zero nonzero
+samples. RMS/peak digitally silent (−∞ dBFS, aggregate floor
+−200 dBFS). Still silent, so room-tone processing and bleed
+repetition skipped; no playback. F4's NexiGo NS result and
+other F4 observations stand.
+
+**Effort and cleanup.** Review/setup 11:38–11:39 PST. The one
+portal picker started 11:39:30, timed out 11:42:32. Synthetic
+initial attempts 11:42:37–11:42:50 failed because the S4 runner
+selected an absent Playwright-bundled browser; switched Linux
+to installed Chrome and resumed, preserving incomplete raw
+attempts. Native steady 11:43:34–11:45:34; browser steady
+11:46:14–11:48:14. HyperX 11:48:30–11:48:35; documentation
+and checks followed. Locked release native-video build, Node
+and Bash syntax, Python compilation and git whitespace check
+passed. Relay, portal, counter, native and Chrome experiment
+processes terminated; TCP/UDP 4443 and TCP 5179 clear,
+temporary certificates and desktop app entry removed, no
+temporary Chrome profiles remain. DP-3 retained its original
+2560×1440@59.95 mode. No sudo, production edits or commit.
+
+Evidence: [portal aggregate](../../experiments/moq-media/results/fedora-f6-live.json),
+[synthetic aggregate](../../experiments/moq-media/results/fedora-f6-synthetic.json),
+[mic aggregate](../../experiments/moq-media/results/fedora-f6-mic.json),
+[runbook](../../experiments/moq-media/portal-probe/README.md).

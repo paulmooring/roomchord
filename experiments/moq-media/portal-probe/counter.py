@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """GTK4 Wayland chart, S4 24-bit sequence + 32-bit millisecond timestamp."""
+import os
 import sys
 import time
 import gi
@@ -9,10 +10,11 @@ from gi.repository import Gtk, Gdk
 
 app = Gtk.Application(application_id="local.spec009.counter")
 epoch = time.monotonic_ns()
+fps = int(os.environ.get("F2B_FPS", "60"))
 
 def draw(area, cr, width, height):
     now = time.monotonic_ns()
-    seq = (now - epoch) * 60 // 1_000_000_000
+    seq = (now - epoch) * fps // 1_000_000_000
     stamp = (time.time_ns() if "--epoch" in sys.argv else now) // 1_000_000 & 0xffffffff
     phase = seq // 2 % 7
     for y in range(0, height, 64):

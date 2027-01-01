@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-image="${SQUELCH_RUST_IMAGE:-rust:1.100.1-bookworm}"
+image="${SQUELCH_RUST_IMAGE:-rust:1.101.0-bookworm}"
 platform="${SQUELCH_LINUX_PLATFORM:-}"
 platform_args=()
 if [[ -n "$platform" ]]; then

@@ -8,7 +8,7 @@
 #   builder    - Rust toolchain: builds the server binary and the WASM core
 #   web        - Node toolchain: builds the static frontend (vite)
 #   runtime    - Minimal Debian, non-root user, server binary + web/dist
-FROM rust:1.100.1-bookworm AS builder
+FROM rust:1.101.0-bookworm AS builder
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config libssl-dev ca-certificates \

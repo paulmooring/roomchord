@@ -969,3 +969,460 @@ global trust installation or external network path. No commit was made.
 
 **G4 remains BLOCKED pending Fedora reference proof**, with all listed Mac
 synthetic transport sub-results meeting their adapted thresholds.
+
+## Gate 5 · S6 mobile desk research
+
+**Gate 5: BLOCKED overall.** Foreground browser voice on both platforms and
+mobile shell packaging have documented starting points. The native iOS voice
+adapter is credible on paper. Android has a published native SDK and codec
+backend, but the native receive surface and full-duplex audio integration
+still need confirmation on a phone. No essential mobile impossibility was
+established. Decision 022 remains conditional; no LiveKit comparison is
+triggered by this research alone.
+
+### Scope, evidence and baseline
+
+Research requested for the 2026-12-31 PST snapshot. Actual direct source
+retrieval took place just after midnight, **2027-01-01 PST** (see effort
+record). All cited release dates below precede the requested cutoff; mutable
+documentation reflects the retrieved state, and its exact state at midnight
+is UNKNOWN. Dates in release metadata are UTC unless specified. Source IDs
+M01–M49 below carry the same actual access date. This supersedes treating
+the DESIGN §2 snapshot as proof of a working mobile SDK. The relevant risk
+is in the actual DESIGN §2, §5.5 and §8 (the current §7 is Fedora handoff).
+
+- **DOCUMENTED** means a source describes an API, supported target, known
+  issue or proposed integration. **PROVEN** in this section applies only
+  to directly observed registry/repository metadata, package contents or
+  local tool availability. Existing desktop runs remain their own evidence.
+  **UNKNOWN** means mobile behavior, performance or integration needs
+  testing. All device execution is **NOT executed in S6**.
+- Voice-first test scope is bidirectional speaker/microphone, Bluetooth
+  hands-free/SCO-class duplex and wired headset. Video and screen are
+  receive-only from a desktop publisher. Camera and screen publication
+  adapters are recorded for longer-term §5.5 feasibility, outside this
+  first mobile trial. No mobile release floor has been accepted.
+- Candidate pins are the tested S1/S2 relay and Rust transport 0.22.6,
+  JS net 0.22.3, hang/publish 0.22.2, watch 0.22.1, Rust hang 0.22.7 and
+  moq-audio/moq-video 0.22.11. S1/S2 negotiated moq-lite-07 on desktop.
+  SDK wrapper and binding release numbering is independent; mobile
+  interoperability with those exact pins is UNKNOWN.
+
+**DESIGN §5.5 evidence bar (verbatim):**
+
+> **PASS (feasibility only).** Both platform rows cite a released or pinned upstream starting point for transport + media and a documented native adapter path for audio capture/playback and camera/decoder/rendering, plus a conditional path for OS interruptions/fallback and a runnable future device test for each. Explicitly distinguish untested lifecycle and OS policy from documented limitations. **FAIL:** authoritative evidence rules out an essential mobile path, or all viable routes require prohibited custom subsystems/exceed the glue cap. **BLOCKED:** critical question cannot be answered from available sources and needs device/vendor confirmation; name the device/OS, missing proof and next procedure. There is no desk-research latency or CPU result.
+
+The five rows operationalize this bar. A PASS is a row-level feasibility
+finding under the stated candidate scope, while physical device acceptance
+remains UNKNOWN for every row.
+
+### Sourced mobile feasibility matrix
+
+| Candidate | API availability and limits | Upstream transport/media artifact | Permission, lifecycle and routing | Fallback | §5.5 verdict and remaining proof |
+| --- | --- | --- | --- | --- | --- |
+| iOS Safari Hang client | DOCUMENTED: Safari/iOS and WKWebView WT 26.4+ (BCD mirror); current BCD iOS 27.3. JS package floor WebKit 17.4 via WS; audio WebCodecs 26+, video decoder 16.4+. WT stalls remain open; pinned net blocks WebKit and iOS. WSS supported. [M01–M09] | PROVEN: npm net 0.22.3, hang/publish 0.22.2, watch 0.22.1; monorepo MIT OR Apache-2.0, net published 2026-12-24. Publish/watch package support and libav code inspected; DOCUMENTED Opus fallback with separate LGPL-2.1+ libav. [M05–M09] | DOCUMENTED: HTTPS mic consent and gesture/unlock; Safari user/OS routing, mute/unmute; WKWebView requires app capture permission. Native AVAudioSession is an app API, so browser-controlled speaker/mic, HFP or wired behavior and locked/background duplex are UNKNOWN. Receive video via supported WebCodecs. [M10–M12,M33–M35] | DOCUMENTED: upstream WSS/QMux via auto on WebKit; TCP HOL delay, no QUIC migration. UNKNOWN actual 10+ minute playout, reconnection, Opus on older floor. [M05–M07,M13] | **PASS (feasibility documented)** foreground WSS path with native iOS adapter below as lifecycle alternative. UNKNOWN real iPhone iOS 17.4 (fallback compatibility), 26.4 and latest 27.3 routes, codec and long session; use procedure I. Forced WT is a diagnostic only. |
+| Android Chrome Hang client | DOCUMENTED: BCD mirrors Chrome WT 97, audio encoder/decoder and video decoder 94 to Android and Android WebView. Upstream JS floor Chrome 119; latest BCD Chrome Android 159. WSS supported. No Android-specific stall established in reviewed sources; sustained transport and OEM WebView parity UNKNOWN. [M01–M09] | PROVEN: same npm packages/version/license as iOS, source UA gate permits Chromium on Android with API available. [M05–M09] | DOCUMENTED: browser HTTPS mic permission, autoplay policy and hidden/frozen/discarded page lifecycle; WebView must grant capture only after host runtime permission. Browser uses OS routes and cannot guarantee native app foreground service ownership. Native focus/SCO controls below; actual speaker, Bluetooth duplex, wired and lock behavior UNKNOWN. [M10,M11,M36,M37] | DOCUMENTED: auto WT/QUIC then WSS/QMux candidate for UDP loss; WSS may incur HOL. UNKNOWN mobile fallback latency and Wi-Fi/cellular continuity. [M05–M07,M13] | **PASS (feasibility documented)** released media/transport and documented native adapter candidate below. UNKNOWN physical Android Chrome 119/current 159 and corresponding System WebView; procedure A. |
+| iOS native XCFramework voice | DOCUMENTED: native Rust transport WT/QUIC and WSS (desktop S1), independent of WebKit API floor. Swift FFI binds transport/Hang frames and codecs, VideoToolbox; iOS 16+ device and simulator. Native AVFoundation/AVAudioEngine or Rust CPAL for audio; direct Rust moq-video capture on iOS documented; receive CVPixelBuffer via native surface. [M14–M22,M32–M35] UNKNOWN actual native transport selection and device DSP/routing. | PROVEN: moq-swift tag 0.22.1 (2026-12-20), moq-swift-ffi tag 0.22.11 (2026-12-26), exact moq-ffi-v0.22.11 XCFramework release asset and SwiftPM checksum (see below). Repository license Apache-2.0, Rust FFI/audio/video crates MIT OR Apache-2.0. DOCUMENTED Swift wrapper maintenance-only and codec-only FFI; device I/O outside binding. [M14–M22] | DOCUMENTED: mic usage string and consent, AVAudioSession playAndRecord + voiceChat, defaultToSpeaker, HFP and wired routing, background audio mode, interruptions/deactivation and resume recommendation; AVAudioEngine I/O with native voice processing candidate. Receive video through VideoToolbox/native view; no camera permission needed for receive-only. UNKNOWN physical duplex, lock, route and acoustic processing. [M32–M35] | DOCUMENTED: native moq-tokio WSS candidate, use explicitly trusted WSS or verify automatic fallback, independent of chat. UNKNOWN XCFramework-specific WSS behavior and restoration after interruptions. [M14,M22,M13] | **PASS (feasibility documented)** released starting point plus existing OS and Rust adapter APIs; device and packaging proof BLOCKED on iPhone iOS 16 and current 27.3; procedure I. Prefer Rust-owned audio/transport and native session management over relying on new features in frozen Swift wrapper. |
+| Android native moq-video voice | DOCUMENTED: Rust moq-tokio transport, moq-audio Opus and CPAL AAudio (or Kotlin AudioRecord/AudioTrack), moq-video MediaCodec feature requires API 26; H.264 software/hardware decoder candidate and HardwareBuffer output. CameraX/Camera2 available but upstream Android camera/screen capture and Surface integration unfinished. [M19–M22,M24–M29,M38–M43] WSS native candidate; UNKNOWN actual hardware render/duplex. | PROVEN: moq-video/moq-audio 0.22.11 crates (2026-12-26), monorepo tag and no standalone moq-video release at queried tag; moq-ffi-android 0.22.11 AAR is published (HTTP 200, 43,446,708 bytes) and POM MIT OR Apache-2.0; Kotlin wrapper 0.22.1 Maven metadata 2026-12-20. DOCUMENTED API 26 targets arm64-v8a, armeabi-v7a, x86_64; maintenance-only Kotlin wrapper. [M19–M28] | DOCUMENTED: RECORD_AUDIO runtime permission, AudioRecord/AudioTrack or AAudio with communication attributes; foreground microphone service from visible activity, audio focus, Bluetooth permissions and setCommunicationDevice/API 31 or legacy SCO. Native video surface path and AEC FFI exposure parked. UNKNOWN OEM focus/route/lock behavior, actual codec hardware and render glue cost. [M25–M29,M38–M43] | DOCUMENTED: direct Rust WSS/QMux candidate (S1); mobile FFI/JNI connection fallback and switching UNKNOWN. [M13,M22,M24] | **BLOCKED**: need physical arm64 Android API 26+ (also API 31+ routes and API 34/35+ lifecycle) to establish native audio + decoder-to-surface integration without custom media subsystems. Emulator/build smoke would remain BLOCKED for native acceptance. Procedure A; no authoritative impossibility found. |
+| Tauri mobile packaging (iOS + Android) | DOCUMENTED: Tauri 2 uses native WKWebView/Android WebView (transport support per browser rows); Rust commands and Swift/Kotlin mobile plugins; platform codec/device APIs usable from native side. UNKNOWN native media build and linkage on either platform. [M01,M30,M31,M44] | DOCUMENTED: Tauri mobile prerequisites/plugin and distribution docs, existing desktop spike Tauri 2.13.1 / tauri-build 2.8.1 (experiment tauri-harness/Cargo.toml); iOS SwiftPM and Android Maven coordinates above are released. PROVEN no mobile toolchain/target here (availability probe below). UNKNOWN exact compatible mobile Tauri version/build. [M14–M28,M30,M31,M44] | DOCUMENTED: Xcode signing, Info.plist microphone and background audio, Android SDK/NDK, manifests, runtime mic/BT and foreground service permissions; embed OS-native audio and video view. UNKNOWN webview capture delegation, lifecycle and route integration. [M30–M44] | DOCUMENTED conditional architecture: Rust transport owns WT/WSS, webview UI sends control/status; browser fallback available if using JS media path for a browser test. UNKNOWN installed app fallback performance. [M05,M13,M30,M31] | **PASS (feasibility documented)** packaging/plugin mechanism only; iOS signed build and Android APK/native plugin on real devices BLOCKED. Run procedures I/A including Tauri-specific steps. |
+
+### Upstream artifact and risk findings
+
+1. **Safari WT remains a known upstream risk.** BCD and WebKit's shipping
+   announcement establish 26.4 as the API floor; BCD mirrors that floor
+   for iOS and WKWebView. BCD currently lists Safari iOS 27.3 (released
+   2026-12-14, WebKit 626.1.17). MoQ issue #2388 remains open (updated
+   2026-12-25 UTC); upstream Safari 26.5/macOS measurements froze after
+   approximately 6,500–7,200 incoming unidirectional streams (~1.5–2.5
+   minutes), even foreground, with the session and probe still live.
+   WebKit #319818 is NEW/open, last changed 2026-11-17. WebKit #317084
+   was moved to Apple tracking, with a separate connection MAX_DATA
+   stall report. No shipped fix confirmed in the retrieved sources;
+   exact cause and actual iPhone behavior UNKNOWN. MoQ PR #3655 merged
+   2026-09-13 as a workaround, and the released net 0.22.3
+   `package/connection/browser.js` explicitly rejects WebKit non-Chromium
+   and iOS UA (including iPad desktop UA) before checking the transport
+   path. The default expected transport is WSS/QMux even on newer iOS.
+   WebKit's documentation of HTTP/2 WT is distinct from the relay's
+   WSS/QMux fallback; no HTTP/2 media fallback assumed. [M01–M07,M45,M46]
+2. **Chrome rollout and codec floors differ from library floors.** Chrome
+   Android WT 97 is documented shipping support (not an origin trial);
+   the library requires 119+ for other JS APIs. BCD reports current
+   Android Chrome 159 (2026-12-08). Android WebView mirror represents
+   engine capability, with installed component version and host
+   permission delegation to verify. WebCodecs APIs are not a guarantee
+   of a particular codec configuration or hardware path. Safari 17.4
+   library floor lacks the AudioEncoder/Decoder interface per BCD;
+   inspect fallback and actual Opus support. The published publish
+   support module marks unavailable native Opus encode as partial and
+   the capture bundle references libav; watch support has similar
+   decoder probing. The libav dependency's LGPL terms need later
+   redistribution review. Start Opus mono 48 kHz/20 ms and H.264 receive
+   chart; log codec profile, exact audio sample rate, software vs
+   hardware and effective decoder on each phone. [M01–M09,M37]
+3. **Actual iOS artifact is MoqFFI, not a standalone Hang XCFramework.**
+   The org repo listing and direct endpoints for moq-dev/hang and
+   moq-dev/moq-video returned no standalone repos (404); hang and
+   moq-video live in the moq monorepo. The `hang.live` repo is archived.
+   Swift mirror repos have tags but their GitHub releases/latest
+   endpoints returned 404. Tags API gives wrapper 0.22.1 at
+   `f533a24437e19d94c0f7732fedde2f12a22a73a1` and raw FFI 0.22.11
+   at `776289276cb2e5eb71d71f5c12497ad143feb602`. Wrapper's tagged
+   Package.swift accepts FFI from 0.22.5 up to next minor. FFI manifest
+   links the actual monorepo release asset
+   `MoqFFI.xcframework.zip` (52,834,395 bytes, published 2026-12-26
+   07:36:27 UTC; SHA-256
+   `2463f2c96bbf98c796a923d933292239801cdcfb0b9957d25b528b829b711f6d`
+   matches release metadata). iOS 16 is the package floor, even though
+   browser WT requires 26.4. Swift wrapper maintenance-only per upstream
+   docs. FFI Cargo manifest includes codecs and transport, no capture or
+   playback features: the application must provide the audio device
+   adapter; upstream Swift example accepts encoded audio packets and raw
+   video. A separate Rust moq-audio capture/playback path uses CPAL,
+   which documents iOS CoreAudio and Android AAudio. Direct Rust
+   moq-video documents AVFoundation camera and ReplayKit own-app screen
+   capture, and has an iOS SwiftUI capture probe in source; on current
+   mobile scope receive-only uses decoder + native rendering. These
+   findings qualify DESIGN §2's Swift XCFramework assumption. No app
+   SDK end-to-end smoke was run. [M14–M23,M47]
+4. **Android artifact is real but is a codec/transport binding, not a
+   released standalone moq-video Android app.** The monorepo
+   `moq-video-v0.22.11` tag exists; the GitHub release endpoint for
+   that tag returned 404. The crate registry publishes Rust source
+   0.22.11 (both audio/video 2026-12-26 UTC). Actual release
+   `moq-ffi-v0.22.11` includes no direct Android GitHub asset, but
+   the upstream Maven AAR endpoint returned HTTP 200 on HEAD with
+   43,446,708 bytes and upload timestamp 2026-12-26 UTC. Its POM
+   confirms version, packaging aar and dual license; binary contents,
+   ABI slices and linkage are documented by Kotlin docs, UNKNOWN
+   locally. The tagged FFI manifest enables MediaCodec, no device
+   capture/playout. Upstream Android instrumented codec example
+   exercises H.264 software emulator round trip and HardwareBuffer
+   readback; this is source evidence only. The current upstream
+   Android capture work item says the earlier draft #10868 was closed
+   2026-12-23 without real phone proof and with a flush deadlock;
+   camera/screen integration and native render Surface/JNI lifecycle
+   outstanding. A separate parked work item records FFI Android
+   HardwareBuffer maps to Unknown and AEC/mixer APIs are not exposed.
+   Kotlin wrapper is maintenance-only. Android's native Rust decoder
+   path avoids depending on wrapper feature development, but actual
+   surface presentation and audio processing integration cost are
+   UNKNOWN. This corrects any reading of DESIGN §2 as a published
+   standalone Android media SDK or complete mobile capture path.
+   [M19–M29,M48,M49]
+5. **JS maintenance confirmed.** The registry net latest is 0.22.3,
+   published 2026-12-24 17:27:03 UTC, repository directory js/net in
+   moq-dev/moq. Upstream documents net for transport, hang for catalog,
+   publish/watch for capture/codec/playout, QMux as WS fallback. The
+   current packages and repo activity establish a maintained starting
+   point. The native wrappers' maintenance-only status is a material
+   qualification to the mobile artifact risk. [M05–M09,M14,M24]
+6. **Background and interruptions.** Browser permission, autoplay and
+   background page lifecycle are documented; continuous foreground
+   voice is the browser feasibility scope. Chrome may freeze/discard
+   hidden pages; WebKit mic capture can mute and requires permission.
+   Actual locked-screen web voice continuity is UNKNOWN, not inferred
+   from native capability. Native iOS defaults silence on lock;
+   playAndRecord/voiceChat and background audio declaration are the
+   candidate changes. Subscribe to route change and interruption
+   notifications (on iOS 27+ use documented lifecycle notifications
+   where available); pause/mute capture on interruption, resume only
+   when app intent/OS permit, reacquire audio format after route switch.
+   For Android use MODE_IN_COMMUNICATION, communication audio attributes,
+   AudioFocusRequest, handle focus loss/gain, request RECORD_AUDIO
+   before starting a microphone foreground service while visible, and
+   maintain visible ongoing service notification; Android 14+ while-
+   in-use permission restrictions and Android 15+ focus restriction
+   apply. API 31+ select/clear communication device, including HFP/SCO
+   headset where supported; legacy SCO for older OS, wired/USB and
+   built-in routes via OS. Request BLUETOOTH_CONNECT for applicable
+   paired device operations on Android 12+. No claim that service or
+   background audio mode guarantees uninterrupted network/media.
+   [M10–M12,M32–M43]
+7. **Resources and ownership.** Thermal throttling, battery drain,
+   real audio hardware AEC/NS/AGC, hardware decode under load, route
+   switching, OS policy on lock and cellular/Wi-Fi handoff are UNKNOWN.
+   Keep Rust core, media session and codecs in the native process
+   (or upstream library inside the browser for web clients), audio
+   callbacks and video surfaces within native code; Tauri UI commands
+   only join/leave/mute/select and metadata ≤2 Hz. Native Rust/Swift or
+   JNI/Kotlin may exchange bounded native buffers/handles; no media
+   crossing webview IPC. The glue estimate is UNKNOWN until the
+   decoder-to-surface and duplex audio adapter are confirmed. Stop if
+   a custom renderer, DSP, jitter buffer or maintained fork is needed
+   or the remaining DESIGN §8 eight-hour glue cap would be exceeded.
+   No decision change on speculative effort.
+
+### Future physical device procedure — NOT executed in S6
+
+These are operator-run acceptance steps for when phones are available.
+Use the [existing experiment runbook](../../experiments/moq-media/README.md)
+as the pinned desktop peer, fixtures, relay and measurement baseline.
+The existing harness is loopback and synthetic-only; a later authorized
+mobile adapter and test-LAN configuration are prerequisites, not existing
+runnable mobile targets. Keep any work in the experiment boundary.
+
+**Shared setup and scoring (both procedures)**
+
+1. Record handset model, SoC, OS build, browser/WebView version, SDK/NDK
+   or Xcode, app/relay lockfiles, audio hardware, headset models, battery
+   %/charging state, ambient temperature and network. Test minimum
+   candidate OS/browser plus latest supported versions; no implied
+   launch floor. Record exact SDK tags, feature flags, cert mode and
+   actual negotiated media protocol.
+2. On the test host install the existing locked packages:
+   `cd experiments/moq-media`, `npm ci`, and
+   `cargo install moq-relay --version 0.22.6 --locked --root "$PWD/bin"`.
+   Build the locked native peer with `cargo build --release --locked`.
+   Use a disposable private LAN DNS name and trusted TLS for both TCP/UDP
+   4443 and HTTPS harness; configure a private-LAN equivalent of
+   `relay.toml`, never expose the anonymous spike route publicly.
+   Start `bin/bin/moq-relay relay.toml` with sanitized logs. Verify
+   TCP and UDP reachability from device, distinct peer broadcast paths
+   and authorization, and compare desktop controls.
+3. Future browser page must expose source=mic and remote playback with
+   the pinned Publish/Watch libraries, support probes and counters
+   (existing synthetic S2 harness needs this device input/HTTPS adaptation).
+   Native adapter must expose same run/peer IDs, effective transport,
+   codec, timestamps, route and real device callbacks. Use one
+   desktop peer and one device, distinct known non-musical numbered
+   impulse sources via physical/acoustic fixture, prevent feedback;
+   check audible A→B and B→A. Calibrate clocks/external capture and
+   report uncertainty; >10 ms audio or one video frame blocks latency.
+4. For each candidate transport, do ten fresh joins after permission/
+   gesture, then 30 s warmup and **10 min uninterrupted bidirectional
+   voice** with one pulse sequence each direction. Extend Safari to
+   15 min (G1), record periodic delivered groups/streams and stalls.
+   Repeat at least three independent steady intervals of ≥5 min each
+   per scenario under DESIGN §4; the 10/15 min soak complements those.
+   Log first actual playout (not merely connect/decode), sequence IDs,
+   missing/late pulses, payload kb/s, longest silence/stall, actual
+   transport from client and relay, reconnection reason, audio route,
+   sample rate and codec. Sample process-tree CPU at 1 Hz (100%=1
+   logical core), mean/p95 and peak RSS against own idle; record
+   temperature/state, battery delta and hardware codec attribution
+   using platform profiler, with shared process caveats.
+5. Repeat clean, shaped (20 ms delay each direction, 1% random loss)
+   and UDP-only blocked with trusted TCP control. Record measured
+   shaping counters in both directions. Identify WT/QUIC vs WSS/QMux
+   from actual client/relay logs rather than JS API presence; explicitly
+   select WSS for diagnostic and verify automatic path independently.
+   Restore UDP and fresh join; switch Wi-Fi to cellular and back using
+   a reachable private test endpoint, log path change/disconnect and
+   recovery. Reject deliberately untrusted cert on both transports,
+   log attempted fallback separately. Do not disable validation.
+6. **Gate 1 bars, both directions**: clean join p95 ≤2 s, input-to-
+   playout p95 ≤200 ms, ≤1% late/missing, 20–64 kb/s payload per
+   voice track; shaped ≤300 ms p95 and ≤3% late/missing; browser
+   incremental mean CPU ≤75% of one core and incremental peak RSS
+   ≤300 MiB. UDP blocked must report WSS and play both ways within
+   5 s from join, steady p95 ≤350 ms and ≤3% late/missing, fresh WT
+   after restore on WT-capable path. Safari supported WSS mode must
+   meet same steady fallback bars and have no stall >1 s. Safari WT
+   diagnostic is separately scored and never used to relabel WSS.
+   Native comparative G2 guard: clean same timing, ≤1 core mean CPU,
+   ≤450 MiB peak RSS; route switch ≤2 s without app restart. These
+   are proposed spike bars, not mobile release SLOs. Record
+   interruption/foreground resume separately; proposed diagnostic
+   target ≤5 s after OS permits resume (G1 fallback join budget),
+   intentional OS-imposed pause explicitly timed, no unconsented
+   capture after mute/revoke. No thermal/battery numeric bar in DESIGN;
+   record actual sustained changes and OS warnings.
+7. From desktop publish H.264 1080p30 moving camera-shaped chart
+   then 1080p60 screen chart while voice continues. On phone receive
+   only, confirm distinct rendered frame IDs and decoder backend, no
+   media in Tauri IPC, measure drops/render latency and thermal
+   impact; compare G3 camera ≥29 fps/join ≤3 s and screen ≥57 fps,
+   ≥55 in 95% of windows, ≤5% late/missing, join ≤3 s, p95 latency
+   ≤300 ms as diagnostic reference. Record hardware limits and
+   unavailable render timing explicitly. Stop video and verify voice
+   continues. Teardown relay, temporary test credentials, shaping,
+   captures, permissions and service/session.
+
+**I. iOS Safari, native and Tauri (physical iPhone)**
+
+1. Obtain iPhone on candidate 16 (native floor), 17.4 (browser
+   fallback floor), 26.4 (WT API floor) and current 27.3 where
+   available. Open the private HTTPS page in Safari; tap Join,
+   grant mic, unlock audio, log support and actual WSS. Deny/regrant
+   consent in a separate trial, verify capture stops on revoke.
+2. Follow shared steps 3–6 with default automatic WSS, explicit WSS,
+   and optional bounded WT diagnostic on 26.4+ if upstream offers
+   a supported bypass of its UA gate. Otherwise mark forced WT
+   BLOCKED and use upstream issue reproducer only in a future
+   authorized run. Require 15 min continuous supported mode, note
+   time and incoming stream count if stalling. Repeat in WKWebView
+   with host app's Info.plist permission and capture delegate.
+3. Native install path (future Xcode project): on a Mac with full
+   Xcode, add SwiftPM package moq-dev/moq-swift exact 0.22.1 and
+   resolve moq-swift-ffi 0.22.11, check checksum and arm64 device
+   slice. Select signed physical device target, set iOS 16 minimum,
+   NSMicrophoneUsageDescription and audio background mode only for
+   active voice, Build & Run in Xcode. Use upstream Swift connect,
+   publish and subscribe example as codec/transport control; connect
+   actual PCM via AVAudioEngine/voice-processing I/O or direct Rust
+   moq-audio CPAL, and use native VideoToolbox surface view. Log
+   real audio I/O and actual codec; if Swift FFI lacks the needed
+   device/DSP interface, use direct Rust rather than inventing one.
+4. For Tauri, install prerequisites from M30/M31, use the future
+   mobile spike shell with `cargo tauri ios init`, configure signing
+   and permissions in generated Xcode project, then
+   `cargo tauri ios dev --open` and select physical device in Xcode.
+   Test release with `cargo tauri ios build` using authorized signing.
+   Keep native adapter in Rust/Swift plugin, raw media outside
+   webview IPC; inspect metadata events and command schema.
+5. Set AVAudioSession playAndRecord + voiceChat, allow HFP (legacy
+   allowBluetooth where required), defaultToSpeaker; activate on
+   explicit join. Perform shared 10-min/15-min runs; then at 2 min
+   on a separate lifecycle run press Home/switch apps for 60 s,
+   return for 60 s, lock for 60 s then unlock. Record both outgoing
+   and incoming pulses during hidden/lock and first resumed playout.
+   Test both Safari and native, record permission prompts, actual
+   session/lifecycle state and reconnect vs uninterrupted operation.
+6. During another active run switch speaker/mic → paired BT HFP →
+   wired headset → speaker, wait 30 s each; disconnect headset
+   mid-pulse, record route notifications/currentRoute, sample
+   format, capture and playout recovery. Obtain an incoming call
+   from a consenting test peer, answer for 30 s, hang up; repeat
+   with an alarm. Record interruption/deactivation and resumption,
+   user mute intent, mic publication cessation, and whether explicit
+   foreground action is necessary. Use Instruments energy/CPU
+   and process stats, record ProcessInfo thermal state and battery
+   before/after, repeat shared receive-only video test.
+
+**A. Android Chrome, native and Tauri (physical Android phone)**
+
+1. Obtain physical arm64 phone at candidate Android 8/API 26,
+   Android 12/API 31+ and API 34/35+ plus latest available OS.
+   Record current Chrome/WebView packages; run Chrome 119 and
+   current 159 where available without downgrading a daily-use
+   browser. Open private HTTPS page, tap Join, grant mic, unlock
+   output, log support, actual WT and codec. Deny/regrant and
+   revoke in separate runs. Repeat with Android System WebView
+   after granting app and origin resource permissions.
+2. Run shared WT clean/shaped/UDP-blocked/WSS/restore sequence and
+   Wi-Fi/cellular handoff. Use DevTools remote debugging and
+   relay logs to identify transport and device lifecycle rather
+   than browser brand. Record freeze/discard, permission, audio
+   worklet and actual Opus encode/decode availability.
+3. Native install path (future small Android test app): install
+   Android Studio SDK/NDK according to M30, Rust
+   `aarch64-linux-android` target, use Gradle Maven repository
+   `https://maven.moq.dev`, pin `dev.moq:moq:0.22.1` plus
+   resolved raw `dev.moq:moq-ffi:0.22.11` (Android variant AAR).
+   Start with upstream Kotlin sample and Android instrumented
+   codec runner; alternatively direct Rust moq-tokio/moq-audio/
+   moq-video with JNI and Android TLS initialization, API 26
+   target and MediaCodec feature. Add AudioRecord/AudioTrack
+   (VOICE_COMMUNICATION source/usage) or CPAL AAudio, no custom
+   DSP. Use existing decoder and native render surface; document
+   whether direct Rust HardwareBuffer integration is possible
+   before claiming receive support. Build via `./gradlew assembleDebug`;
+   connect approved device with USB debugging, verify `adb devices`,
+   then `adb install -r app/build/outputs/apk/debug/app-debug.apk`
+   (adjust only to actual module output). Collect `adb logcat` and
+   native logs. Emulator codec test is build/codec smoke only.
+4. Tauri future shell: `cargo tauri android init`, use generated
+   Android project, declare INTERNET, RECORD_AUDIO, appropriate
+   BLUETOOTH_CONNECT and microphone/media playback FGS types and
+   permissions, visible notification. Install via
+   `cargo tauri android dev` selecting USB phone; build an APK
+   with `cargo tauri android build --apk` and install actual
+   generated signed test APK using adb. Keep native process/service
+   and adapter ownership, inspect only control/status IPC.
+5. Request mic permission while visible, start microphone foreground
+   service before leaving activity, request focus and communication
+   mode. Perform shared 10-min session and another lifecycle run:
+   Home for 60 s, return 60 s, lock 60 s, unlock; capture both
+   directions and log activity/service state, focus, notification,
+   capture silence and reconnect/resume. Test browser and native
+   separately. Stop service/revoke permission during call; verify
+   publication stops and requires fresh consent. Attempt background
+   start only as a negative platform-policy test.
+6. Switch built-in speaker/mic → paired BT SCO/HFP → wired → built-in
+   at 30 s intervals using setCommunicationDevice where available,
+   older SCO controls otherwise; verify actual input and output
+   IDs, sample-rate changes, focus events, route recovery. Interrupt
+   with incoming call (30 s) and alarm, log focus loss/gain and
+   explicit resume behavior, respect prior mute. Use Android Studio
+   Profiler/Perfetto or `adb shell dumpsys cpuinfo`, meminfo,
+   battery/thermalservice when supported, record CPU units,
+   OS thermal status, battery delta, selected codec name and
+   hardware acceleration. Run shared receive-video check.
+
+### Local availability, effort and sources
+
+PROVEN local availability only: at 00:35–00:37 PST,
+`xcode-select -p` = /Library/Developer/CommandLineTools;
+`xcodebuild -version` requires full Xcode. No Xcode or Android Studio
+entry in /Applications, no adb/sdkmanager on PATH, no
+~/Library/Android/sdk, no ANDROID/JAVA env names, and installed Rust
+targets only aarch64-apple-darwin and wasm32-unknown-unknown. Thus
+no iOS/Android device or emulator invocation, no SDK installation,
+cross-compile or XCFramework/AAR linkage attempt. Artifact checks
+were direct GitHub/registry/Maven metadata and npm tarball inspection
+in /tmp only. No artifact binary install; published native artifacts
+are documented-not-proven on target. No implementation or stack glue
+spent. The optional ≤60 min smoke was unnecessary given missing
+toolchains; real hardware remains the prerequisite.
+
+Effort (PST, 2027-01-01): 00:35–00:36 design/project review,
+repository and artifact queries; 00:36–00:38 browser/platform source
+review and local availability check; 00:38–00:41 matrix, device
+procedure and verification. Approximately six minutes elapsed, all
+desk research/documentation, zero implementation or smoke-build time.
+
+Source list (all retrieved **2027-01-01 PST**, for the requested
+2026-12-31 PST cutoff; see actual-date qualification above).
+Each ID groups closely related primary sources; dates/versions are
+from their metadata, not inferred from search dates.
+
+- M01 — [BCD WebTransport](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/WebTransport.json), [WebKit Safari 26.4 shipping announcement](https://webkit.org/blog/17862/webkit-features-for-safari-26-4/).
+- M02 — [BCD iOS browser releases](https://raw.githubusercontent.com/mdn/browser-compat-data/main/browsers/safari_ios.json), [Chrome Android releases](https://raw.githubusercontent.com/mdn/browser-compat-data/main/browsers/chrome_android.json).
+- M03 — [BCD WebSocket](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/WebSocket.json).
+- M04 — [BCD AudioEncoder](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/AudioEncoder.json), [AudioDecoder](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/AudioDecoder.json), [VideoDecoder](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/VideoDecoder.json).
+- M05 — [Upstream JS docs source](https://raw.githubusercontent.com/moq-dev/moq/main/doc/lib/js/index.md).
+- M06 — [npm net registry](https://registry.npmjs.org/@moq%2fnet), [latest metadata](https://registry.npmjs.org/@moq%2fnet/latest), [0.22.3 tarball](https://registry.npmjs.org/@moq/net/-/net-0.22.3.tgz).
+- M07 — [MoQ WebKit UA workaround #3655](https://github.com/moq-dev/moq/pull/3655), [open stall #2388](https://github.com/moq-dev/moq/issues/2388).
+- M08 — [npm hang](https://registry.npmjs.org/@moq%2fhang/latest), [publish](https://registry.npmjs.org/@moq%2fpublish/latest), [watch](https://registry.npmjs.org/@moq%2fwatch/latest).
+- M09 — [publish 0.22.2 tarball](https://registry.npmjs.org/@moq/publish/-/publish-0.22.2.tgz), [watch 0.22.1 tarball](https://registry.npmjs.org/@moq/watch/-/watch-0.22.1.tgz).
+- M10 — [MDN getUserMedia](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia).
+- M11 — [MDN autoplay](https://developer.mozilla.org/en-US/docs/Web/Media/Guides/Autoplay).
+- M12 — [WebKit WKWebView getUserMedia](https://webkit.org/blog/11353/mediarecorder-api/), [WebKit capture permissions/mute](https://webkit.org/blog/7763/a-closer-look-into-webrtc/).
+- M13 — [Existing S1/S2 transport evidence](#s2--gate-1-bidirectional-synthetic-browser-voice-2026-12-31); see above and experiment runbook, DESIGN §2.
+- M14 — [Swift docs](https://raw.githubusercontent.com/moq-dev/moq/main/doc/lib/swift/index.md), [Swift packaging/readme](https://raw.githubusercontent.com/moq-dev/moq/main/swift/README.md).
+- M15 — [Swift mirror tags](https://api.github.com/repos/moq-dev/moq-swift/tags?per_page=5), [tag commit date](https://api.github.com/repos/moq-dev/moq-swift/commits/0.22.1), [tagged manifest](https://raw.githubusercontent.com/moq-dev/moq-swift/0.22.1/Package.swift).
+- M16 — [Swift FFI tags](https://api.github.com/repos/moq-dev/moq-swift-ffi/tags?per_page=5), [tag commit date](https://api.github.com/repos/moq-dev/moq-swift-ffi/commits/0.22.11), [FFI manifest](https://raw.githubusercontent.com/moq-dev/moq-swift-ffi/main/Package.swift).
+- M17 — [Actual FFI release and asset metadata](https://api.github.com/repos/moq-dev/moq/releases/tags/moq-ffi-v0.22.11).
+- M18 — [Organization repository list/license/archive state](https://api.github.com/orgs/moq-dev/repos?per_page=100), [hang repo query](https://api.github.com/repos/moq-dev/hang) (404), [moq-video repo query](https://api.github.com/repos/moq-dev/moq-video) (404).
+- M19 — [moq-video crate registry](https://crates.io/api/v1/crates/moq-video), [moq-audio crate registry](https://crates.io/api/v1/crates/moq-audio).
+- M20 — [moq-video 0.22.11 tagged manifest](https://raw.githubusercontent.com/moq-dev/moq/moq-video-v0.22.11/rs/moq-video/Cargo.toml), [moq-audio tagged manifest](https://raw.githubusercontent.com/moq-dev/moq/moq-audio-v0.22.11/rs/moq-audio/Cargo.toml).
+- M21 — [Native video README](https://raw.githubusercontent.com/moq-dev/moq/main/rs/moq-video/README.md), [Native audio README](https://raw.githubusercontent.com/moq-dev/moq/main/rs/moq-audio/README.md), [CPAL 0.18.0 platform support](https://raw.githubusercontent.com/RustAudio/cpal/v0.18.0/README.md).
+- M22 — [FFI tagged manifest](https://raw.githubusercontent.com/moq-dev/moq/moq-ffi-v0.22.11/rs/moq-ffi/Cargo.toml).
+- M23 — [iOS capture probe shell](https://raw.githubusercontent.com/moq-dev/moq/main/rs/moq-video/examples/ios-capture/App.swift).
+- M24 — [Kotlin docs source](https://raw.githubusercontent.com/moq-dev/moq/main/doc/lib/kt/index.md), [Maven wrapper metadata](https://maven.moq.dev/dev/moq/moq/maven-metadata.xml).
+- M25 — [Android FFI AAR 0.22.11](https://maven.moq.dev/dev/moq/moq-ffi-android/0.22.11/moq-ffi-android-0.22.11.aar) (HEAD), [POM](https://maven.moq.dev/dev/moq/moq-ffi-android/0.22.11/moq-ffi-android-0.22.11.pom).
+- M26 — [Kotlin FFI packaging source](https://raw.githubusercontent.com/moq-dev/moq/main/kt/moq-ffi/build.gradle.kts).
+- M27 — [Android codec test source](https://raw.githubusercontent.com/moq-dev/moq/main/rs/moq-android-test/src/video.rs), [Android CI](https://raw.githubusercontent.com/moq-dev/moq/main/.github/workflows/android.yml).
+- M28 — [Android upstream capture work item](https://raw.githubusercontent.com/moq-dev/moq/main/quest/0.24/mobile-capture-android.md).
+- M29 — [Parked FFI surfaces/AEC work item](https://raw.githubusercontent.com/moq-dev/moq/main/quest/parked/ffi-surfaces-and-aec.md).
+- M30 — [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+- M31 — [Tauri mobile plugins](https://v2.tauri.app/develop/plugins/develop-mobile/).
+- M32 — [Apple playAndRecord](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playandrecord), [voiceChat](https://developer.apple.com/documentation/avfaudio/avaudiosession/mode-swift.struct/voicechat), [AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine).
+- M33 — [Apple audio interruption handling](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions).
+- M34 — [Apple responding to route changes](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes), [category options](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/mixwithothers).
+- M35 — [Apple VideoToolbox](https://developer.apple.com/documentation/videotoolbox), [default audio session behavior](https://developer.apple.com/documentation/avfaudio/avaudiosession).
+- M36 — [Chrome page lifecycle](https://developer.chrome.com/docs/web-platform/page-lifecycle-api).
+- M37 — [Android WebView PermissionRequest](https://developer.android.com/reference/android/webkit/PermissionRequest).
+- M38 — [Android audio focus](https://developer.android.com/media/optimize/audio-focus).
+- M39 — [Android foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types), [background start restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
+- M40 — [AudioRecord](https://developer.android.com/reference/android/media/AudioRecord), [AudioTrack](https://developer.android.com/reference/android/media/AudioTrack).
+- M41 — [AudioManager](https://developer.android.com/reference/android/media/AudioManager), [Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions).
+- M42 — [Android CameraX](https://developer.android.com/media/camera/camerax).
+- M43 — [Android MediaCodec](https://developer.android.com/reference/android/media/MediaCodec).
+- M44 — [Tauri distribution](https://v2.tauri.app/distribute/), [webview versions](https://v2.tauri.app/reference/webview-versions/).
+- M45 — [WebKit stall REST record #319818](https://bugs.webkit.org/rest/bug/319818).
+- M46 — [WebKit #317084 moved bug](https://bugs.webkit.org/show_bug.cgi?format=multiple&id=317084).
+- M47 — [Swift mirror latest-release query](https://api.github.com/repos/moq-dev/moq-swift/releases/latest) (404), [FFI mirror latest-release query](https://api.github.com/repos/moq-dev/moq-swift-ffi/releases/latest) (404).
+- M48 — [Monorepo moq-video tag query](https://api.github.com/repos/moq-dev/moq/git/matching-refs/tags/moq-video-v0.22.11), [standalone release tag query](https://api.github.com/repos/moq-dev/moq/releases/tags/moq-video-v0.22.11) (404).
+- M49 — [Monorepo release inventory](https://api.github.com/repos/moq-dev/moq/releases?per_page=30), [source tree inventory](https://api.github.com/repos/moq-dev/moq/git/trees/main?recursive=1).

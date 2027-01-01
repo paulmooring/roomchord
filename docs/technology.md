@@ -63,3 +63,7 @@ Steam OpenID verifies identity, not OAuth-style delegated access to private libr
 | Steam | Identity, library visibility, provider metadata and activity; privacy, rate limits, no required integration |
 
 Record environment, pinned dependencies, reproduction steps, observations, measurements and limitations when running experiments. Prefer small prototypes over building parallel full applications. LiveKit is fallback if MoQ fails a must-have or requires disproportionate custom work. No need to broaden candidates unless both fail. WebTransport remains conditional independently of MoQ; evaluate fallback only if required.
+
+## Graphite frontend compatibility
+
+[Spec 012 validation](../specs/012-graphite-foundations/VALIDATION.md) records the Solid 2, Vite, dialog, icon, typography, browser and native webview probes. Use these results when implementing the [desktop sequence](../specs/011-desktop-alpha-experience/#implementation-sequence). The candidates remain provisional.

@@ -34,3 +34,7 @@ Use solid surfaces and restrained borders at everyday UI scale. Consider a pract
 - Treat brand-board attributes such as low latency, voice and noise suppression as product direction. The text alpha should not make unvalidated performance claims or advertise unavailable voice capabilities.
 
 Keep assets local and versioned. Avoid placing text over the brand mark or using the bright green for every interface element.
+
+## Graphite design exports
+
+The [review artwork](../design/graphite/Brand/) includes the [redrawn mark](../design/graphite/Brand/mark-signal.svg), wordmark, horizontal and stacked variants, [launcher source](../design/graphite/Brand/Squelch.svg), PNGs and macOS ICNS. These files accompany the [prototype](../design/graphite/Squelch.html). Review them at native sizes during [012](../../specs/012-graphite-foundations/) before replacing installed app assets.

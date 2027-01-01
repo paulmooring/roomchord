@@ -12,6 +12,7 @@ This repository contains the planning documents, transport experiments, and the 
 - [Technology stack and validation](docs/technology.md)
 - [Open decisions and implementation roadmap](docs/roadmap.md)
 - [Desktop alpha experience plan and Astra prompts](specs/011-desktop-alpha-experience/)
+- [Graphite prototype](docs/design/graphite/Squelch.html) · [Design handoff](docs/design/graphite/Graphite-review.md) · [Implementation specs 012–020](specs/011-desktop-alpha-experience/#implementation-sequence)
 - [Squelch brand reference](docs/brand/)
 - [Instructions for coding agents](AGENTS.md)
 

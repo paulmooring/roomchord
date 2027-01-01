@@ -27,6 +27,8 @@ Parent: [README](./README.md) · **Status: proposed** · Design baseline: `54791
 
 Use an independent Cargo workspace and locked npm project under `experiments/moq-media/`, following [the WebTransport probe](../../experiments/webtransport/README.md) (nested Cargo workspace, known fixtures, explicit path/transport reports, controlled failure and cleanup). Keep Tauri opt-in, not in default headless members; prove root Cargo metadata has no spike members and leave root manifests/lockfiles untouched. All spike code, fixtures, config and runbooks stay here. Write the verdict to `specs/009-moq-media-validation-spike/VALIDATION.md` and link run IDs, reproducible commands and sanitized data in the experiment. Do not edit the decision log or roadmap.
 
+**Outcome note (2027-01-01).** The constraint applied to the design phase. S8 subsequently added the factual one-line spike status to `docs/roadmap.md`; `docs/decisions.md` was untouched.
+
 | Topology | Role and tradeoff |
 | --- | --- |
 | **Standalone, host-native (first)** | Pinned `moq-relay` binary with an experiment config; shortest route to interoperability and the control for embedded comparisons. No public CDN, discovery, peering or real user data. |

@@ -1,5 +1,5 @@
 ---
-status: completed
+status: completed Mac host spike; Fedora reference phase pending
 created: 2026-12-19
 priority: medium
 tags:

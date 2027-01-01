@@ -12,7 +12,8 @@ PASSWORD="disposable s7 validation password"
 
 
 def api(path, token=None, body=None, post=False):
-    headers={"x-roomchord-client":"native","Content-Type":"application/json"}
+    # The Squelch rename changed the native client header.
+    headers={"x-squelch-client":"native","Content-Type":"application/json"}
     if token:
         headers["Authorization"]="Bearer "+token
     request=urllib.request.Request(BASE+path,headers=headers,

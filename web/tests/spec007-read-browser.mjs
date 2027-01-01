@@ -40,7 +40,7 @@ try {
       setTimeout(callback, delay === 500 && globalThis.delayReadTimers ? 60000 : delay, ...args);
     const setInterval = window.setInterval.bind(window);
     window.setInterval = (callback, delay, ...args) =>
-      setInterval(callback, delay === 1000 ? 60000 : delay, ...args);
+      setInterval(callback, delay === 250 || delay === 1000 ? 60000 : delay, ...args);
   });
   await page.route("**/api/v1/**", route => route.fulfill({
     json: route.request().url().endsWith("connect-ticket") ? { ticket: "mock" } : []
@@ -90,7 +90,8 @@ try {
   const beta = page.getByRole("button", { name: /^# beta\b/ });
   const topic = page.getByTitle("Topic", { exact: true });
   await alpha.waitFor();
-  assert.ok(await alpha.locator(".unread-count").isVisible());
+  assert.ok(await alpha.evaluate(el => el.classList.contains("unread")));
+  assert.ok(await alpha.locator(".unread-count.unread-badge").isVisible());
   assert.match(await alpha.locator(".unread-count").textContent(), /^20\b/);
   assert.ok(await alpha.locator(".unread-thread-dot").isVisible());
   assert.equal(await beta.locator(".unread-count, .unread-thread-dot").count(), 0);
@@ -99,7 +100,8 @@ try {
   const timeline = page.locator(".message-pane:not(.thread-pane) .timeline");
   await timeline.locator(".message-row").last().waitFor();
   assert.ok(await timeline.evaluate(el => el.scrollHeight > el.clientHeight));
-  assert.ok(await topic.locator(".unread-count").isVisible());
+  assert.ok(await topic.evaluate(el => el.classList.contains("unread")));
+  assert.ok(await topic.locator(".unread-count.unread-badge").isVisible());
   assert.match(await topic.locator(".unread-count").textContent(), /^1\b/);
   assert.deepEqual(reads, [], "unread indicators must be checked before acknowledging reads");
   await beta.click();
@@ -114,6 +116,10 @@ try {
   await beta.click();
   await waitForRead(alphaRead);
   assert.deepEqual(reads, [[a, 20]]);
+
+  await alpha.locator(".unread-badge").waitFor({ state: "detached" });
+  assert.ok(await alpha.locator(".unread-thread-dot").isVisible());
+  assert.ok(!await alpha.evaluate(el => el.classList.contains("unread")));
 
   await alpha.click();
   const threadTimeline = page.locator(".thread-pane .timeline");
@@ -215,7 +221,17 @@ try {
   await dialog.waitFor({ state: "detached" });
   await waitForRead(modalRead);
   assert.deepEqual(reads, [[a, 20], [thread, 1], [mobileThread, 1], [tallThread, 1], [a, 21]]);
-  console.log("PASS: unread indicators, viewport-gated reads, mobile short and tall replies, modal occlusion, debounce and immediate navigation flush");
+  sendLive({ type: "event", kind: "message_created", data: {
+    message_id: id(500), conversation_id: b, author_account_id: id(11), seq: 1,
+    body: "Remote message", created_at: "2026-12-31T00:00:02Z",
+  } });
+  await beta.locator(".unread-badge").waitFor();
+  sendLive({ type: "event", kind: "read_state_upserted",
+    entity: { type: "read_state", key: { account_id: actor, conversation_id: b } },
+    version: 4, data: { conversation_id: b, read_seq: 1, version: 4 } });
+  await beta.locator(".unread-badge").waitFor({ state: "detached" });
+  assert.ok(!await beta.evaluate(el => el.classList.contains("unread")));
+  console.log("PASS: unread indicators, viewport-gated reads, mobile short and tall replies, modal occlusion, debounce, immediate navigation flush and live remote read state");
 } finally {
   await browser.close();
 }

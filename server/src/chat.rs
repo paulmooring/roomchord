@@ -11,6 +11,8 @@ mod snapshot;
 #[cfg(test)]
 mod spec006_e2e_tests;
 #[cfg(test)]
+mod spec007_e2e_tests;
+#[cfg(test)]
 mod test_support;
 pub(crate) mod v2;
 

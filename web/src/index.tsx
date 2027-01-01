@@ -50,7 +50,7 @@ type Conversation = {
   id: string; kind: "channel" | "dm" | "group_dm" | "thread"; name: string | null;
   label: string; category_id?: string | null; position: number; access_mode?: string;
   participants: Participant[]; archived: boolean; can_send: boolean; can_manage: boolean;
-  unread_count: number; has_unread: boolean; has_unread_threads: boolean;
+  read_seq: number; unread_count: number; has_unread: boolean; has_unread_threads: boolean;
 };
 type Message = {
   message_id: string; seq: number; author_display_name: string; body: string;
@@ -58,7 +58,7 @@ type Message = {
   can_start_thread: boolean; thread: { id: string; name: string; reply_count: number; archived: boolean; unread_count: number; has_unread: boolean } | null;
 };
 type Pane = Conversation & {
-  read_seq: number; messages: Message[]; pending: { id: string; body: string; status: string }[];
+  messages: Message[]; pending: { id: string; body: string; status: string }[];
 };
 type ThreadPane = Pane & {
   parent_archived: boolean; can_archive: boolean;
@@ -383,12 +383,16 @@ function Chat(props: { signOut: () => void; sessionLost: () => void; initialTick
     return !!frame;
   }
 
-  function navigate(frame?: string) {
+  function flushReads() {
     if (socket) {
       for (const request of JSON.parse(core.flush_pending_reads())) {
         handOff(socket, JSON.stringify(request));
       }
     }
+  }
+
+  function navigate(frame?: string) {
+    flushReads();
     dispatch(frame);
   }
 
@@ -435,7 +439,7 @@ function Chat(props: { signOut: () => void; sessionLost: () => void; initialTick
     }
     refresh();
   }
-  const timer = window.setInterval(tick, 1000);
+  const timer = window.setInterval(tick, 250);
   onCleanup(() => {
     for (const readTimer of readTimers.values()) clearTimeout(readTimer);
     stopped = true;
@@ -472,9 +476,15 @@ function Chat(props: { signOut: () => void; sessionLost: () => void; initialTick
   </div>;
 }
 
-function UnreadCount(props: { count: number }) {
-  return <Show when={props.count > 0}>
-    <span class="unread-count">{props.count}<span class="visually-hidden"> unread messages</span></span>
+function UnreadCount(props: { count: number; hasUnread: boolean }) {
+  return <Show when={props.hasUnread}>
+    <span class="unread-badge unread-count" aria-label={`${props.count} unread messages`}>{props.count}</span>
+  </Show>;
+}
+
+function UnreadThreads(props: { unread: boolean }) {
+  return <Show when={props.unread}>
+    <span class="unread-thread-dot" title="Unread threads" aria-label="Unread threads" />
   </Show>;
 }
 
@@ -488,11 +498,9 @@ function Workspace(props: { view: () => View; actions: ChatActions }) {
   function select(id: string) { setEditor(undefined); actions.select(id); }
   function channelRow(channel: () => Conversation) {
     return <div class="nav-row">
-      <button class="nav-item" aria-current={view().active_conversation?.id === channel().id ? "page" : undefined} onClick={() => select(channel().id)}>
-        # {channel().name} <UnreadCount count={channel().unread_count} />
-        <Show when={channel().has_unread_threads}>
-          <span class="unread-thread-dot"><span class="visually-hidden">Unread thread activity</span></span>
-        </Show>
+      <button class={channel().has_unread ? "nav-item unread" : "nav-item"} aria-current={view().active_conversation?.id === channel().id ? "page" : undefined} onClick={() => select(channel().id)}>
+        # {channel().name} <UnreadCount count={channel().unread_count} hasUnread={channel().has_unread} />
+        <UnreadThreads unread={channel().has_unread_threads} />
         <Show when={channel().archived}><span class="badge">Archived</span></Show>
       </button>
       <Show when={channel().can_manage}>
@@ -532,7 +540,9 @@ function Workspace(props: { view: () => View; actions: ChatActions }) {
         <h2>Direct Messages</h2>
         <button disabled={busy()} onClick={() => edit("dm")}>New DM / Group DM</button>
         <For each={[...view().dms, ...view().group_dms]} keyed={dm => dm.id}>{dm =>
-          <button class="nav-item" aria-current={view().active_conversation?.id === dm().id ? "page" : undefined} onClick={() => select(dm().id)}>{dm().label} <UnreadCount count={dm().unread_count} /></button>
+          <button class={dm().has_unread ? "nav-item unread" : "nav-item"} aria-current={view().active_conversation?.id === dm().id ? "page" : undefined} onClick={() => select(dm().id)}>{dm().label} <UnreadCount count={dm().unread_count} hasUnread={dm().has_unread} />
+            <UnreadThreads unread={dm().has_unread_threads} />
+          </button>
         }</For>
       </nav>
     </aside>
@@ -686,7 +696,7 @@ function MessageRow(props: { message: () => Message; conversationId: string; act
       <Show when={message().can_edit && !editing()}><button disabled={props.busy()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}>Edit</button></Show>
       <Show when={message().can_delete}><button disabled={props.busy()} onClick={() => { if (confirm("Delete this message?")) command({ type: "delete_message", ...target() }); }}>Delete</button></Show>
       <Show when={message().thread}>
-        <button class="thread-chip" title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}>{message().thread?.reply_count} replies <UnreadCount count={message().thread?.unread_count ?? 0} /> <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
+        <button class={message().thread?.has_unread ? "thread-chip unread" : "thread-chip"} title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}>{message().thread?.reply_count} replies <UnreadCount count={message().thread?.unread_count ?? 0} hasUnread={message().thread?.has_unread ?? false} /> <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
       </Show>
       <Show when={message().can_start_thread}><button disabled={props.busy()} onClick={() => {
         const name = prompt("Thread name");

@@ -259,51 +259,13 @@ impl BrowserClient {
     }
 
     pub fn tick(&mut self, elapsed: f64, wall: f64) -> String {
-        let expired = self.pending.tick(clock(elapsed, wall));
-        let mut frames: Vec<_> = if self.synchronized {
-            expired
-                .chunks(100)
-                .map(|ids| ClientMessage::RequestStatus {
-                    request_id: Uuid::now_v7(),
-                    request_ids: ids.to_vec(),
-                })
-                .collect()
-        } else {
-            vec![]
-        };
-        if self.synchronized {
-            for (&id, action) in &mut self.management {
-                if !action.status_requested
-                    && action
-                        .first
-                        .is_some_and(|first| first.expired(clock(elapsed, wall)))
-                {
-                    action.unknown = true;
-                    action.target.clear();
-                    action.frame.clear();
-                    action.status_requested = true;
-                    self.feedback = "Action outcome unknown".into();
-                    frames.push(ClientMessage::RequestStatus {
-                        request_id: Uuid::now_v7(),
-                        request_ids: vec![id],
-                    });
-                }
-            }
-        }
-        frames.extend(self.take_flushed_reads());
-        let now = clock(elapsed, wall).elapsed_ms;
-        let due: Vec<_> = self
-            .pending_reads
-            .iter_mut()
-            .filter_map(|(id, pending)| {
-                let deadline = *pending.due.get_or_insert(now.saturating_add(500));
-                (deadline <= now && pending.retry_not_before.is_none_or(|retry| retry <= now))
-                    .then_some(*id)
-            })
-            .collect();
-        self.flush_outgoing(due.into_iter(), Some(now));
-        frames.extend(self.take_flushed_reads());
-        serde_json::to_string(&frames).unwrap()
+        self.tick_with_change(elapsed, wall).0
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn tick_presentation(&mut self, elapsed: f64, wall: f64) -> JsValue {
+        let (frames, changed) = self.tick_with_change(elapsed, wall);
+        parse_json(&json!({"frames": frames, "changed": changed}).to_string())
     }
 
     /// Report the highest sequence actually viewed in a conversation.
@@ -515,6 +477,11 @@ impl BrowserClient {
     pub fn view(&self) -> JsValue {
         parse_json(&self.view_json().to_string())
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn presentation_view(&self) -> JsValue {
+        parse_json(&self.view_projection().to_string())
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -532,6 +499,72 @@ fn clock(elapsed: f64, wall: f64) -> RetryClock {
 }
 
 impl BrowserClient {
+    /// Native timer work only changes a presentation when a pending delivery expires
+    /// or a due action produces an outbound frame (including optimistic reads).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tick_native(&mut self, elapsed: f64, wall: f64) -> (String, bool) {
+        self.tick_with_change(elapsed, wall)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_synchronized(&self) -> bool {
+        self.synchronized
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn presentation_view(&self) -> Value {
+        self.view_projection()
+    }
+
+    fn tick_with_change(&mut self, elapsed: f64, wall: f64) -> (String, bool) {
+        let expired = self.pending.tick(clock(elapsed, wall));
+        let mut frames: Vec<_> = if self.synchronized {
+            expired
+                .chunks(100)
+                .map(|ids| ClientMessage::RequestStatus {
+                    request_id: Uuid::now_v7(),
+                    request_ids: ids.to_vec(),
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        if self.synchronized {
+            for (&id, action) in &mut self.management {
+                if !action.status_requested
+                    && action
+                        .first
+                        .is_some_and(|first| first.expired(clock(elapsed, wall)))
+                {
+                    action.unknown = true;
+                    action.target.clear();
+                    action.frame.clear();
+                    action.status_requested = true;
+                    self.feedback = "Action outcome unknown".into();
+                    frames.push(ClientMessage::RequestStatus {
+                        request_id: Uuid::now_v7(),
+                        request_ids: vec![id],
+                    });
+                }
+            }
+        }
+        frames.extend(self.take_flushed_reads());
+        let now = clock(elapsed, wall).elapsed_ms;
+        let due: Vec<_> = self
+            .pending_reads
+            .iter_mut()
+            .filter_map(|(id, pending)| {
+                let deadline = *pending.due.get_or_insert(now.saturating_add(500));
+                (deadline <= now && pending.retry_not_before.is_none_or(|retry| retry <= now))
+                    .then_some(*id)
+            })
+            .collect();
+        self.flush_outgoing(due.into_iter(), Some(now));
+        frames.extend(self.take_flushed_reads());
+        let changed = !expired.is_empty() || !frames.is_empty();
+        (serde_json::to_string(&frames).unwrap(), changed)
+    }
+
     fn effective_read_seq(&self, conversation: Uuid) -> i64 {
         // Only outstanding requests can support an optimistic advance.
         self.in_flight_reads
@@ -1132,6 +1165,23 @@ impl BrowserClient {
     }
 
     fn view_json(&self) -> Value {
+        let mut view = self.view_projection();
+        // Retain the original core API for callers of view(). The shared UI uses
+        // presentation_view(), which has a single copy of the active pane.
+        let active = &view["active_conversation"];
+        let legacy = json!({
+            "channel": active["name"].as_str().unwrap_or(""),
+            "messages": active["messages"].as_array().cloned().unwrap_or_default(),
+            "deliveries": active["pending"].as_array().cloned().unwrap_or_default(),
+            "conversation_id": active["id"],
+        });
+        view.as_object_mut()
+            .unwrap()
+            .extend(legacy.as_object().unwrap().clone());
+        view
+    }
+
+    fn view_projection(&self) -> Value {
         let community = self.community_view();
         let manage = community
             .community
@@ -1214,10 +1264,8 @@ impl BrowserClient {
             .active_thread
             .and_then(|id| self.pane_view(id, &names, &participants));
         let mut view = json!(community);
-        view.as_object_mut().unwrap().extend(json!({
-            "channel":active["name"].as_str().unwrap_or(""),"messages":active["messages"].as_array().cloned().unwrap_or_default(),
-            "deliveries":active["pending"].as_array().cloned().unwrap_or_default(),"ready":self.ready,
-            "conversation_id":active["id"],"active_conversation":active,"active_thread":thread,
+        let Value::Object(projection) = json!({
+            "ready":self.ready,"active_conversation":active,"active_thread":thread,
             "categories":categories,"uncategorized_channels":uncategorized,"dms":dms,"group_dms":groups,"users":users,
             "can_manage_channels":manage,"roles":if self.synchronized {self.entities::<Role>("role")} else {vec![]},
             "role_scopes":if self.synchronized { self.entities::<RoleScope>("role_scope") } else {vec![]},
@@ -1228,7 +1276,10 @@ impl BrowserClient {
             "command_outcome":if self.synchronized {self.command_outcome.as_ref()} else {None},
             "feedback":if self.synchronized { &self.feedback } else { "" },
             "action_busy":self.management.values().any(|action| !action.unknown)
-        }).as_object().unwrap().clone());
+        }) else {
+            unreachable!("presentation projection is an object")
+        };
+        view.as_object_mut().unwrap().extend(projection);
         view
     }
 
@@ -2384,6 +2435,37 @@ impl BrowserClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_idle_tick_avoids_projection_but_reports_offline_expiry() {
+        let mut client = BrowserClient::new();
+        assert_eq!(client.tick_native(0., 0.), ("[]".to_owned(), false));
+        let id = client
+            .pending
+            .queue(Uuid::now_v7(), "pending".into())
+            .unwrap();
+        client.pending.handed_off(id, clock(1., 1.));
+        assert_eq!(client.tick_native(1000., 1000.), ("[]".to_owned(), false));
+        assert_eq!(
+            client.tick_native(3_600_001., 3_600_001.),
+            ("[]".to_owned(), true)
+        );
+        assert_eq!(
+            client.tick_native(3_600_002., 3_600_002.),
+            ("[]".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn presentation_projection_preserves_legacy_view_contract_without_duplicate_fields() {
+        let client = BrowserClient::new();
+        let mut legacy = client.view_json();
+        for field in ["channel", "conversation_id", "messages", "deliveries"] {
+            assert!(legacy.as_object_mut().unwrap().remove(field).is_some());
+        }
+        assert_eq!(legacy, client.presentation_view());
+    }
+
     use serde_json::json;
 
     fn receive(client: &mut BrowserClient, frame: Value) -> Vec<ClientMessage> {

@@ -28,6 +28,11 @@ try {
     window.prepend = () => setAlpha({messages:[...Array.from({length:50},(_,i)=>row(i+1)), ...alpha.messages],history_loading:false,history_error:false,history_exhausted:true});
     window.historyFailed = () => setAlpha({history_loading:false,history_error:true});
     window.longHistory = () => setAlpha({messages:Array.from({length:1000},(_,i)=>row(i+1)), history_exhausted:true});
+    window.resetPaged = () => setAlpha({messages:Array.from({length:100},(_,i)=>row(i+901)), history_exhausted:false});
+    window.prependPage = () => {
+      const first=alpha.messages[0].seq-100;
+      setAlpha({messages:[...Array.from({length:100},(_,i)=>row(first+i)),...alpha.messages],history_loading:false,history_error:false,history_exhausted:first===1});
+    };
     window.append = () => setAlpha({messages:[...alpha.messages,row(alpha.messages.at(-1).seq+1)]});
     window.pending = pending => setAlpha({pending});
     window.revoke = () => { state.accessible_conversation_ids=["b"]; state.uncategorized_channels=[b]; state.active_conversation=beta; state.generation++; emit(); };
@@ -136,8 +141,64 @@ try {
   assert.equal(await composer.inputValue(),"");
   const start=performance.now();
   await page.evaluate(()=>window.longHistory());
-  await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===1000);
-  console.log("1000-row native bridge DOM render:",Math.round(performance.now()-start),"ms");
+  await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===200);
+  console.log("1000-loaded-message bounded DOM render:",Math.round(performance.now()-start),"ms");
+  await button("Jump to latest").click();
+  await row(1000).waitFor();
+  const reached = new Set();
+  const history = async () => {
+    const seqs = await page.locator(".message-row").evaluateAll(rows=>rows.map(row=>Number(row.dataset.seq)));
+    assert.equal(seqs.length,200);
+    assert.equal(new Set(seqs).size,200);
+    for (const seq of seqs) reached.add(seq);
+    return seqs;
+  };
+  let seqs=await history();
+  assert.equal(seqs[0],801);
+  await composer.fill("long-history draft");
+  for(let first=701;first>=1;first-=100){
+    await button("Show older loaded messages").click();
+    await page.waitForFunction(seq=>Number(document.querySelector(".message-row")?.dataset.seq)===seq,first);
+    seqs=await history();
+  }
+  assert.equal(reached.size,1000,"each loaded message remains reachable");
+  assert.equal(await button("Show older loaded messages").count(),0);
+  await page.evaluate(()=>window.append());
+  assert.equal(await row(1001).count(),0,"live append must not displace earlier history");
+  await button("Show newer loaded messages").click();
+  await page.waitForFunction(()=>Number(document.querySelector(".message-row")?.dataset.seq)===101);
+  await row(150).evaluate(el=>{let t=el.closest(".timeline");t.scrollTop+=el.getBoundingClientRect().top-t.getBoundingClientRect().top;t.dispatchEvent(new Event("scroll"));});
+  const longAnchor=await anchor(150);
+  await page.getByRole("button",{name:/# beta/}).click();
+  await page.getByRole("button",{name:/# alpha/}).click();
+  await row(150).waitFor();
+  await page.waitForFunction(offset=>Math.abs(document.querySelector('[data-seq="150"]').getBoundingClientRect().top-document.querySelector(".timeline").getBoundingClientRect().top-offset)<5,longAnchor);
+  assert.equal(await composer.inputValue(),"long-history draft");
+  await button("Jump to latest").click();
+  await row(1001).waitFor();
+  await page.waitForFunction(()=>document.querySelector(".timeline").scrollHeight-document.querySelector(".timeline").clientHeight-document.querySelector(".timeline").scrollTop<5);
+  assert.equal(await page.locator(".message-row").count(),200);
+  await page.evaluate(()=>window.append());
+  await row(1002).waitFor();
+  assert.equal(await row(802).count(),0,"following the end slides the bounded window");
+  // Exercise actual server-page-shaped updates through the original Load older
+  // action, including every transition beyond the render cap.
+  await page.evaluate(()=>window.resetPaged());
+  await row(901).waitFor();
+  for(let first=801;first>=1;first-=100){
+    const previous=first+100;
+    await row(previous).evaluate(el=>{const t=el.closest(".timeline");t.scrollTop+=el.getBoundingClientRect().top-t.getBoundingClientRect().top;t.dispatchEvent(new Event("scroll"));});
+    const offset=await anchor(previous);
+    await button("Load older messages").evaluate(el=>el.click());
+    await page.evaluate(()=>window.prependPage());
+    await row(first).waitFor();
+    await page.waitForFunction(({previous,offset})=>Math.abs(document.querySelector(`[data-seq="${previous}"]`).getBoundingClientRect().top-document.querySelector(".timeline").getBoundingClientRect().top-offset)<5,{previous,offset});
+    assert.equal(await page.locator(".message-row").count(),200);
+  }
+  assert.equal(await button("Load older messages").count(),0);
+  await button("Jump to latest").click();
+  await row(1000).waitFor();
+  assert.equal(await row(1).count(),0);
   assert.deepEqual(errors,[]);
   console.log("PASS: 100-row prepend anchor, unread boundary, live follow/hold, draft switching/reconnect, IME, revision, rejection, canceled retry and revocation");
 } finally { await browser.close(); }

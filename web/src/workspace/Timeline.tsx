@@ -5,6 +5,11 @@ import { MessageRow } from "./MessageRow";
 import { ConfirmAction } from "../components/primitives";
 import type { ConversationMemory, ScrollPosition } from "./ConversationMemory";
 
+// One server page of overlap keeps visible anchors and row controls stable when
+// navigating deep, already loaded history. The core retains the ordered history.
+const HISTORY_WINDOW = 200;
+const HISTORY_STEP = 100;
+
 export function Timeline(props: {
   pane: () => Pane; id: string; actions: ChatActions; busy: () => boolean;
   sessionKey: () => string; memory: ReturnType<ConversationMemory["get"]>; blocked: boolean; thread: boolean;
@@ -24,8 +29,29 @@ export function Timeline(props: {
   let lastTop = 0;
   let lastHeight = 0;
   let lastRows = "";
-  const rowSignature = () => { const messages = pane().messages; return [messages.length, messages[0]?.message_id, messages.at(-1)?.message_id].join(":"); };
   let position: ScrollPosition | undefined = props.memory.position;
+  let requestedOlderFrom: number | undefined;
+  const [windowStart, setWindowStart] = createSignal<number>();
+  const range = createMemo(() => {
+    const all = pane().messages;
+    const maxStart = Math.max(0, all.length - HISTORY_WINDOW);
+    let start = 0;
+    if (maxStart > 0) {
+      if (following()) start = maxStart;
+      else {
+        const startSeq = windowStart();
+        const anchorSeq = position?.anchor?.seq ?? unreadBoundary ?? all.find(message => message.seq > pane().read_seq)?.seq;
+        const index = all.findIndex(message => message.seq >= (startSeq ?? anchorSeq ?? Infinity));
+        start = index < 0 ? maxStart : Math.min(maxStart, Math.max(0, index - (startSeq === undefined ? 50 : 0)));
+      }
+    }
+    const end = Math.min(all.length, start + HISTORY_WINDOW);
+    return { start, end, total: all.length, messages: all.slice(start, end) };
+  });
+  const rowSignature = () => {
+    const { messages, total } = range();
+    return [total, messages.length, messages[0]?.message_id, messages.at(-1)?.message_id].join(":");
+  };
   const rows = () => Array.from(timeline.querySelectorAll<HTMLElement>(".message-row"));
   const visible = () => timeline?.isConnected && timeline.clientHeight > 0 && !timeline.closest("[hidden], [inert]");
   let lastKnownSeq = pane().messages.at(-1)?.seq;
@@ -50,7 +76,7 @@ export function Timeline(props: {
     const rejected = changed.filter(item => item.status === "Rejected").length;
     if (unknown || rejected) setDeliveryAnnouncement([unknown && `${unknown} message delivery unknown`, rejected && `${rejected} message rejected`].filter(Boolean).join(". "));
   });
-  const nearBottom = () => timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 48;
+  const nearBottom = () => range().end === range().total && timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 48;
   function capture() {
     if (!visible() || !initialized || restoring || !props.memory.active() || !rows().length) return;
     const top = timeline.getBoundingClientRect().top;
@@ -63,6 +89,7 @@ export function Timeline(props: {
     lastHeight = timeline.scrollHeight;
     lastRows = rowSignature();
     props.memory.position = position;
+    if (!position.following) setWindowStart(range().messages[0]?.seq);
     setFollowing(position.following);
   }
   function reportSeen() {
@@ -97,7 +124,8 @@ export function Timeline(props: {
     const messages = pane().messages;
     if (!messages.length) return;
     const rendered = rows();
-    if (rendered.length !== messages.length || rendered.at(-1)?.dataset.messageId !== messages.at(-1)?.message_id) {
+    const windowMessages = range().messages;
+    if (rendered.length !== windowMessages.length || rendered[0]?.dataset.messageId !== windowMessages[0]?.message_id || rendered.at(-1)?.dataset.messageId !== windowMessages.at(-1)?.message_id) {
       requestAnimationFrame(scheduleLayout);
       return;
     }
@@ -112,7 +140,7 @@ export function Timeline(props: {
     if (saved?.anchor && !saved.following && messages.length && saved.anchor.seq < messages[0].seq &&
         !pane().history_exhausted && !pane().history_error) {
       restoring = true;
-      if (!pane().history_loading) props.actions.loadOlder(props.id);
+      if (!pane().history_loading) requestOlder();
       return;
     }
     restoring = false;
@@ -137,10 +165,46 @@ export function Timeline(props: {
     if (restoring) return;
     capture(); reportSeen();
   }
+  function requestOlder() {
+    requestedOlderFrom = pane().messages[0]?.seq;
+    props.actions.loadOlder(props.id);
+  }
+  createEffect(() => pane().messages[0]?.seq, first => {
+    if (requestedOlderFrom === undefined || first === undefined || first >= requestedOlderFrom) return;
+    requestedOlderFrom = undefined;
+    const all = pane().messages;
+    const index = all.findIndex(message => message.seq >= (position?.anchor?.seq ?? first));
+    // The first fetched row is normally the new window start. Keep an existing
+    // visible anchor inside the window even when a fetch was triggered offscreen.
+    const start = Math.max(0, index - HISTORY_WINDOW + 1);
+    if (position) position = { ...position, following: false };
+    setFollowing(false);
+    setWindowStart(all[start]?.seq);
+  });
+  function moveWindow(direction: -1 | 1) {
+    const current = range();
+    const all = pane().messages;
+    const start = Math.max(0, Math.min(all.length - HISTORY_WINDOW, current.start + direction * HISTORY_STEP));
+    if (start === current.start) return;
+    const anchorIndex = all.findIndex(message => message.message_id === position?.anchor?.id);
+    const overlap = direction < 0 ? current.messages[0] : current.messages.at(-1);
+    const anchor = anchorIndex >= start && anchorIndex < start + HISTORY_WINDOW ? position?.anchor
+      : overlap ? { id: overlap.message_id, seq: overlap.seq, offset: 0 } : undefined;
+    restoring = false;
+    position = { anchor, following: false, unreadBoundary };
+    props.memory.position = position;
+    setFollowing(false);
+    setWindowStart(all[start]?.seq);
+    scheduleLayout();
+    queueMicrotask(() => { if (alive && !document.querySelector("dialog[open]")) timeline.focus({preventScroll:true}); });
+  }
   function jump() {
     restoring = false;
-    timeline.scrollTop = timeline.scrollHeight;
-    capture(); reportSeen();
+    position = { following: true, unreadBoundary };
+    props.memory.position = position;
+    setWindowStart(undefined);
+    setFollowing(true);
+    scheduleLayout();
   }
   createEffect(() => JSON.stringify([rowSignature(), pane().history_loading, pane().history_exhausted, pane().history_error, pane().pending.map(item => [item.id, item.status])]), scheduleLayout);
   const observer = new ResizeObserver(scheduleLayout);
@@ -171,17 +235,22 @@ export function Timeline(props: {
       <div class="history-controls">
         <Show when={pane().history_loading}><span role="status">Loading messages…</span></Show>
         <Show when={pane().history_error}><span role="status">Could not load messages.</span></Show>
-        <Show when={pane().history_error || !pane().history_exhausted}>
-          <button class="compact" disabled={pane().history_loading} onClick={() => props.actions.loadOlder(props.id)}>{pane().history_error ? "Retry history" : "Load older messages"}</button>
+        <Show when={range().start > 0}>
+          <button class="compact" onClick={() => moveWindow(-1)}>Show older loaded messages</button>
         </Show>
-        <Show when={pane().history_exhausted && pane().messages.length}><span class="muted">Beginning of conversation</span></Show>
+        <Show when={range().start === 0 && (pane().history_error || !pane().history_exhausted)}>
+          <button class="compact" disabled={pane().history_loading} onClick={requestOlder}>{pane().history_error ? "Retry history" : "Load older messages"}</button>
+        </Show>
+        <Show when={range().start === 0 && pane().history_exhausted && pane().messages.length}><span class="muted">Beginning of conversation</span></Show>
+        <Show when={range().total > HISTORY_WINDOW}><span class="muted">Showing {range().start + 1}–{range().end} of {range().total} loaded messages</span></Show>
       </div>
       <ol ref={element => observer.observe(element)} aria-label={props.thread ? "Thread message history" : "Message history"}>
-        <For each={pane().messages} keyed={message => message.message_id}>{message =>
+        <For each={range().messages} keyed={message => message.message_id}>{message =>
           <MessageRow message={message} conversationId={props.id} actions={props.actions} busy={props.busy} sessionKey={props.sessionKey}
             unreadBoundary={message().seq === visibleBoundary()} />
         }</For>
       </ol>
+      <Show when={range().end < range().total}><button class="compact" onClick={() => moveWindow(1)}>Show newer loaded messages</button></Show>
       <Show when={!pane().messages.length && !pane().history_loading && !pane().history_error}><p class="muted">No messages yet.</p></Show>
       <ul class="deliveries" aria-label="Delivery status">
         <For each={pane().pending} keyed={delivery => delivery.id}>{delivery => <li><p>{delivery().body}</p><small>{delivery().status}</small>

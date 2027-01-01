@@ -281,7 +281,7 @@ export function createWasmBridge(): CoreBridge {
   const listeners = new Set<ViewListener>();
 
   function refresh(): ViewState {
-    const next = core.view() as ViewState;
+    const next = core.presentation_view() as ViewState;
     next.connection_issue = connectionIssue;
     for (const listener of listeners) listener(next);
     return next;
@@ -423,11 +423,11 @@ export function createWasmBridge(): CoreBridge {
   }
 
   function tick() {
-    const requests = JSON.parse(core.tick(performance.now(), Date.now()));
+    const { frames, changed } = core.tick_presentation(performance.now(), Date.now()) as { frames: string; changed: boolean };
     if (socket) {
-      for (const request of requests) handOff(socket, JSON.stringify(request));
+      for (const request of JSON.parse(frames)) handOff(socket, JSON.stringify(request));
     }
-    refresh();
+    if (changed) refresh();
   }
   function disconnect() {
     if (stopped) return;
@@ -476,7 +476,7 @@ export function createWasmBridge(): CoreBridge {
     disconnect,
     subscribe(listener) {
       listeners.add(listener);
-      if (core && !stopped) listener(core.view() as ViewState);
+      if (core && !stopped) listener(core.presentation_view() as ViewState);
       return () => { listeners.delete(listener); };
     },
     command: payload => !!socket && dispatch(core.command(JSON.stringify(payload), performance.now(), Date.now())),

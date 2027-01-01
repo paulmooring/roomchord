@@ -56,8 +56,10 @@ try {
   const startup=Math.round(performance.now()-start);
   const populateStart=performance.now();
   await page.evaluate(()=>window.populate(1000));
-  await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===1000);
+  await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===200);
   const render=Math.round(performance.now()-populateStart);
+  await page.getByRole("button",{name:"Jump to latest",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[data-seq="1000"]'));
   const scroll=await page.evaluate(async()=>{
     const list=document.querySelector(".timeline");
     const elapsed=[];
@@ -73,7 +75,7 @@ try {
   });
   const burstStart=performance.now();
   await page.evaluate(()=>window.burst());
-  await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===1100);
+  await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===200 && !!document.querySelector('[data-seq="1100"]'));
   const burst=Math.round(performance.now()-burstStart);
   const before=await page.evaluate(()=>window.listenerCount());
   const switchesStart=performance.now();
@@ -81,10 +83,10 @@ try {
     await page.getByRole("button",{name:"# beta",exact:true}).click();
     await page.getByRole("heading",{name:"# beta"}).waitFor();
     await page.getByRole("button",{name:"# alpha",exact:true}).click();
-    await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===1100);
+    await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===200 && !!document.querySelector('[data-seq="1100"]'));
   }
   const switches=Math.round(performance.now()-switchesStart);
   const after=await page.evaluate(()=>window.listenerCount());
   assert.equal(after,before,"window scroll and resize listeners must be reclaimed");
-  console.log(JSON.stringify({engine:engine.name(),startup_ms:startup,render_1000_ms:render,scroll_p95_ms:scroll.p95,scroll_max_ms:scroll.max,burst_100_ms:burst,twenty_switches_ms:switches,window_listeners_before:before,window_listeners_after:after}));
+  console.log(JSON.stringify({engine:engine.name(),startup_ms:startup,render_1000_loaded_ms:render,scroll_p95_ms:scroll.p95,scroll_max_ms:scroll.max,burst_100_ms:burst,twenty_switches_ms:switches,window_listeners_before:before,window_listeners_after:after}));
 } finally {await browser.close();}

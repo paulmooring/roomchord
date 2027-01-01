@@ -33,7 +33,6 @@ pub struct BootstrapState {
 }
 
 pub struct Coalescer {
-    pending: Option<String>,
     emitted: Option<String>,
     deadline: Option<Instant>,
 }
@@ -41,23 +40,21 @@ pub struct Coalescer {
 impl Coalescer {
     fn new() -> Self {
         Self {
-            pending: None,
             emitted: None,
             deadline: None,
         }
     }
 
-    fn mark(&mut self, view: String, now: Instant) {
-        self.pending = Some(view);
+    fn mark(&mut self, now: Instant) {
         self.deadline.get_or_insert(now + VIEW_WINDOW);
     }
 
-    fn take(&mut self, now: Instant) -> Option<String> {
+    fn take(&mut self, now: Instant, project: impl FnOnce() -> String) -> Option<String> {
         if now < self.deadline? {
             return None;
         }
         self.deadline = None;
-        let view = self.pending.take()?;
+        let view = project();
         if self.emitted.as_ref() == Some(&view) {
             return None;
         }
@@ -815,6 +812,7 @@ impl Controller {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut views = interval(VIEW_WINDOW);
         views.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        self.views.mark(Instant::now());
         loop {
             tokio::select! {
                 command = commands.recv() => {
@@ -843,7 +841,7 @@ impl Controller {
                                 emit("core:session_lost", String::new());
                             } else if self.client.take_reconnect() || self.send_frames(&outgoing).await.is_err() {
                                 self.lost_transport().await;
-                            } else if serde_json::from_str::<Value>(&self.client.view()).is_ok_and(|view| view["synchronized"] == true) {
+                            } else if self.client.is_synchronized() {
                                 self.retry_delay = Duration::from_millis(500);
                             }
                         }
@@ -851,27 +849,34 @@ impl Controller {
                     }
                 }
                 _ = ticks.tick() => {
-                    if self.retry_at.is_some_and(|at| Instant::now() >= at) {
+                    let retrying = self.retry_at.is_some_and(|at| Instant::now() >= at);
+                    if retrying {
                         self.retry_at = None;
                         if self.connect(false).await.is_ok() && self.session.is_none() && self.retry_at.is_none() && self.current_token().is_none() {
                             emit("core:session_lost", String::new());
                         }
                     }
                     let (elapsed, wall) = self.clock();
-                    let frames = self.client.tick(elapsed, wall);
-                    if self.send_frames(&frames).await.is_err() { self.lost_transport().await; }
+                    let (frames, changed) = self.client.tick_native(elapsed, wall);
+                    if self.send_frames(&frames).await.is_err() {
+                        self.lost_transport().await;
+                    } else if !changed && !retrying {
+                        continue;
+                    }
                 }
                 _ = views.tick() => {
-                    if let Some(view) = self.views.take(Instant::now()) {
+                    if let Some(view) = self.views.take(Instant::now(), || {
+                        let mut view = self.client.presentation_view();
+                        view["connection_issue"] = json!(self.connection_issue);
+                        view["ephemeral"] = json!(self.ephemeral);
+                        view.to_string()
+                    }) {
                         emit("core:view_updated", view);
                     }
                     continue;
                 }
             }
-            let mut view: Value = serde_json::from_str(&self.client.view()).unwrap_or(Value::Null);
-            view["connection_issue"] = json!(self.connection_issue);
-            view["ephemeral"] = json!(self.ephemeral);
-            self.views.mark(view.to_string(), Instant::now());
+            self.views.mark(Instant::now());
         }
         self.close().await;
     }
@@ -884,12 +889,24 @@ mod tests {
     fn coalesces_latest_and_suppresses_duplicates() {
         let now = Instant::now();
         let mut coalescer = Coalescer::new();
-        coalescer.mark("first".into(), now);
-        coalescer.mark("latest".into(), now + Duration::from_millis(10));
-        assert_eq!(coalescer.take(now), None);
-        assert_eq!(coalescer.take(now + VIEW_WINDOW).as_deref(), Some("latest"));
-        coalescer.mark("latest".into(), now);
-        assert_eq!(coalescer.take(now + VIEW_WINDOW), None);
+        coalescer.mark(now);
+        coalescer.mark(now + Duration::from_millis(10));
+        assert_eq!(
+            coalescer.take(now, || panic!("projected before deadline")),
+            None
+        );
+        assert_eq!(
+            coalescer
+                .take(now + VIEW_WINDOW, || "latest".into())
+                .as_deref(),
+            Some("latest")
+        );
+        assert_eq!(
+            coalescer.take(now + VIEW_WINDOW * 2, || panic!("projected idle view")),
+            None
+        );
+        coalescer.mark(now);
+        assert_eq!(coalescer.take(now + VIEW_WINDOW, || "latest".into()), None);
     }
 
     #[test]

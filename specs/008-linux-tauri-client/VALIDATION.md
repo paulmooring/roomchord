@@ -77,3 +77,25 @@ Earlier launch attempts failed only because the base container image lacked `lib
 - Real Linux Secret Service daemon (GNOME Keyring/KWallet), including token persistence, logout/revocation cleanup and the unavailable-daemon ephemeral fallback.
 - Linux x86_64 AppImage build via the GitHub Actions Ubuntu workflow, which has yet to run.
 - End-to-end desktop flows against a live server from the GUI.
+
+## Review follow-ups
+
+Independent review `deleg_4f52bcd1` found no P1 blockers. The six P2 items were addressed on the Spec 008 branch:
+
+1. A successful login or registration keeps the issued session token in memory if the keyring write fails, including when the initial get probe succeeded. The controller reports ephemeral mode in the auth result and subsequent bootstrap. Tests cover the locked collection, a subsequent token replacement, and successful writes.
+2. Native chat loading failures now offer Sign out and Change instance recovery actions. Saved loopback HTTP instances display a warning that configuration and authentication can succeed, but native realtime chat requires HTTPS.
+3. Signed-in native users can accept pasted same-instance invitation URLs or bare tokens through the authenticated API, with pending/success/error feedback and the existing live Chat view.
+4. Tauri now has a restrictive CSP. Styles are supplied by the bundled stylesheet, so `style-src 'self'` needs no inline-style exception. The connection policy allows Tauri IPC and HTTPS/WSS origins because the user can configure independent instance origins at runtime; a fixed hostname allowlist would prevent self-hosted connections.
+5. Native login, registration and authenticated API JSON responses are read in chunks with a 1 MiB limit before parsing. Tests cover oversized chunks, the exact boundary and cumulative overflow.
+6. The AppImage build job has read-only contents permission and a separate tag-only release job downloads its artifact with contents-write permission. Rustup uses the repository toolchain pin, and the Tauri CLI install retains `^2` with `--locked`. The existing untyped connect-ticket 401 match is isolated in a named helper.
+
+The review identified zbus/zvariant RUSTSEC advisories in the Linux keyring → secret-service dependency chain. These are tracked upstream; the affected integration is a local D-Bus client and is not remotely reachable. Upgrade when keyring moves to zbus 5.19.3 or later.
+
+Host verification on macOS arm64 passed:
+
+- Locked desktop tests (13 passed, 0 failed, 0 ignored), all-target Clippy with warnings denied, formatting, and desktop Cargo check.
+- Locked workspace check and workspace formatting.
+- Frontend production build and Spec 007 browser regression harness. A separate Chromium probe with mocked Tauri IPC passed for the loopback warning, both recovery actions, cross-instance invitation rejection, and acceptance of same-instance invite URLs and bare tokens.
+- Workflow YAML and Tauri JSON parsing, and Git whitespace check.
+
+Fedora Wayland and X11 testing, startup/RSS/CPU metrics, the real Linux Secret Service, the x86_64 CI AppImage run, and end-to-end GUI testing against a live server remain pending.

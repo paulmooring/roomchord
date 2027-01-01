@@ -3,7 +3,7 @@ use crate::{
         Config, allow_insecure_loopback, clear_instance_url, load_config, normalize_instance_url,
         save_instance_url,
     },
-    keyring::{TokenStore, available_store},
+    keyring::{EphemeralStore, TokenStore, available_store, store_token_with_fallback},
 };
 use anyhow::{Context, Result, ensure};
 use chat_core::BrowserClient;
@@ -18,6 +18,7 @@ use tokio::{
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_JSON_BODY_BYTES: usize = 1024 * 1024;
 const VIEW_WINDOW: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Serialize)]
@@ -172,6 +173,23 @@ pub async fn api(
         .await?)
 }
 
+fn append_json_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<()> {
+    ensure!(
+        chunk.len() <= MAX_JSON_BODY_BYTES.saturating_sub(body.len()),
+        "HTTP JSON response exceeds 1 MiB"
+    );
+    body.extend_from_slice(chunk);
+    Ok(())
+}
+
+async fn read_json_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        append_json_chunk(&mut body, &chunk)?;
+    }
+    Ok(body)
+}
+
 fn login_body(cmd: &Value) -> Result<Value> {
     Ok(json!({
         "username": cmd["username"].as_str().context("missing username")?,
@@ -225,9 +243,9 @@ fn auth_error(status: u16, body: &Value) -> Value {
 }
 
 fn finish_auth(
-    tokens: &mut dyn TokenStore,
+    tokens: &mut Box<dyn TokenStore>,
     url: &str,
-    ephemeral: bool,
+    ephemeral: &mut bool,
     status: u16,
     body: &Value,
 ) -> Result<Value> {
@@ -237,8 +255,16 @@ fn finish_auth(
     let Some(token) = auth_success_token(body) else {
         return Ok(json!({"ok": false, "status": status, "code": "missing_token"}));
     };
-    tokens.set(url, &token)?;
-    Ok(json!({"ok": true, "has_token": true, "ephemeral": ephemeral}))
+    let store = std::mem::replace(tokens, Box::new(EphemeralStore::default()));
+    let (store, fell_back) = store_token_with_fallback(store, url, &token);
+    *tokens = store;
+    *ephemeral |= fell_back;
+    Ok(json!({"ok": true, "has_token": true, "ephemeral": *ephemeral}))
+}
+
+fn is_connect_ticket_unauthorized(error: &anyhow::Error) -> bool {
+    // client-transport currently returns an untyped anyhow error for this status.
+    error.to_string() == "connect-ticket HTTP status 401"
 }
 
 pub struct Command {
@@ -343,7 +369,7 @@ impl Controller {
                 self.session = Some(session);
                 Ok(())
             }
-            Ok(Err(error)) if error.to_string() == "connect-ticket HTTP status 401" => {
+            Ok(Err(error)) if is_connect_ticket_unauthorized(&error) => {
                 self.tokens.delete(url)?;
                 self.transport = FallbackTransport::new();
                 self.client = BrowserClient::new();
@@ -441,8 +467,10 @@ impl Controller {
                 };
                 let response = api(url, Method::POST, path, None, Some(&body)).await?;
                 let status = response.status().as_u16();
-                let body = response.json().await.unwrap_or(Value::Null);
-                let result = finish_auth(&mut *self.tokens, url, self.ephemeral, status, &body)?;
+                let body =
+                    serde_json::from_slice(&read_json_body(response).await?).unwrap_or(Value::Null);
+                let result =
+                    finish_auth(&mut self.tokens, url, &mut self.ephemeral, status, &body)?;
                 if result["ok"] == true {
                     self.close().await;
                     self.retry_at = None;
@@ -523,7 +551,7 @@ impl Controller {
                 let body = if status == 204 {
                     Value::Null
                 } else {
-                    response.json().await?
+                    serde_json::from_slice(&read_json_body(response).await?)?
                 };
                 Ok(json!({"status":status,"body":body}))
             }
@@ -689,24 +717,94 @@ mod tests {
 
     #[test]
     fn auth_success_stores_token_without_returning_it() {
-        let mut store = crate::keyring::EphemeralStore::default();
+        let mut store: Box<dyn TokenStore> = Box::new(EphemeralStore::default());
+        let mut ephemeral = true;
         let url = "https://example.com";
         let body = json!({"token":"secret","session":{}});
         assert_eq!(auth_success_token(&body).as_deref(), Some("secret"));
         assert_eq!(
-            finish_auth(&mut store, url, true, 200, &body).unwrap(),
+            finish_auth(&mut store, url, &mut ephemeral, 200, &body).unwrap(),
             json!({"ok":true,"has_token":true,"ephemeral":true})
         );
         assert_eq!(store.get(url).unwrap().as_deref(), Some("secret"));
     }
 
+    struct LockedStore;
+
+    impl TokenStore for LockedStore {
+        fn get(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn set(&mut self, _: &str, _: &str) -> Result<()> {
+            anyhow::bail!("collection locked")
+        }
+        fn delete(&mut self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn auth_write_failure_preserves_session_in_memory() {
+        let mut store: Box<dyn TokenStore> = Box::new(LockedStore);
+        let mut ephemeral = false;
+        let url = "https://example.com";
+        assert_eq!(store.get(url).unwrap(), None);
+        for token in ["issued-once", "replacement"] {
+            assert_eq!(
+                finish_auth(
+                    &mut store,
+                    url,
+                    &mut ephemeral,
+                    200,
+                    &json!({"token": token})
+                )
+                .unwrap(),
+                json!({"ok":true,"has_token":true,"ephemeral":true})
+            );
+            assert!(ephemeral);
+            assert_eq!(store.get(url).unwrap().as_deref(), Some(token));
+        }
+    }
+
+    #[test]
+    fn auth_successful_write_preserves_store_mode() {
+        let mut store: Box<dyn TokenStore> = Box::new(EphemeralStore::default());
+        let mut ephemeral = false;
+        let url = "https://example.com";
+        assert_eq!(
+            finish_auth(
+                &mut store,
+                url,
+                &mut ephemeral,
+                200,
+                &json!({"token": "secret"})
+            )
+            .unwrap(),
+            json!({"ok":true,"has_token":true,"ephemeral":false})
+        );
+        assert!(!ephemeral);
+        assert_eq!(store.get(url).unwrap().as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn json_body_cap_rejects_oversized_chunks() {
+        let mut body = Vec::new();
+        assert!(append_json_chunk(&mut body, &vec![0; MAX_JSON_BODY_BYTES + 1]).is_err());
+        assert!(body.is_empty());
+        append_json_chunk(&mut body, &vec![0; MAX_JSON_BODY_BYTES - 1]).unwrap();
+        append_json_chunk(&mut body, &[0]).unwrap();
+        assert!(append_json_chunk(&mut body, &[0]).is_err());
+        assert_eq!(body.len(), MAX_JSON_BODY_BYTES);
+    }
+
     #[test]
     fn auth_failures_store_nothing() {
-        let mut store = crate::keyring::EphemeralStore::default();
+        let mut store: Box<dyn TokenStore> = Box::new(EphemeralStore::default());
+        let mut ephemeral = true;
         let url = "https://example.com";
         for body in [json!({}), json!({"token":null}), json!({"token":""})] {
             assert_eq!(
-                finish_auth(&mut store, url, true, 200, &body).unwrap(),
+                finish_auth(&mut store, url, &mut ephemeral, 200, &body).unwrap(),
                 json!({"ok":false,"status":200,"code":"missing_token"})
             );
             assert_eq!(store.get(url).unwrap(), None);
@@ -715,7 +813,7 @@ mod tests {
             finish_auth(
                 &mut store,
                 url,
-                true,
+                &mut ephemeral,
                 401,
                 &json!({"token":"secret","code":"invalid_credentials"})
             )

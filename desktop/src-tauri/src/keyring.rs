@@ -45,6 +45,21 @@ impl TokenStore for EphemeralStore {
     }
 }
 
+pub fn store_token_with_fallback(
+    mut store: Box<dyn TokenStore>,
+    instance_url: &str,
+    token: &str,
+) -> (Box<dyn TokenStore>, bool) {
+    if store.set(instance_url, token).is_ok() {
+        return (store, false);
+    }
+    // A get probe can succeed even when the collection cannot be written.
+    // Preserve the session the server already issued.
+    let mut fallback = EphemeralStore::default();
+    fallback.0.insert(instance_url.into(), token.into());
+    (Box::new(fallback), true)
+}
+
 fn select_store(store: Box<dyn TokenStore>, account: &str) -> (Box<dyn TokenStore>, bool) {
     if store.get(account).is_ok() {
         (store, false)

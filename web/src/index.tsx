@@ -22,7 +22,7 @@ type ChatActions = {
 };
 type Editor = { kind: "category" | "channel" | "scope" | "dm" | "rename" | "add"; id?: string; scopeType?: "category" | "channel" };
 
-type ChatProps = { signOut: () => void; sessionLost: () => void; initialTicket: string; invite: () => string | null; dismiss: () => void };
+type ChatProps = { changeInstance?: () => void; signOut: () => void; sessionLost: () => void; initialTicket: string; invite: () => string | null; dismiss: () => void };
 
 function Chat(props: ChatProps & { createBridge: () => CoreBridge }) {
   const bridge = props.createBridge();
@@ -34,7 +34,11 @@ function Chat(props: ChatProps & { createBridge: () => CoreBridge }) {
     unsubscribe();
     bridge.disconnect();
   });
-  return <Show when={view()} fallback={loadFailed() ? "Could not load the chat client." : undefined}>
+  return <Show when={props.changeInstance && loadFailed() ? undefined : view()} fallback={loadFailed() ? (props.changeInstance ? <section>
+    <p role="status">Could not load the chat client.</p>
+    <button type="button" onClick={props.signOut}>Sign out</button>
+    <button type="button" onClick={props.changeInstance}>Change instance</button>
+  </section> : "Could not load the chat client.") : undefined}>
     {view => <ChatView {...props} bridge={bridge} view={view} />}
   </Show>;
 }
@@ -813,6 +817,26 @@ function NativeApp() {
     finally { setBusy(false); }
   }
 
+  async function acceptInvite(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy()) return;
+    const form = event.currentTarget as HTMLFormElement;
+    let token: string;
+    try { token = pastedInviteToken(String(new FormData(form).get("invite_token")), state()!.instance_url!); }
+    catch { setStatus("Invalid invitation for this instance."); return; }
+    setBusy(true);
+    setStatus("");
+    try {
+      const result = await api<{status: string}>("/api/v1/invites/" + encodeURIComponent(token) + "/accept", "POST");
+      form.reset();
+      setStatus(result.status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.");
+      setReady(true);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 401) await sessionLost();
+      else setStatus(errorText(error));
+    } finally { setBusy(false); }
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy()) return;
@@ -840,6 +864,7 @@ function NativeApp() {
   }
 
   return <>
+    <Show when={state()?.instance_url?.startsWith("http://")}><p role="status">Loopback HTTP allows saving the instance and signing in, but realtime chat requires HTTPS. Change to an HTTPS instance to use chat.</p></Show>
     <Show when={state()?.ephemeral}><p role="status">System keyring unavailable. Credentials are kept in memory only for this session.</p></Show>
     <Show when={ready()} fallback={
       <Show when={state()} fallback={<><p role="status">{status()}</p><button disabled={busy()} onClick={bootstrap}>Retry session check</button></>}>
@@ -871,7 +896,14 @@ function NativeApp() {
         <p role="status">{status()}</p>
       </Show>
     }>
-      <Chat createBridge={createBridge} initialTicket="" signOut={signOut} sessionLost={sessionLost} invite={() => null} dismiss={() => {}} />
+      <section>
+        <form onSubmit={acceptInvite}>
+          <label>Invitation URL or token<input name="invite_token" required /></label>
+          <button disabled={busy()} type="submit">Accept invitation</button>
+        </form>
+        <p role="status">{status()}</p>
+      </section>
+      <Chat createBridge={createBridge} initialTicket="" changeInstance={changeInstance} signOut={signOut} sessionLost={sessionLost} invite={() => null} dismiss={() => {}} />
     </Show>
   </>;
 }

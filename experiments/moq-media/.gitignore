@@ -7,3 +7,5 @@
 /results/raw/
 /tauri-harness/target/
 /tauri-harness/gen/
+/results/raw-f3/
+/__pycache__/

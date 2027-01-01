@@ -2748,3 +2748,87 @@ removed temporary desktop entries, certificates and browser profiles;
 relay, counter, portal, capture, publisher, watcher and runner stopped.
 TCP/UDP 4443 and TCP 5179 were clear. DP-3 retained its original
 2560×1440@59.95 mode. No sudo, production changes or commit.
+
+### Fedora G4 F3 — PipeWire selected application audio (2027-01-01)
+
+**PASS for the scoped OS capture, selection, isolation, lifecycle and
+revoke cells. G4 remains BLOCKED for the combined Fedora media-path
+measurements.** This slice covers the OS portion of the earlier F4/G4
+checklist under DESIGN §5.4. Existing S5 synthetic MoQ transport and
+A/V skew results remain valid.
+
+Fedora 45 Workstation, PipeWire 1.6.12 (Pulse compatibility server 15.0),
+WirePlumber 0.5.19, Python 3 and installed NumPy 2.5.5, on the graphical
+host at `a7c57e4`. No portal/picker interaction, sudo, physical headset
+output or hardware input capture. The three synthetic applications were
+independent native `pw-cat` processes explicitly targeting three
+`module-null-sink` nodes (`spec009_game`, `spec009_unrelated`,
+`spec009_mic`, 48 kHz stereo s16le) with matching monitor sources.
+Each 180 s WAV contains a train of 100 ms pulses every 500 ms,
+with a distinct carrier and three frequency-coded decimal digits.
+Restart replays from sequence zero. The stand-in mic signature is
+independently routed. The selected recorder is `parec -d
+spec009_game.monitor --format=s16le --rate=48000 --channels=2`,
+with 20 ms requested latency and 10 ms process time. Separate diagnostic
+recorders captured the other two monitors. Playback and recording use
+`node.dont-fallback`, `node.dont-reconnect`, `node.dont-move` set to
+true and verified in the live graph, preventing automatic retargeting.
+Only the game process is routed to the selected virtual sink.
+
+| F3 criterion | Bar | Result |
+| --- | --- | --- |
+| Real selected application capture | 48 kHz stereo, ≤1% late/missing, sequence integrity | **PASS** — 122.020 s steady, 243/244 scheduled IDs (0.41% inclusive missing, 0 late with 250 ms deadline). ID 248 was deliberately truncated by the transition to wrong route. All 243 complete-window IDs arrived in order, with 0% missing. Schedule-to-capture receipt median 26.067 ms, p95 31.230 ms, max 31.310 ms. |
+| Unrelated and mic exclusion | ≥40 dB below selected, no individual detections | **PASS** — both ≥82.92 dB below game (16-bit correlation-floor bound), 0 detected unwanted signatures. Each independent 32 s monitor control decoded 63 own-source pulses with no game pulses. |
+| Wrong-route negative | Lose game signature ≤2 s, return after restoring route | **PASS** — last nontrivial game PCM chunk 16.069 ms after stop, no complete game pulse during 3.032 s wrong-route window. Restored game first received at 43.024 ms. Follow-up unrelated monitor detected 6 game carrier impulses on the wrong route, max sustained amplitude 0.427229, then zero after restoration. |
+| Application node stop / restart | No game payload ≤1 s; explicitly reselect intended source only | **PASS** — primary kill occurred during a quiet gap, previous PCM chunk 385.585 ms before kill; 3.018 s without game pulses. New process first marker at 39.286 ms. Active-edge follow-up last nontrivial PCM 30.817 ms after kill, 0 complete markers in killed interval; first marker after restart at 34.671 ms. Both other monitors had zero game carrier detections after restart. |
+| Sink revoke | End capture ≤1 s | **PASS** — original unload command 4.270 ms, capture EOF 8.443 ms after request, previous nontrivial chunk 388.556 ms before request. Repeat targeted ongoing impulse: previous nontrivial chunk 9.887 ms before request, no post-request nontrivial PCM, unload command 6.548 ms, capture EOF 10.488 ms. Both `parec` and game `pw-cat` exited 1; `parec` reported `Stream error: Entity killed`. |
+| Combined A/V skew | p95 absolute ≤80 ms | **BLOCKED / deferred** — no simultaneous F2 video in F3. S5 synthetic p95 6.60 ms remains PASS. |
+| End-to-end encoded audio and combined resource cost | 48–160 kb/s, p95 join ≤2 s and playout ≤250 ms, added publisher ≤0.5 core / ≤100 MiB, disabled subscription stops ≤1 s | **BLOCKED** — F3 measures local raw PCM and capture receipt. Encoded MoQ publication/subscription, playback and matched video-only resource comparison are outside this slice. |
+
+**Detector calibration.** The 10 ms FFT windows use the larger
+stereo-channel correlation amplitude and median of three consecutive
+windows for sustained carrier level. Threshold 0.08 identifies carrier
+pulses; digits use their own frequency bins. Selected sustained
+amplitude is 0.427228. Uncalibrated maximum unwanted carrier readings of
+0.021537 and 0.006976 (25.95/35.74 dB attenuation) contain deterministic
+spectral leakage from the game's abrupt digit transitions. To establish
+the calibrated exclusion bound, align the known game WAV to the first
+nonzero sample and compare all 5,832,000 stereo frames (121.5 s of
+complete steady periods, including inter-pulse silence). Every channel
+sample is bit-identical to the selected fixture, with zero residual
+LSBs. Therefore the residual correlation at either unwanted carrier
+is undetectable, bounded conservatively at one normalized 16-bit LSB
+(0.00003052, 82.92 dB below game). The positive controls establish that
+both signatures are detectable on their own monitor. The mixed
+wrong-route follow-up detects the game carrier on the unrelated
+monitor; its overlapped digits are not confidently decoded. The
+selection evidence is the named sink/monitor link, process node changes,
+and negative/positive capture controls, with no global monitor used.
+
+Schedules use monotonic playback process launch time plus WAV sample
+offsets. The receipt estimate interpolates within the observed 20 ms
+capture chunks. It includes startup, sink/source buffering and pipe
+delivery and may vary by chunk duration and scheduling delay. The
+last-audio timings use receipt of the chunk containing the last
+nontrivial PCM (>1500 LSB), an upper bound on its delivery time.
+No acoustic or network latency is inferred. The repeat deliberately
+targets the active impulse 2.07 s after playback launch and captures
+all three monitors through the restart/revoke phases.
+
+**Effort and cleanup.** Initial inventory and review at approximately
+10:24–10:25 PST, primary measurement 10:25:53–10:28:14, supplemental
+active-edge measurement 10:29:38–10:29:54, analysis and recording from
+10:30 PST. Primary allocated modules 536870916 (game), 536870917
+(unrelated), 536870918 (mic). Follow-up recreated all three with IDs
+536870917, 536870918, 536870916 respectively. Both runs unloaded the game
+module during capture and unloaded the two remaining modules after
+terminating owned processes. Both pre/post sink and source name
+inventories matched exactly: three sinks (two RAOP, one HyperX) and four
+sources (their three monitors plus HyperX mono input). The active/suspended
+state of existing devices can change independently. No F3 sink, source,
+module or child process remains; no listening ports were opened.
+
+Reproduction and teardown are in the [experiment README](../../experiments/moq-media/README.md#fedora-f3--selected-application-audio-on-pipewire).
+[Sanitized aggregate including selection graphs](../../experiments/moq-media/results/fedora-f3-summary.json).
+Raw WAV, PCM, monotonic schedules, receipt timestamps and unsanitized
+baseline inventory are under `results/raw-f3/`, verified ignored.

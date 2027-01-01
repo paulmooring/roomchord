@@ -1,0 +1,977 @@
+{
+  "started": "2027-01-01T10:25:53.559998-08:00",
+  "ended": "2027-01-01T10:28:14.808168-08:00",
+  "baseline_restored": true,
+  "baseline_counts": {
+    "sinks": 3,
+    "sources": 4
+  },
+  "last_audio_chunk_relative_to_event_ms": {
+    "wrong_stop": 16.069,
+    "kill": -385.585,
+    "revoke": -388.556
+  },
+  "module_ids": [
+    "536870916",
+    "536870917",
+    "536870918"
+  ],
+  "steady_seconds": 122.02,
+  "expected_pulses": 244,
+  "matched_pulses": 243,
+  "missing": 1,
+  "late_over_250ms": 0,
+  "late_or_missing_percent": 0.41,
+  "complete_window_expected": 243,
+  "complete_window_matched": 243,
+  "complete_window_sequence_integrity": true,
+  "inclusive_missing_ids": [
+    248
+  ],
+  "source_calibration": {
+    "compared_stereo_frames": 5832000,
+    "peak_residual_lsb": 0,
+    "nonzero_residual_samples": 0,
+    "correlation_floor_amplitude": 3.0517578125e-05
+  },
+  "digit_confidence_min": 116111.646,
+  "schedule_to_receipt_ms": {
+    "min": 21.739,
+    "median": 26.067,
+    "p95": 31.23,
+    "max": 31.31
+  },
+  "capture_chunk_duration_ms": {
+    "min": 20.0,
+    "median": 20.0,
+    "p95": 20.0,
+    "max": 20.0
+  },
+  "selected_sustained_amplitude": 0.42722826524132035,
+  "isolation": {
+    "unrelated": {
+      "max_sustained_amplitude": 0.02153723897857552,
+      "uncalibrated_carrier_attenuation_db": 25.95,
+      "attenuation_db_lower_bound": 82.92,
+      "detections": 0
+    },
+    "mic": {
+      "max_sustained_amplitude": 0.006976271821128766,
+      "uncalibrated_carrier_attenuation_db": 35.74,
+      "attenuation_db_lower_bound": 82.92,
+      "detections": 0
+    }
+  },
+  "controls": {
+    "unrelated": {
+      "selected_pulses": 63,
+      "game_pulses": 0,
+      "capture_seconds": 32.0,
+      "max_sustained_amplitude": 0.4272262440759729
+    },
+    "mic": {
+      "selected_pulses": 63,
+      "game_pulses": 0,
+      "capture_seconds": 32.0,
+      "max_sustained_amplitude": 0.4272273602853762
+    }
+  },
+  "phases": [
+    {
+      "phase": "wrong route",
+      "duration_s": 3.032,
+      "pulse_count": 0,
+      "sequence": [],
+      "first_onset_ms": null
+    },
+    {
+      "phase": "restored",
+      "duration_s": 4.026,
+      "pulse_count": 8,
+      "sequence": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "first_onset_ms": 43.024
+    },
+    {
+      "phase": "killed",
+      "duration_s": 3.018,
+      "pulse_count": 0,
+      "sequence": [],
+      "first_onset_ms": null
+    },
+    {
+      "phase": "restarted",
+      "duration_s": 4.025,
+      "pulse_count": 8,
+      "sequence": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "first_onset_ms": 39.286
+    }
+  ],
+  "last_complete_pulse_after_event_ms": {
+    "wrong_stop": 0,
+    "kill": 0,
+    "revoke": 0
+  },
+  "revoke": {
+    "unload_command_ms": 4.27,
+    "last_nontrivial_audio_chunk_after_unload_request_ms": -388.556,
+    "capture_eof_ms": 8.443,
+    "parec_exit_code": 1,
+    "player_exit_code": 1
+  },
+  "graph": {
+    "steady": [
+      {
+        "kind": "sink-inputs",
+        "index": 1045,
+        "target": "spec009_game",
+        "name": "spec009_f3_initial",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1034,
+        "target": "spec009_game.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ],
+    "controls": [
+      {
+        "kind": "sink-inputs",
+        "index": 1045,
+        "target": "spec009_game",
+        "name": "spec009_f3_initial",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1034,
+        "target": "spec009_game.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1082,
+        "target": "spec009_mic.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1083,
+        "target": "spec009_unrelated.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ],
+    "wrong_route": [
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1106,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_wrong",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1034,
+        "target": "spec009_game.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ],
+    "restored": [
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1118,
+        "target": "spec009_game",
+        "name": "spec009_f3_restored",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1034,
+        "target": "spec009_game.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ],
+    "killed": [
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1034,
+        "target": "spec009_game.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ],
+    "restarted": [
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1134,
+        "target": "spec009_game",
+        "name": "spec009_f3_restarted",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "source-outputs",
+        "index": 1034,
+        "target": "spec009_game.monitor",
+        "name": "spec009_f3_capture",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ],
+    "revoked": [
+      {
+        "kind": "sink-inputs",
+        "index": 1053,
+        "target": "spec009_unrelated",
+        "name": "spec009_f3_unrelated",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      },
+      {
+        "kind": "sink-inputs",
+        "index": 1060,
+        "target": "spec009_mic",
+        "name": "spec009_f3_mic",
+        "flags": {
+          "node.dont-reconnect": "true",
+          "node.dont-fallback": "true",
+          "node.dont-move": "true"
+        }
+      }
+    ]
+  },
+  "active_edge_followup": {
+    "started": "2027-01-01T10:29:38.396209-08:00",
+    "ended": "2027-01-01T10:29:54.749950-08:00",
+    "baseline_restored": true,
+    "module_ids": [
+      "536870917",
+      "536870918",
+      "536870916"
+    ],
+    "graph": {
+      "steady": [
+        {
+          "kind": "sink-inputs",
+          "index": 1198,
+          "target": "spec009_game",
+          "name": "spec009_f3_initial",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1187,
+          "target": "spec009_game.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ],
+      "controls": [
+        {
+          "kind": "sink-inputs",
+          "index": 1198,
+          "target": "spec009_game",
+          "name": "spec009_f3_initial",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1187,
+          "target": "spec009_game.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1224,
+          "target": "spec009_mic.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1225,
+          "target": "spec009_unrelated.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ],
+      "wrong_route": [
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1245,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_wrong",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1187,
+          "target": "spec009_game.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1224,
+          "target": "spec009_mic.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1225,
+          "target": "spec009_unrelated.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ],
+      "restored": [
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1257,
+          "target": "spec009_game",
+          "name": "spec009_f3_restored",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1187,
+          "target": "spec009_game.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1224,
+          "target": "spec009_mic.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1225,
+          "target": "spec009_unrelated.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ],
+      "killed": [
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1187,
+          "target": "spec009_game.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1224,
+          "target": "spec009_mic.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1225,
+          "target": "spec009_unrelated.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ],
+      "restarted": [
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1273,
+          "target": "spec009_game",
+          "name": "spec009_f3_restarted",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1187,
+          "target": "spec009_game.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1224,
+          "target": "spec009_mic.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1225,
+          "target": "spec009_unrelated.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ],
+      "revoked": [
+        {
+          "kind": "sink-inputs",
+          "index": 1206,
+          "target": "spec009_unrelated",
+          "name": "spec009_f3_unrelated",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "sink-inputs",
+          "index": 1213,
+          "target": "spec009_mic",
+          "name": "spec009_f3_mic",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1224,
+          "target": "spec009_mic.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        },
+        {
+          "kind": "source-outputs",
+          "index": 1225,
+          "target": "spec009_unrelated.monitor",
+          "name": "spec009_f3_capture",
+          "flags": {
+            "node.dont-reconnect": "true",
+            "node.dont-fallback": "true",
+            "node.dont-move": "true"
+          }
+        }
+      ]
+    },
+    "game": {
+      "wrong_stop": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.0,
+        "first_onset_ms": null
+      },
+      "restore": {
+        "complete_game_pulses": 4,
+        "game_carrier_detections": 5,
+        "max_sustained_game_carrier_amplitude": 0.427228,
+        "first_onset_ms": 34.587
+      },
+      "kill": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.0,
+        "first_onset_ms": null
+      },
+      "restart": {
+        "complete_game_pulses": 4,
+        "game_carrier_detections": 4,
+        "max_sustained_game_carrier_amplitude": 0.427228,
+        "first_onset_ms": 34.671
+      }
+    },
+    "unrelated": {
+      "wrong_stop": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 6,
+        "max_sustained_game_carrier_amplitude": 0.427229,
+        "first_onset_ms": null
+      },
+      "restore": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.008717,
+        "first_onset_ms": null
+      },
+      "kill": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.008717,
+        "first_onset_ms": null
+      },
+      "restart": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.006445,
+        "first_onset_ms": null
+      }
+    },
+    "mic": {
+      "wrong_stop": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.002465,
+        "first_onset_ms": null
+      },
+      "restore": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.002329,
+        "first_onset_ms": null
+      },
+      "kill": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.003087,
+        "first_onset_ms": null
+      },
+      "restart": {
+        "complete_game_pulses": 0,
+        "game_carrier_detections": 0,
+        "max_sustained_game_carrier_amplitude": 0.002465,
+        "first_onset_ms": null
+      }
+    },
+    "kill": {
+      "last_audio_chunk_relative_ms": 30.817,
+      "last_audio_in_100ms_before_event": true,
+      "audio_chunks_after_event": 2
+    },
+    "revoke": {
+      "last_audio_chunk_relative_ms": -9.887,
+      "last_audio_in_100ms_before_event": true,
+      "audio_chunks_after_event": 0,
+      "capture_eof_ms": 10.488,
+      "parec_exit_code": 1,
+      "player_exit_code": 1,
+      "unload_command_ms": 6.548
+    }
+  }
+}

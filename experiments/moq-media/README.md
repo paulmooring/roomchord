@@ -631,3 +631,62 @@ docker ps -a --filter name=moq-s7-chat-db --filter name=moq-s2-router
 docker network ls --filter name=moq-s2-private
 test ! -e certs
 ```
+
+## Fedora F3 — selected application audio on PipeWire
+
+Run from this directory in the existing Fedora user audio session. Requires
+`pactl`, `pw-cat`, `parec`, Python 3 and installed NumPy. No sudo, portal,
+physical output or microphone access is needed.
+
+```sh
+pactl list short sinks
+pactl list short sources
+python3 fedora-f3.py
+python3 fedora-f3.py --active-edge
+python3 fedora-f3-analyze.py
+pactl list short sinks
+pactl list short sources
+git check-ignore results/raw-f3/game.wav results/raw-f3/game.pcm
+```
+
+The runner creates three 48 kHz stereo null sinks using
+`pactl load-module module-null-sink sink_name=spec009_{game,unrelated,mic}
+rate=48000 channels=2 channel_map=front-left,front-right format=s16le`
+(one invocation per name). It records each returned module ID before
+starting any playback. Dedicated native `pw-cat --playback --target
+spec009_game --latency 20ms --properties ... FILE.wav` processes use the
+explicit respective sink name and no-fallback, no-move and
+no-reconnect node properties. Each WAV is a 180 s train of 500 ms-spaced,
+numbered stereo test impulses and starts over at process restart. Each
+`parec -d spec009_game.monitor --format=s16le --rate=48000 --channels=2
+--latency-msec=20 --process-time-msec=10` likewise has those properties
+and explicitly selects the respective monitor. The runner verifies routes
+from the live Pulse-compatible PipeWire graph. The game capture is
+continuous through wrong-route, process removal, explicit restart and
+sink removal. Positive control captures run on the unrelated and mic
+monitors during the steady game capture. The short active-edge follow-up
+reuses the WAVs, records all three monitors through the lifecycle, and
+schedules kill and sink removal 2.07 s after their respective playback
+launches to target the active numbered impulse.
+
+The runner kills its own child processes and unloads its own modules in a
+finally block (including on SIGTERM). If interrupted by SIGKILL, first
+terminate only the experiment's surviving children (check their
+`spec009_f3` names/command lines), then inspect
+`results/raw-f3/modules.json` and `pactl list short modules`. Run
+`pactl unload-module ID` for each still-loaded F3 module ID after checking
+its arguments match the corresponding test sink. Compare the sink/source
+names with the pre-run inventory in `results/raw-f3/baseline.json`;
+leave other applications and devices alone.
+
+Raw WAVs, PCM, local device names, monotonic schedules, stderr and
+per-read capture timestamps are under the ignored `results/raw-f3/`.
+The analyzer writes a sanitized `results/fedora-f3-summary.json`.
+Receipt timing is relative to process launch plus WAV sample offsets;
+it includes renderer startup, sink/monitor buffering and pipe receipt,
+with no physical-device or network playout measurement. The analyzer
+calculates the maximum sustained carrier correlation and calibrates its
+leakage against the exact selected WAV, comparing every sample of the
+complete steady periods to bound the residual signal. Onset receipt
+is interpolated within each captured chunk, and last nontrivial PCM
+uses the containing chunk's receipt timestamp as an upper bound.

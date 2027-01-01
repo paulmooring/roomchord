@@ -178,3 +178,21 @@ On macOS arm64, root and desktop formatting checks, locked workspace check, stan
 ### 2027-01-01 · Graphite design handoff and frontend validation
 
 [Specs 012–020](../specs/011-desktop-alpha-experience/#implementation-sequence) cover implementation through alpha qualification. The [review package](design/graphite/Graphite-review.md) includes the selected direction and remaining platform gaps. [Compatibility checks](../specs/012-graphite-foundations/VALIDATION.md) exercised the isolated UI in Chromium, WebKit, WKWebView and WebKitGTK. Packaged application validation remains in the plan.
+
+### 2027-01-01 · Dependency refresh D1
+
+On Rust 1.101.0, the root workspace resolved base64 0.23.1, rand 0.10.5, tokio-tungstenite 0.30.0, tower-http 0.7.1, web-transport-quinn 0.15.1, rustls-native-certs 0.8.5 and rpassword 8.0.0. Formatting, locked workspace check, locked all-target Clippy with warnings denied, the locked chat-core WASM check and all 122 default workspace tests passed using a disposable PostgreSQL 16-alpine container. All six WebTransport listener tests passed. The additional ignored-test run with four test threads passed 145 of 146 tests. `access_snapshot_aborted_on_change` timed out refreshing access and passed on an isolated retry. The container was removed.
+
+Root `cargo audit` reported zero errors and one warning, down from two warnings. The `proc-macro-error2` path through WebTransport disappeared. `rustls-pemfile` 2.2.0 remains a direct dependency of server and client-transport; Cargo also flags the latter declaration as unused.
+
+### 2027-01-01 · Dependency refresh D2
+
+On Rust 1.101.0, the root workspace resolved argon2 0.6.0 and password-hash 0.6.1. A PHC fixture generated through production `hash_password` on argon2 0.5.3/password-hash 0.5.0 verified the known password and rejected an incorrect password before and after the upgrade. New hashes retain Argon2id v19, 19 MiB memory, two iterations, one lane, 16-byte random salts and 32-byte output. Formatting, locked workspace check, locked all-target Clippy with warnings denied, the locked chat-core WASM check and all 123 default workspace tests passed using a disposable PostgreSQL 16-alpine container. The ignored-test run with four test threads passed 145 of 146 tests, including HTTPS login with a newly generated hash. As in D1, `access_snapshot_aborted_on_change` timed out refreshing access and passed on an isolated retry. The container was removed.
+
+Root `cargo audit` remains at zero errors and one warning for unmaintained `rustls-pemfile` 2.2.0.
+
+### 2027-01-01 · Dependency refresh D3
+
+On Linux x86_64, Rust 1.101.0, the standalone desktop workspace resolved reqwest 0.13.6, keyring 4.2.0 and rustls-native-certs 0.8.5. The native-certs update follows the existing client-transport dependency from D1. Reqwest uses explicit WebPKI roots, the Ring provider and HTTP/1.1 ALPN to retain its previous TLS configuration; webpki-roots 1.0.12 was already in the desktop lockfile. Keyring's v1 feature retains Secret Service on Linux and Keychain on macOS with the existing entry and error API. The upstream v1 store caches initialization failure for the process lifetime. Formatting, locked desktop check, locked all-target Clippy with warnings denied, all 25 runnable desktop tests (including persistence-failure fallback), and locked root workspace check passed. Three live HTTPS tests remain ignored. Desktop compilation used existing frontend build assets copied temporarily from the deps-refresh worktree with identical web and chat-core sources because wasm-bindgen was unavailable locally. Live keyring and macOS validation remain pending.
+
+Desktop `cargo audit` fell from four vulnerabilities and five warnings to zero vulnerabilities and three warnings. Keyring 4.2.0 pulls zbus-secret-service-keyring-store 1.0.1 and secret-service 5.2.0, resolving zbus 5.19.3 and zvariant 5.15.3. The remaining warnings flag unmaintained zbus_names 4.3.5, zvariant 5.15.3 and zvariant_derive 5.15.1. No root workspace dependency declarations or lockfile changed.

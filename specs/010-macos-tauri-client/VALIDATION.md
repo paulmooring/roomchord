@@ -54,7 +54,7 @@ Procedure for each attempt:
 | 1 | `https://localhost:51355` | WebSocket established; snapshot synchronized; round-trip timed out (18.13 s) due to probe reserializing outbound JSON before the core's exact string hand-off check. | Server stopped; trust and certificate removed; DB `roomchord_s2_e717155316` dropped; temp keys removed. |
 | 2 | `https://localhost:51389` | PASS WebSocket establish, snapshot sync and sent message received by BrowserClient (3.14 s). Probe corrected to retain raw JSON, mirroring the controller. | Server stopped; trust and certificate removed; DB `roomchord_s2_a2738a458b` dropped; temp keys removed. |
 
-Both trust add and remove operations returned success. Verified neither CA SHA-1 (`BB63C53F819EA340F6E25CF28FB5F1A77198CFF9`, `C7C4C08633104D5F9E1BE0DB26B693019CF69660`) remained in the login Keychain, neither probe DB remained, and neither TCP port was listening. No production account/session was created or changed. The successful connection was WSS fallback; the reason for WebTransport not connecting was not isolated. Native WebTransport success, restoration after UDP loss, TLS rejection without fallback, GUI auth and live GUI chat remain unproven. Curl used the explicit CA for health/login; this does not establish that the desktop controller's separate reqwest trust path accepts a private CA (see DESIGN §8).
+Both trust add and remove operations returned success. Verified neither CA SHA-1 (`BB63C53F819EA340F6E25CF28FB5F1A77198CFF9`, `C7C4C08633104D5F9E1BE0DB26B693019CF69660`) remained in the login Keychain, neither probe DB remained, and neither TCP port was listening. No production account/session was created or changed. The successful connection was WSS fallback; the reason for WebTransport not connecting was not isolated. Native WebTransport success, restoration after UDP loss and TLS rejection without fallback remain unproven. Subsequent manual GUI authentication and chat workspace entry are recorded below. Curl used the explicit CA for health/login; this does not establish that the desktop controller's separate reqwest trust path accepts a private CA (see DESIGN §8).
 
 ### Local rebuild, install and smoke
 
@@ -113,11 +113,21 @@ Raw process-tree totals:
 
 These preliminary onboarding/idle memory and CPU observations are below the proposed 200 MB and 1% targets in the architecture document. The proposed 2 s interactive startup target still needs a comparable readiness measurement. Authenticated, minimized, reboot-cold and longer-duration scenarios were not measured.
 
+### 2026-12-31 manual GUI test
+
+After S2 (`518f25a`, following S1 `85aed71`), the orchestrator launched a disposable debug server on Tailscale IP `100.110.24.68:18443`, using database `roomchord_gui_test`, a Let's Encrypt certificate obtained via `tailscale cert` for `pauls-mac-mini.tail39ea00.ts.net`, and throwaway owner account `smoketest`.
+
+On macOS 27.3.1 arm64, Paul opened `/Applications/roomchord.app`, entered `https://pauls-mac-mini.tail39ea00.ts.net:18443`, passed the instance health check, and logged in with username and password through the GUI. The controller stored the session token in the macOS Keychain, and Paul reached the chat workspace. He confirmed in chat, “Login worked, I'm in chat now”. The orchestrator verified the completed GUI instance connection, health check, login, Keychain storage and chat workspace entry.
+
+GUI message sending, the GUI reconnect button, Keychain denial and persistence across relaunch, and the macOS 15.0 minimum remain untested. The GUI transport was not instrumented. WSS fallback is likely, and WebTransport success remains unproven.
+
+Teardown immediately followed the test. The server process was killed, the app quit, `roomchord_gui_test` was dropped and verified absent, the certificate/key directory was deleted, and port 18443 was verified closed. The test did not exercise session restoration across relaunch.
+
 ### Remaining acceptance limits
 
-- Installed direct launch, config, Keychain lifecycle and native WSS chat frame passed. Paul manual test remains required for Finder/Dock, first-run onboarding typing, editing/clipboard, traffic lights, window resize, close/reopen and quit; the agent did not exercise these interactive GUI flows.
-- Real Keychain denial/lock and fallback, remembered session after relaunch/replacement, GUI logout/revocation and interactive GUI chat remain untested.
-- WebTransport and the transport transition/TLS failure gates remain untested; WSS fallback succeeded. No connected GUI resource scenario was measured.
+- Installed direct launch, config, Keychain lifecycle and native WSS chat frame passed. Paul also completed GUI instance connection (including URL entry), health check, login, Keychain storage and chat workspace entry. Finder/Dock launch, editing/clipboard, traffic lights, window resize, close/reopen and interactive quit remain unverified.
+- Real Keychain denial/lock and fallback, remembered session after relaunch/replacement, GUI logout/revocation, GUI message sending and the GUI reconnect button remain untested.
+- WebTransport success and the transport transition/TLS failure gates remain unproven. WSS fallback succeeded in the native probe, and the GUI transport was not instrumented. No connected GUI resource scenario was measured.
 - Minimum macOS 15.0 remains untested on this newer host. Linux packaging and GUI qualification remain separate, with Linux config parity established by unit tests on this host.
 - No Developer Program enrollment, distribution signing, notarization or publication. No roadmap changes.
 

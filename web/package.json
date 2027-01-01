@@ -12,10 +12,10 @@
     "build": "npm run build:core && npm run build:frontend"
   },
   "dependencies": {
-    "@solidjs/web": "2.0.4",
+    "@solidjs/web": "2.0.6",
     "@tauri-apps/api": "^2.13.0",
     "playwright": "^1.66.1",
-    "solid-js": "2.0.4"
+    "solid-js": "2.0.6"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",

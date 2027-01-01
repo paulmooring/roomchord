@@ -2174,3 +2174,143 @@ recorded above.
 > target evidence defers selection.
 
 This draft is for review only. The accepted Decision 022 text is retained.
+
+## Fedora phase (2027-01-01)
+
+F1 inventory and connection baseline on `roomchord/spec-009-moq-media-spike`
+at `6478226` (PR #23 head), complementing the Mac S1–S8 evidence above.
+DESIGN §5.2–5.4 defines the reference acceptance thresholds. F2–F4 are
+still pending. No Fedora gate measurements or verdicts are recorded here.
+
+### F1 — Reference host inventory
+
+| Item | Observed evidence |
+| --- | --- |
+| OS / target | `Fedora Linux 45 (Workstation Edition)`, kernel `7.3.11-300.fc45.x86_64`, Rust host `x86_64-unknown-linux-gnu`. |
+| Session | Physical graphical login on seat0/tty2, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=KDE`, `XDG_SESSION_DESKTOP=plasma`, `DESKTOP_SESSION=plasma`, `KDE_SESSION_VERSION=6`, `WAYLAND_DISPLAY=wayland-1`; KWin and Plasma `6.8.4`. `gsettings get org.gnome.desktop.session session-name` returned `'gnome'` (GNOME setting; live session is KDE). |
+| Display | `kscreen-doctor -o`: DP-1 and DP-3 enabled, each `2560x1440@59.95`, scale 1; both advertise `1920x1080@60.00`. Reference geometry still needs establishing in F3. |
+| Portal | `xdg-desktop-portal` 1.22.2, KDE backend 6.8.4, GTK 1.15.3, GNOME 51.0; matching executables under `/usr/libexec/xdg-desktop-portal*`, `gnome-portals.conf` and `kde-portals.conf` under `/usr/share/xdg-desktop-portal/`. KDE config has `default=kde`; KDE backend advertises `org.freedesktop.impl.portal.ScreenCast`. |
+| Portal API | `gdbus` property calls on `org.freedesktop.portal.ScreenCast` returned `version=(<uint32 6>,)` and `AvailableSourceTypes=(<uint32 7>,)` (monitor, window, virtual). Portal grant and capture remain pending. |
+| Services | `systemctl --user is-active pipewire pipewire-pulse wireplumber xdg-desktop-portal plasma-xdg-desktop-portal-kde`: all `active`. |
+| Audio stack | PipeWire compiled and linked 1.6.12, WirePlumber compiled and linked 0.5.19. `pactl info`: `Server Name: PulseAudio (on PipeWire 1.6.12)`, `Server Version: 15.0.0`, default sample specification `float32le 2ch 48000Hz`. |
+| Headset | USB ALSA HyperX Cloud Flight 2 Wireless, default source and sink both present; mic mono 48 kHz, output stereo 48 kHz. See node snapshot below. |
+| Other audio devices | ALSA cards `Wireless` (HyperX), `Webcam` (NexiGo N960E FHD Webcam), `PCH` (HDA Intel PCH), `NVidia` (HDA NVidia). WP also lists AD103 High Definition Audio Controller and Built-in Audio; no active local sinks/sources from those cards in this snapshot. Two RAOP sinks/monitors present. |
+| Camera | `wpctl status` lists NexiGo N960E FHD Webcam (V4L2) as video source; device listed only. |
+| GPU | `nvidia-smi --query-gpu=name,driver_version,pci.bus_id --format=csv`: `NVIDIA GeForce RTX 4080 SUPER, 620.85.02, 00000000:01:00.0`; 16376 MiB VRAM, display on, CUDA UMD 13.5. DRM `card0` and `renderD128` both map to `pci-0000:01:00.0`. |
+| FFmpeg | `ffmpeg version 9.0.3`; encoder list includes `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `h264_vaapi`, `hevc_vaapi`, `av1_vaapi`, `mjpeg_vaapi`, `mpeg2_vaapi`, `vp8_vaapi`, `vp9_vaapi`. Advertised encoders only; runtime attribution pending. |
+| VAAPI | `/usr/bin/vainfo` (`libva-utils` 2.24.0) present; `VA-API version 1.24.0`; driver lookup tried `nvidia_drv_video.so` under `/usr/lib64/dri-nonfree`, `dri-freeworld`, `dri`; `va_openDriver() returns -1`, `vaInitialize failed with error code -1 (unknown libva error),exit`. No encode profile established. NVENC remains a candidate. |
+| Development packages | Installed: `webkit2gtk4.1-devel` 2.54.5, `pipewire-devel` 1.6.12, `alsa-lib-devel` 1.2.16.1, `openssl-devel` 4.0.4, `gcc`/`gcc-c++` 16.2.1, `cmake` 4.3.0, `pkgconf-pkg-config` 2.5.1. Missing: `librsvg2-devel`, `opus-devel`. No sudo or package installation attempted. |
+| Toolchain | Rust/Cargo 1.100.1 (repo pinned), Node 22.23.4, npm 10.9.9, system OpenSSL 4.0.4; pre-existing GNOME Flatpak runtime OpenSSL 3.5.9 available for S1 certificate script. |
+
+Audio node snapshot (`pw-dump`, `pactl list short sources/sinks`,
+`wpctl status`; redact personal endpoint names/addresses and USB serial):
+
+| ID | Node / class | Format and state |
+| --- | --- | --- |
+| 67 | `alsa_output.usb-HP__Inc_HyperX_Cloud_Flight_2_Wireless_<serial>-00.analog-stereo` / Audio/Sink (default) | `s24le 2ch 48000Hz RUNNING` |
+| 67 | same sink with `.monitor` suffix / Pulse monitor source | `s24le 2ch 48000Hz RUNNING` |
+| 68 | `alsa_input.usb-HP__Inc_HyperX_Cloud_Flight_2_Wireless_<serial>-00.mono-fallback` / Audio/Source (default) | `s16le 1ch 48000Hz SUSPENDED` |
+| 48, 49 | `raop_sink.<redacted>` / Audio/Sink and corresponding `.monitor` sources | `s16le 2ch 44100Hz SUSPENDED` |
+| 88 | `Hermes` / Stream/Output/Audio | Existing unrelated desktop stream linked to headset L/R. |
+
+The package inventory's `pkg-config --modversion opus alsa libpipewire-0.3
+webkit2gtk-4.1 librsvg-2.0` probe reported:
+
+```text
+Package opus was not found in the pkg-config search path.
+Perhaps you should add the directory containing `opus.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'opus' not found
+Package 'librsvg-2.0' not found
+```
+
+Corresponding Fedora development packages are `opus-devel` and
+`librsvg2-devel`. These are inventory findings; the native baseline build
+outcomes below establish whether they are needed by the tested targets.
+
+### F1 — Baseline build and relay smoke
+
+| Command (experiment directory) | Outcome / elapsed wall time |
+| --- | --- |
+| `cargo check --locked` | Exit 0, 17.60 s. No missing-library build errors. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0, 21.76 s, including embedded relay. |
+| `cargo build --release --locked` | Exit 0, 67.03 s. Verified executable `native-voice`, `native-video`, `moq-media-smoke`, `processing-probe`, `s7-cache`, `s7-peer`. Embedded relay was checked by Clippy; release build used the default package containing the native runners. The separate opt-in Tauri GUI build is deferred to F2. |
+| `npm ci` | Exit 0, 0.88 s, 37 packages added, 0 vulnerabilities reported. Node/npm versions differ from the Mac S1 host. |
+| `cargo install moq-relay --version 0.22.6 --locked --root "$PWD/bin"` | Exit 0, 62.30 s; `bin/bin/moq-relay --version` returned `moq-relay 0.22.6`. |
+
+S1's unmodified `generate-certs.sh` succeeded using `OPENSSL` pointing to
+the executable in the existing GNOME Flatpak platform 51 runtime
+(OpenSSL 3.5.9 linked to Fedora's OpenSSL 3 libraries). The default system
+OpenSSL 4.0.4 falls outside the script's 3.x version guard.
+
+At 09:45:33 PST, the standalone relay started with the existing
+`relay.toml`; `ss` confirmed only TCP and UDP `127.0.0.1:4443`.
+HTTPS certificate-hash health check using the generated leaf returned
+exit 0. `target/release/moq-media-smoke wt certs/localhost.pem` returned
+exit 0 and:
+
+```text
+PASS native transport=WebTransport protocol=moq-lite-07
+```
+
+Relay logs independently showed `session accepted transport=webtransport`
+with the anonymous root `spike`, and
+`negotiated version=moq-lite-07 transport=webtransport`.
+Both UDP socket buffers warned `wanted=8388608 granted=4194304` at bind.
+Keep this in mind for later load runs; no kernel setting was changed.
+SIGTERM drained all sessions and relay exited 0. All five generated cert
+files and the cert directory were removed. TCP/UDP listeners on 4443,
+4444 and 5179 were absent after shutdown. No system trust changes.
+
+F1 command logs are local, ignored files under
+`experiments/moq-media/logs/f1-*.log`. Lockfiles and the root workspace
+were unchanged. Baseline evidence above only establishes build/connection
+readiness; it does not resolve the outstanding Fedora reference cells.
+
+### Remaining Fedora reference proof (F2–F4)
+
+**F2 / G2 — native voice and processing (§5.2)**
+
+- [ ] Release Tauri GUI with physical headset mic and speaker, native↔browser
+  bidirectional join p95 ≤2 s, playout p95 ≤200 ms, ≤1% late/missing.
+- [ ] Device switch/hotplug with playout recovery ≤2 s without app restart.
+- [ ] Ten mute/PTT/activation cycles, no correlated voice after 200 ms of
+  closing the gate.
+- [ ] Repeatable acoustic or controlled fixture, on/off AEC and NS reductions
+  ≥6 dB each, AGC output spread reduction ≥6 dB for inputs 12 dB apart,
+  without clipping or muting near-end signal.
+- [ ] Metadata-only Tauri IPC evidence, Linux release process tree mean
+  CPU ≤1 core and peak RSS ≤450 MiB; retain GUI/device and timing logs.
+
+**F3 / G3 — Wayland display/window video (§5.3)**
+
+- [ ] KDE portal display and window picker consent, cancel/deny, revoke and
+  explicit re-consent/restart; capture/publish stop ≤1 s after revoke and
+  no automatic recapture.
+- [ ] PipeWire capture of actual 1920×1080 60 Hz display and window with
+  moving counter/chart; record effective geometry, rate and portal events.
+- [ ] VAAPI/NVIDIA hardware encode/decode attribution where available,
+  independent GPU/backend evidence and utilization.
+- [ ] Rust/Tauri native rendering for each mode, ≥57 distinct frames/s mean,
+  ≥55 in 95% of 1 s windows, ≤5% missing/late, p95 join ≤3 s and
+  input-to-display ≤300 ms.
+- [ ] Target 8 Mb/s with steady payload 5–10 Mb/s; each capture→publish and
+  subscribe→render path ≤2 cores mean and ≤750 MiB peak RSS.
+- [ ] Synthetic 1080p30 camera-shaped control at 4 Mb/s, ≥29 fps and p95
+  join ≤3 s; distinguish physical camera evidence if exercised.
+
+**F4 / G4 — Wayland game audio (§5.4)**
+
+- [ ] Existing PipeWire per-app selection of labeled game/test source,
+  separate unrelated app and mic signatures; record sanitized graph,
+  distinguish global-monitor diagnostic.
+- [ ] Selected stereo 48 kHz, payload 48–160 kb/s, p95 join ≤2 s,
+  playout ≤250 ms, ≤1% late/missing pulses.
+- [ ] Unrelated app and mic ≥40 dB below selected signal and individually
+  undetectable above calibrated noise threshold; no disabled-track
+  subscription payload after 1 s.
+- [ ] With G3 picture counter, absolute A/V skew p95 ≤80 ms; added publisher
+  mean CPU ≤0.5 core and peak RSS increase ≤100 MiB against video-only.
+- [ ] Stop/revoke capture ≤1 s following notification; process restart
+  reselects intended node only. Record node lifecycle, subscription and
+  isolation observations.

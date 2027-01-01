@@ -1,9 +1,9 @@
 import { render } from "@solidjs/web";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { api as browserApi, createWasmBridge, HttpError } from "./bridge/wasm";
-import { createTauriBridge, getBootstrapState, logout, nativeApi } from "./bridge/tauri";
+import { createTauriBridge, getBootstrapState, setInstance, clearInstance, login, register, logout, nativeApi } from "./bridge/tauri";
 
-import type { ActionKind, Category, Command, Conversation, CoreBridge, Message, Pane, ThreadPane, ViewState } from "./bridge/types";
+import type { ActionKind, AuthResult, BootstrapState, Category, Command, Conversation, CoreBridge, Message, Pane, ThreadPane, ViewState } from "./bridge/types";
 import "./style.css";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
@@ -44,6 +44,13 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   const bridge = props.bridge;
   const [linkFeedback, setLinkFeedback] = createSignal("");
   const [localFeedback, setLocalFeedback] = createSignal("");
+  const [reconnecting, setReconnecting] = createSignal(false);
+  async function reconnect() {
+    setReconnecting(true);
+    try { await bridge.reconnect(); }
+    catch { setLocalFeedback("Could not reconnect. Try again."); }
+    finally { setReconnecting(false); }
+  }
   const actions: ChatActions = {
     command: async payload => {
       const submitted = await bridge.command(payload);
@@ -67,6 +74,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
     <header class="app-header">
       <h1>Roomchord</h1>
       <p role="status">{view().error || (view().synchronized ? "Connected" : "Connecting…")}</p>
+      <button type="button" disabled={reconnecting()} onClick={reconnect}>Reconnect</button>
       <button type="button" onClick={props.signOut}>Sign out</button>
     </header>
     <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
@@ -723,23 +731,146 @@ function App() {
   </Show>;
 }
 
+function pastedInviteToken(input: string, instance: string): string {
+  const value = input.trim();
+  if (/^[A-Za-z0-9_-]+$/.test(value)) return value;
+  const url = new URL(value, instance);
+  if (url.origin !== instance || !url.pathname.startsWith("/invite/")) throw new Error("Invalid invitation for this instance.");
+  const token = decodeURIComponent(url.pathname.slice("/invite/".length));
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error("Invalid invitation.");
+  return token;
+}
+
+function nativeAuthError(result: AuthResult): string {
+  if (result.code === "missing_token") return "The server did not return a session. Try signing in again.";
+  if (result.code === "invalid_credentials") return "Invalid username or password.";
+  if (result.code && result.code !== "request_failed") return result.code.replaceAll("_", " ");
+  return "Authentication failed. Try again.";
+}
+
 function NativeApp() {
-  const [ready, setReady] = createSignal(false);
+  const [state, setState] = createSignal<BootstrapState>();
   const [status, setStatus] = createSignal("Checking session…");
-  const [ephemeral, setEphemeral] = createSignal(false);
-  function sessionLost() { setReady(false); setStatus("Sign in to continue"); }
-  void getBootstrapState().then(state => {
-    setEphemeral(state.ephemeral);
-    setReady(state.has_token);
-    setStatus(state.instance_url ? "Sign in to continue" : "No instance configured");
-  }).catch(() => setStatus("Could not load the desktop client."));
-  async function signOut() {
-    try { await logout(); sessionLost(); }
-    catch { setStatus("Could not sign out."); setReady(false); }
+  const [busy, setBusy] = createSignal(false);
+  const [mode, setMode] = createSignal<"login" | "signup" | "invite">("login");
+  const [ready, setReady] = createSignal(false);
+  async function bootstrap() {
+    setBusy(true);
+    try {
+      const next = await getBootstrapState();
+      setState(next);
+      setReady(next.has_token);
+      setStatus("");
+    } catch { setStatus("Could not load the desktop client."); }
+    finally { setBusy(false); }
   }
+  void bootstrap();
+
+  async function sessionLost() {
+    setReady(false);
+    setMode("login");
+    setStatus("Sign in to continue");
+    setBusy(true);
+    try { setState(await getBootstrapState()); }
+    catch { setStatus("Sign in to continue. Could not refresh session state."); }
+    finally { setBusy(false); }
+  }
+
+  async function signOut() {
+    if (busy()) return;
+    setBusy(true);
+    try { await logout(); await sessionLost(); }
+    catch {
+      await sessionLost();
+      setStatus("Could not confirm sign out with the server.");
+    } finally { setBusy(false); }
+  }
+
+  async function connectInstance(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy()) return;
+    const url = String(new FormData(event.currentTarget as HTMLFormElement).get("instance_url")).trim();
+    setBusy(true);
+    setStatus("");
+    try {
+      const next = await setInstance(url);
+      setState(next);
+      setReady(next.has_token);
+      setMode("login");
+    } catch { setStatus("Invalid instance URL or instance unreachable. Check the address and try again."); }
+    finally { setBusy(false); }
+  }
+
+  async function changeInstance() {
+    if (busy()) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      setState(await clearInstance());
+      setReady(false);
+      setMode("login");
+    } catch { setStatus("Could not clear the instance configuration."); }
+    finally { setBusy(false); }
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy()) return;
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    const credentials = { username: String(data.get("username")), password: String(data.get("password")) };
+    setBusy(true);
+    setStatus("");
+    try {
+      let result: AuthResult;
+      if (mode() === "login") result = await login(credentials);
+      else if (mode() === "signup") result = await register({ ...credentials, signup_code: String(data.get("signup_code")).trim() });
+      else {
+        let invite_token: string;
+        try { invite_token = pastedInviteToken(String(data.get("invite_token")), state()!.instance_url!); }
+        catch { setStatus("Invalid invitation for this instance."); return; }
+        result = await register({ ...credentials, invite_token });
+      }
+      if (!result.ok) { setStatus(nativeAuthError(result)); return; }
+      const next = await getBootstrapState();
+      setState(next);
+      setReady(next.has_token);
+      if (!next.has_token) setStatus("Could not load the session. Sign in again.");
+    } catch { setStatus("Authentication could not be completed. Try again."); }
+    finally { setBusy(false); }
+  }
+
   return <>
-    <Show when={ephemeral()}><p role="status">System keyring unavailable. Credentials are kept in memory only.</p></Show>
-    <Show when={ready()} fallback={<p role="status">{status()}</p>}>
+    <Show when={state()?.ephemeral}><p role="status">System keyring unavailable. Credentials are kept in memory only for this session.</p></Show>
+    <Show when={ready()} fallback={
+      <Show when={state()} fallback={<><p role="status">{status()}</p><button disabled={busy()} onClick={bootstrap}>Retry session check</button></>}>
+        <Show when={state()?.instance_url} fallback={
+          <section>
+            <h1>Connect to an instance</h1>
+            <form onSubmit={connectInstance}>
+              <label>Instance URL<input name="instance_url" type="url" placeholder="https://chat.example.com" required /></label>
+              <button disabled={busy()} type="submit">Connect</button>
+            </form>
+          </section>
+        }>
+          <section>
+            <h1>{mode() === "login" ? "Sign in" : "Register"}</h1>
+            <p>{state()?.instance_url}</p>
+            <button disabled={busy()} onClick={changeInstance}>Change instance</button>
+            <button disabled={busy()} onClick={() => { setMode("login"); setStatus(""); }}>Sign in</button>
+            <button disabled={busy()} onClick={() => { setMode("signup"); setStatus(""); }}>Register with signup code</button>
+            <button disabled={busy()} onClick={() => { setMode("invite"); setStatus(""); }}>Register with invitation</button>
+            <form onSubmit={submit}>
+              <label>Username<input name="username" required autocomplete="username" /></label>
+              <label>Password<input name="password" type="password" required autocomplete={mode() === "login" ? "current-password" : "new-password"} /></label>
+              <Show when={mode() === "signup"}><label>Signup code<input name="signup_code" required /></label></Show>
+              <Show when={mode() === "invite"}><label>Invitation URL or token<input name="invite_token" required /></label></Show>
+              <button disabled={busy()} type="submit">{mode() === "login" ? "Sign in" : "Register"}{state()?.ephemeral ? " (memory only)" : ""}</button>
+            </form>
+          </section>
+        </Show>
+        <p role="status">{status()}</p>
+      </Show>
+    }>
       <Chat createBridge={createBridge} initialTicket="" signOut={signOut} sessionLost={sessionLost} invite={() => null} dismiss={() => {}} />
     </Show>
   </>;

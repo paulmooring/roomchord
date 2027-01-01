@@ -1,6 +1,7 @@
 use crate::{
     config::{
-        Config, allow_insecure_loopback, load_config, normalize_instance_url, save_instance_url,
+        Config, allow_insecure_loopback, clear_instance_url, load_config, normalize_instance_url,
+        save_instance_url,
     },
     keyring::{TokenStore, available_store},
 };
@@ -169,6 +170,75 @@ pub async fn api(
     Ok(client
         .execute(request(&client, instance_url, method, path, token, body)?)
         .await?)
+}
+
+fn login_body(cmd: &Value) -> Result<Value> {
+    Ok(json!({
+        "username": cmd["username"].as_str().context("missing username")?,
+        "password": cmd["password"].as_str().context("missing password")?,
+        "device_label": cmd["device_label"].as_str().unwrap_or("Roomchord Desktop"),
+    }))
+}
+
+fn register_body(cmd: &Value) -> Result<Value> {
+    let mut body = login_body(cmd)?;
+    for field in ["signup_code", "invite_token"] {
+        if let Some(value) = cmd.get(field) {
+            body[field] = json!(value.as_str().context("invalid registration credential")?);
+        }
+    }
+    Ok(body)
+}
+
+fn auth_success_token(body: &Value) -> Option<String> {
+    body["token"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+}
+
+fn auth_error(status: u16, body: &Value) -> Value {
+    // Only expose known server codes, never arbitrary response content.
+    let code = body["code"]
+        .as_str()
+        .filter(|code| {
+            matches!(
+                *code,
+                "invalid_credentials"
+                    | "invalid_username"
+                    | "invalid_password"
+                    | "invalid_invite"
+                    | "invalid_code"
+                    | "username_taken"
+                    | "bad_request"
+                    | "ambiguous_credentials"
+                    | "forbidden"
+                    | "not_found"
+                    | "conflict"
+                    | "rate_limited"
+                    | "server_busy"
+                    | "internal_error"
+            )
+        })
+        .unwrap_or("request_failed");
+    json!({"ok": false, "status": status, "code": code})
+}
+
+fn finish_auth(
+    tokens: &mut dyn TokenStore,
+    url: &str,
+    ephemeral: bool,
+    status: u16,
+    body: &Value,
+) -> Result<Value> {
+    if !(200..300).contains(&status) {
+        return Ok(auth_error(status, body));
+    }
+    let Some(token) = auth_success_token(body) else {
+        return Ok(json!({"ok": false, "status": status, "code": "missing_token"}));
+    };
+    tokens.set(url, &token)?;
+    Ok(json!({"ok": true, "has_token": true, "ephemeral": ephemeral}))
 }
 
 pub struct Command {
@@ -358,6 +428,41 @@ impl Controller {
                 self.transport = FallbackTransport::new();
                 Ok(json!(true))
             }
+            Some("login" | "register") => {
+                let url = self
+                    .config
+                    .instance_url
+                    .as_deref()
+                    .context("instance not configured")?;
+                let (path, body) = if cmd["type"] == "login" {
+                    ("/api/v1/auth/login", login_body(&cmd)?)
+                } else {
+                    ("/api/v1/auth/register", register_body(&cmd)?)
+                };
+                let response = api(url, Method::POST, path, None, Some(&body)).await?;
+                let status = response.status().as_u16();
+                let body = response.json().await.unwrap_or(Value::Null);
+                let result = finish_auth(&mut *self.tokens, url, self.ephemeral, status, &body)?;
+                if result["ok"] == true {
+                    self.close().await;
+                    self.retry_at = None;
+                    self.client = BrowserClient::new();
+                    self.transport = FallbackTransport::new();
+                }
+                Ok(result)
+            }
+            Some("clear_instance") => {
+                self.close().await;
+                self.retry_at = None;
+                self.client = BrowserClient::new();
+                self.transport = FallbackTransport::new();
+                if let Some(url) = &self.config.instance_url {
+                    self.tokens.delete(url)?;
+                }
+                self.config = clear_instance_url()?;
+                (self.tokens, self.ephemeral) = available_store(None);
+                Ok(serde_json::to_value(self.bootstrap()?)?)
+            }
             Some("logout") => {
                 self.close().await;
                 self.retry_at = None;
@@ -408,6 +513,13 @@ impl Controller {
                 );
                 let response = api(url, method, path, Some(&token), cmd.get("body")).await?;
                 let status = response.status().as_u16();
+                if status == 401 {
+                    self.tokens.delete(url)?;
+                    self.close().await;
+                    self.retry_at = None;
+                    self.client = BrowserClient::new();
+                    self.transport = FallbackTransport::new();
+                }
                 let body = if status == 204 {
                     Value::Null
                 } else {
@@ -548,6 +660,72 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&frame).unwrap()["type"],
             "create_dm"
+        );
+    }
+
+    #[test]
+    fn auth_request_bodies_only_include_known_fields() {
+        let cmd = json!({"username":"ada","password":"password","signup_code":"code",
+            "device_label":"Laptop","token":"ignored","type":"register"});
+        assert_eq!(
+            login_body(&cmd).unwrap(),
+            json!({"username":"ada","password":"password","device_label":"Laptop"})
+        );
+        assert_eq!(
+            register_body(&cmd).unwrap(),
+            json!({"username":"ada","password":"password","device_label":"Laptop","signup_code":"code"})
+        );
+        assert_eq!(
+            register_body(&json!({"username":"ada","password":"password","invite_token":"invite"}))
+                .unwrap(),
+            json!({"username":"ada","password":"password","device_label":"Roomchord Desktop","invite_token":"invite"})
+        );
+        assert!(login_body(&json!({"username":"ada"})).is_err());
+        assert!(
+            register_body(&json!({"username":"ada","password":"password","invite_token":null}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn auth_success_stores_token_without_returning_it() {
+        let mut store = crate::keyring::EphemeralStore::default();
+        let url = "https://example.com";
+        let body = json!({"token":"secret","session":{}});
+        assert_eq!(auth_success_token(&body).as_deref(), Some("secret"));
+        assert_eq!(
+            finish_auth(&mut store, url, true, 200, &body).unwrap(),
+            json!({"ok":true,"has_token":true,"ephemeral":true})
+        );
+        assert_eq!(store.get(url).unwrap().as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn auth_failures_store_nothing() {
+        let mut store = crate::keyring::EphemeralStore::default();
+        let url = "https://example.com";
+        for body in [json!({}), json!({"token":null}), json!({"token":""})] {
+            assert_eq!(
+                finish_auth(&mut store, url, true, 200, &body).unwrap(),
+                json!({"ok":false,"status":200,"code":"missing_token"})
+            );
+            assert_eq!(store.get(url).unwrap(), None);
+        }
+        assert_eq!(
+            finish_auth(
+                &mut store,
+                url,
+                true,
+                401,
+                &json!({"token":"secret","code":"invalid_credentials"})
+            )
+            .unwrap(),
+            json!({"ok":false,"status":401,"code":"invalid_credentials"})
+        );
+        assert_eq!(store.get(url).unwrap(), None);
+        assert_eq!(
+            auth_error(500, &json!({"code":"secret"})),
+            json!({"ok":false,"status":500,"code":"request_failed"})
         );
     }
 

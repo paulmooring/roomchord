@@ -1,12 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ActionKind, CommandPayload, CoreBridge, ViewListener, ViewState } from "./types";
+import type { ActionKind, AuthResult, BootstrapState, CommandPayload, CoreBridge, LoginCredentials, RegisterCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
 import { HttpError } from "./wasm";
 
-export type BootstrapState = { instance_url: string | null; has_token: boolean; ephemeral: boolean };
-
 export function getBootstrapState(): Promise<BootstrapState> {
-  return invoke("get_bootstrap_state");
+  return dispatch({ type: "bootstrap" });
 }
 
 // Tauri invocations are asynchronous; keep the user's intent order across
@@ -16,6 +14,22 @@ function dispatch<T>(cmd: CommandPayload): Promise<T> {
   const result = commandQueue.then(() => invoke<T>("core_command", { cmd }));
   commandQueue = result.catch(() => {});
   return result;
+}
+
+export function setInstance(url: string): Promise<BootstrapState> {
+  return dispatch({ type: "set_instance", instance_url: url });
+}
+
+export function clearInstance(): Promise<BootstrapState> {
+  return dispatch({ type: "clear_instance" });
+}
+
+export function login(creds: LoginCredentials): Promise<AuthResult> {
+  return dispatch({ ...creds, type: "login" });
+}
+
+export function register(creds: RegisterCredentials): Promise<AuthResult> {
+  return dispatch({ ...creds, type: "register" });
 }
 
 export function logout(): Promise<boolean> {
@@ -35,6 +49,7 @@ export function createTauriBridge(): CoreBridge {
   const unlisten: UnlistenFn[] = [];
   let stopped = false;
   let latest: ViewState | undefined;
+  let onSessionLost: SessionLostListener;
 
   function retain(cleanup: UnlistenFn) {
     if (stopped) cleanup();
@@ -52,6 +67,7 @@ export function createTauriBridge(): CoreBridge {
 
   return {
     async connect(_ticket, sessionLost) {
+      onSessionLost = sessionLost;
       try {
         retain(await listen<string>("core:view_updated", ({ payload }) => {
           if (stopped) return;
@@ -66,6 +82,11 @@ export function createTauriBridge(): CoreBridge {
         for (const cleanup of unlisten.splice(0)) cleanup();
         throw error;
       }
+    },
+    async reconnect() {
+      if (stopped) return;
+      const state = await dispatch<BootstrapState>({ type: "reconnect" });
+      if (!stopped && !state.has_token) onSessionLost();
     },
     disconnect() {
       if (stopped) return;

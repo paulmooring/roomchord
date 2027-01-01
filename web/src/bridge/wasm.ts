@@ -1,5 +1,5 @@
 import type { BrowserClient } from "../generated/chat_core.js";
-import type { ActionKind, CoreBridge, SessionLostListener, ViewListener, ViewState } from "./types";
+import type { ActionKind, AuthResult, BootstrapState, CoreBridge, LoginCredentials, RegisterCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
 
 let loadedCore: Promise<typeof import("../generated/chat_core.js")> | undefined;
 
@@ -25,6 +25,34 @@ export async function api<T = unknown>(path: string, method = "GET", body?: unkn
     throw new HttpError(response.status, error.code ?? "");
   }
   return response.status === 204 ? undefined as T : response.json();
+}
+
+export async function getBootstrapState(): Promise<BootstrapState> {
+  // The browser App checks its cookie session by fetching its initial ticket.
+  return { instance_url: location.origin, has_token: true, ephemeral: false };
+}
+
+export async function setInstance(url: string): Promise<BootstrapState> {
+  if (new URL(url).origin !== location.origin) throw new Error("Browser clients use their own instance");
+  return getBootstrapState();
+}
+
+async function authenticate(path: string, creds: LoginCredentials | RegisterCredentials): Promise<AuthResult> {
+  try {
+    await api(path, "POST", { device_label: "Browser", ...creds });
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof HttpError) return { ok: false, status: error.status, code: error.code };
+    throw error;
+  }
+}
+
+export function login(creds: LoginCredentials): Promise<AuthResult> {
+  return authenticate("/api/v1/auth/login", creds);
+}
+
+export function register(creds: RegisterCredentials): Promise<AuthResult> {
+  return authenticate("/api/v1/auth/register", creds);
 }
 
 const FRAME_CAP = 512 * 1024;
@@ -228,6 +256,7 @@ export function createWasmBridge(): CoreBridge {
   let stopped = false;
   const controller = new AbortController();
   let retryDelay = 500;
+  let cycle = 0;
   let initialTicket = "";
   let core: BrowserClient;
   let timer: number | undefined;
@@ -249,17 +278,20 @@ export function createWasmBridge(): CoreBridge {
   }
 
   async function connectTransport() {
+    const currentCycle = cycle;
+    const active = () => !stopped && currentCycle === cycle;
+    if (!active()) return;
     try {
       let ticket = initialTicket;
       initialTicket = "";
       if (!ticket) {
         try { ticket = (await api<{ticket: string}>("/api/v1/auth/connect-ticket", "POST", undefined, controller.signal)).ticket; }
         catch (error) {
-          if (error instanceof HttpError && error.status === 401) { sessionLost(); return; }
+          if (error instanceof HttpError && error.status === 401) { if (active()) sessionLost(); return; }
           throw error;
         }
       }
-      if (stopped) return;
+      if (!active()) return;
       const url = new URL("/chat", location.href);
 
       async function establish(useWt: boolean) {
@@ -284,13 +316,13 @@ export function createWasmBridge(): CoreBridge {
         connecting = connection;
         try {
           await withDeadline(opened.ready, useWt ? 3000 : 10000);
-          if (stopped || connecting !== connection) { connection.close(); return; }
+          if (!active() || connecting !== connection) { connection.close(); return; }
           if (connection.closed) throw new Error("Transport closed during establishment");
           connecting = undefined;
           socket = connection;
           handOff(connection, core.open(ticket));
         } catch (error) {
-          connecting = undefined;
+          if (connecting === connection) connecting = undefined;
           connection.close();
           throw error;
         }
@@ -302,7 +334,7 @@ export function createWasmBridge(): CoreBridge {
           await establish(true);
           return;
         } catch (error) {
-          if (stopped) return;
+          if (!active()) return;
           // Browsers can obscure QUIC certificate errors. HTTPS ticket fetch
           // and WSS each enforce browser TLS verification independently.
           if (error instanceof DOMException && error.name === "SecurityError") throw error;
@@ -311,7 +343,7 @@ export function createWasmBridge(): CoreBridge {
       }
       await establish(false);
     } catch {
-      if (!stopped) scheduleReconnect();
+      if (active()) scheduleReconnect();
     }
   }
 
@@ -398,6 +430,23 @@ export function createWasmBridge(): CoreBridge {
       if (stopped) return;
       void connectTransport();
       timer = window.setInterval(tick, 250);
+    },
+    async reconnect() {
+      if (stopped || !core) return;
+      cycle++;
+      clearTimeout(retry);
+      const previous = socket;
+      socket = undefined;
+      const pending = connecting;
+      connecting = undefined;
+      previous?.close();
+      pending?.close();
+      core.disconnected();
+      wtCooldownUntil = 0;
+      retryDelay = 500;
+      initialTicket = "";
+      refresh();
+      await connectTransport();
     },
     disconnect,
     subscribe(listener) {

@@ -89,6 +89,14 @@ fn save(path: &Path, raw: &str) -> Result<Config> {
     let config = Config {
         instance_url: Some(normalize_instance_url(raw, allow_insecure_loopback())?),
     };
+    write_config(path, config)
+}
+
+pub fn clear_instance_url() -> Result<Config> {
+    write_config(&path()?, Config::default())
+}
+
+fn write_config(path: &Path, config: Config) -> Result<Config> {
     let parent = path.parent().context("missing config directory")?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -147,6 +155,8 @@ mod tests {
             load(&path).unwrap().instance_url.as_deref(),
             Some("https://example.com")
         );
+        write_config(&path, Config::default()).unwrap();
+        assert!(load(&path).unwrap().instance_url.is_none());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

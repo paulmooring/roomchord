@@ -64,11 +64,16 @@ export type Command = (payload: CommandPayload) => boolean | Promise<boolean>;
 
 export type ViewListener = (view: ViewState) => void;
 export type SessionLostListener = () => void;
+export type BootstrapState = { instance_url: string | null; has_token: boolean; ephemeral: boolean };
+export type LoginCredentials = { username: string; password: string; device_label?: string };
+export type RegisterCredentials = LoginCredentials & { signup_code?: string; invite_token?: string };
+export type AuthResult = { ok: boolean; status?: number; code?: string; has_token?: boolean; ephemeral?: boolean };
 
 /** One chat session. Create a new bridge after disconnecting. */
 export interface CoreBridge {
   connect(ticket: string, sessionLost: SessionLostListener): Promise<void>;
   disconnect(): void;
+  reconnect(): Promise<void>;
   subscribe(listener: ViewListener): () => void;
   command: Command;
   action(kind: ActionKind, target?: string, enabled?: boolean): void;

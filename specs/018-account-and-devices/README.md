@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -25,9 +25,9 @@ A member can identify the active instance, recover a password using an operator 
 
 ## Acceptance
 
-- [ ] Use a browser and two desktop sessions. Revoke each class of remote device and verify that another account’s sessions are never exposed or mutable.
-- [ ] Verify reset with valid, expired and reused codes, simultaneous login and stale cached credentials. The old password and sessions cease working.
-- [ ] Simulate interrupted logout, keyring failures and lost authorization during list refresh. No secrets appear in IPC responses, rendered diagnostics, logs or config.
-- [ ] Test native command validation, redaction and cross-instance isolation with fake stores before running disposable HTTPS end-to-end checks.
+- [x] Use a browser and two desktop sessions. Revoke each class of remote device and verify that another account’s sessions are never exposed or mutable.
+- [x] Verify reset with valid, expired and reused codes, simultaneous login and stale cached credentials. The old password and sessions cease working.
+- [x] Simulate interrupted logout, keyring failures and lost authorization during list refresh. No secrets appear in IPC responses, rendered diagnostics, logs or config.
+- [x] Test native command validation, redaction and cross-instance isolation with fake stores before running disposable HTTPS end-to-end checks.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).

@@ -70,8 +70,10 @@ try {
   const duplicate = nav.locator(".nav-item").filter({ hasText: "# duplicate" });
   const pane = page.locator(".conversation-slot");
   await page.goto(origin);
-  await page.getByText("Ada Chen", { exact: true }).waitFor();
+  await button("Account settings").click();
+  await page.getByRole("dialog", { name: "Account settings" }).getByText("Ada Chen", { exact: true }).waitFor();
   assert.equal(await page.locator(".instance-origin").textContent(), "https://workspace.example.invalid");
+  await button("Back to conversations").click();
   assert.equal(await duplicate.count(), 2);
   assert.equal(await rows.count(), 244);
   assert.equal(await duplicate.first().getAttribute("aria-current"), "page");
@@ -134,7 +136,7 @@ try {
   // A long scrollable navigator must keep the account controls outside its scroll area.
   assert(await nav.evaluate(el => el.scrollHeight > el.clientHeight));
   await nav.locator(".nav-item").filter({ hasText: "Kai" }).scrollIntoViewIfNeeded();
-  assert(await button("Sign out").isVisible());
+  assert(await button("Account settings").isVisible());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.evaluate(() => window.pickPane("first"));
@@ -193,7 +195,7 @@ try {
   await drawer.getByRole("button", { name: "Close navigation" }).click();
   await page.evaluate(() => window.onlyDMs());
   await page.getByRole("heading", { name: "Community lobby" }).waitFor();
-  assert.equal(await page.locator(".account-context strong").textContent(), "Account");
+  assert.match(await button("Account settings").textContent(), /^Account/);
   await button("Open navigation").click();
   await drawer.waitFor();
   await drawer.locator(".nav-item").filter({ hasText: "Kai" }).click();

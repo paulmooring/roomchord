@@ -11,13 +11,14 @@ use anyhow::{Context, Result, ensure};
 use chat_core::BrowserClient;
 use client_transport::{fallback::FallbackTransport, session::TransportSession};
 use reqwest::{Client, Method, Request, Url};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::{
     sync::{mpsc, oneshot},
     time::{MissedTickBehavior, interval, timeout},
 };
+use uuid::Uuid;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_JSON_BODY_BYTES: usize = 1024 * 1024;
@@ -197,6 +198,35 @@ fn login_body(cmd: &Value) -> Result<Value> {
         "password": cmd["password"].as_str().context("missing password")?,
         "device_label": cmd["device_label"].as_str().unwrap_or("Squelch Desktop"),
     }))
+}
+
+#[derive(Deserialize, Serialize)]
+struct DeviceSession {
+    id: Uuid,
+    device_label: Option<String>,
+    created_at: Option<String>,
+    last_used_at: Option<String>,
+    expires_at: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DeviceSessions {
+    current_session_id: Uuid,
+    sessions: Vec<DeviceSession>,
+}
+
+fn reset_body(cmd: &Value) -> Result<Value> {
+    Ok(json!({
+        "username": cmd["username"].as_str().context("missing username")?,
+        "code": cmd["code"].as_str().context("missing code")?,
+        "new_password": cmd["new_password"].as_str().context("missing new password")?,
+    }))
+}
+
+async fn sanitized_auth_error(response: reqwest::Response) -> Result<Value> {
+    let status = response.status().as_u16();
+    let body = serde_json::from_slice(&read_json_body(response).await?).unwrap_or(Value::Null);
+    Ok(auth_error(status, &body))
 }
 
 fn register_body(cmd: &Value) -> Result<Value> {
@@ -581,6 +611,77 @@ impl Controller {
                 }
                 Ok(result)
             }
+            Some("list_sessions" | "revoke_session") => {
+                let url = bound_origin(self.config.instance_url.as_deref(), &cmd)?.to_owned();
+                let target = if cmd["type"] == "revoke_session" {
+                    Some(Uuid::parse_str(
+                        cmd["session_id"].as_str().context("missing session ID")?,
+                    )?)
+                } else {
+                    None
+                };
+                let Some(token) = self.current_token() else {
+                    self.reset_session().await;
+                    return Ok(json!({"ok":false,"status":401,"code":"invalid_credentials"}));
+                };
+                let response = api(
+                    &url,
+                    Method::GET,
+                    "/api/v1/auth/sessions",
+                    Some(&token),
+                    None,
+                )
+                .await?;
+                let status = response.status().as_u16();
+                if status == 401 {
+                    self.clear_token();
+                    self.reset_session().await;
+                }
+                if !response.status().is_success() {
+                    return sanitized_auth_error(response).await;
+                }
+                let sessions: DeviceSessions =
+                    serde_json::from_slice(&read_json_body(response).await?)?;
+                let Some(target) = target else {
+                    return Ok(json!({"ok":true,"devices":sessions}));
+                };
+                if target == sessions.current_session_id {
+                    return Ok(json!({"ok":false,"status":409,"code":"current_session"}));
+                }
+                if !sessions.sessions.iter().any(|session| session.id == target) {
+                    return Ok(json!({"ok":false,"status":404,"code":"not_found"}));
+                }
+                let response = api(
+                    &url,
+                    Method::DELETE,
+                    &format!("/api/v1/auth/sessions/{target}"),
+                    Some(&token),
+                    None,
+                )
+                .await?;
+                if response.status().as_u16() == 401 {
+                    self.clear_token();
+                    self.reset_session().await;
+                }
+                if response.status().is_success() {
+                    Ok(json!({"ok":true}))
+                } else {
+                    sanitized_auth_error(response).await
+                }
+            }
+            Some("reset_password") => {
+                let url = bound_origin(self.config.instance_url.as_deref(), &cmd)?.to_owned();
+                let body = reset_body(&cmd)?;
+                let response =
+                    api(&url, Method::POST, "/api/v1/auth/reset", None, Some(&body)).await?;
+                if response.status().is_success() {
+                    self.reset_session().await;
+                    let local_cleared = self.clear_token();
+                    Ok(json!({"ok":true,"local_cleared":local_cleared}))
+                } else {
+                    sanitized_auth_error(response).await
+                }
+            }
             Some("accept_invitation") => {
                 let url = bound_origin(self.config.instance_url.as_deref(), &cmd)?.to_owned();
                 let invite = invite_token(&cmd)?;
@@ -707,7 +808,14 @@ impl Controller {
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break };
+                    let device_auth = matches!(command.cmd["type"].as_str(), Some("list_sessions" | "revoke_session"));
                     let result = self.command(command.cmd).await.map_err(|error| transport_issue(&error).to_owned());
+                    // The view that initiated the request may have been closed while
+                    // HTTP was in flight. Session loss belongs to the controller,
+                    // even if the caller discards the now-stale result.
+                    if device_auth && result.as_ref().is_ok_and(|result| result["status"] == 401) {
+                        emit("core:session_lost", String::new());
+                    }
                     let _ = command.reply.send(result);
                 }
                 frame = async { self.session.as_mut().unwrap().recv_json().await }, if self.session.is_some() => {
@@ -857,6 +965,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_commands_validate_origin_and_ids_before_network() {
+        let origin = "https://one.example";
+        let mut tokens = EphemeralStore::default();
+        tokens.set(origin, "private-test-token").unwrap();
+        let mut controller = Controller::with_store(
+            Config {
+                instance_url: Some(origin.into()),
+            },
+            Box::new(tokens),
+            false,
+        );
+        for kind in ["list_sessions", "revoke_session", "reset_password"] {
+            let error = controller
+                .command(json!({"type":kind,"expected_origin":"https://two.example"}))
+                .await
+                .unwrap_err();
+            assert_eq!(transport_issue(&error), "instance_changed");
+        }
+        assert!(controller.command(json!({"type":"revoke_session","expected_origin":origin,"session_id":"../auth/logout"})).await.is_err());
+        assert_eq!(
+            controller.current_token().as_deref(),
+            Some("private-test-token")
+        );
+        let body = reset_body(&json!({"username":"tester","code":"test-code","new_password":"test-password","token":"never-forward"})).unwrap();
+        assert_eq!(
+            body,
+            json!({"username":"tester","code":"test-code","new_password":"test-password"})
+        );
+        for field in ["username", "code", "new_password"] {
+            let mut bad = body.clone();
+            bad[field] = Value::Null;
+            assert!(reset_body(&bad).is_err());
+        }
+        assert!(
+            controller
+                .command(json!({"type":"api","method":"GET","path":"/api/v1/auth/sessions"}))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn device_auth_loss_is_emitted_even_when_reply_is_discarded() {
+        let origin = "https://one.example";
+        let controller = Controller::with_store(
+            Config {
+                instance_url: Some(origin.into()),
+            },
+            Box::new(EphemeralStore::default()),
+            false,
+        );
+        let (sender, receiver) = mpsc::channel(1);
+        let (emit, mut events) = mpsc::unbounded_channel();
+        let task = tokio::spawn(controller.run(receiver, move |name, _| {
+            let _ = emit.send(name.to_owned());
+        }));
+        let (reply, discarded) = oneshot::channel();
+        drop(discarded);
+        sender
+            .send(Command {
+                cmd: json!({"type":"list_sessions","expected_origin":origin}),
+                reply,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(1), events.recv())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("core:session_lost")
+        );
+        drop(sender);
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn device_response_redacts_unapproved_fields() {
+        let id = "00000000-0000-7000-8000-000000000001";
+        let value = json!({"current_session_id":id,"token":"hidden","sessions":[{"id":id,"device_label":"Desktop","last_used_at":"2027-01-01","token_hash":"hidden","account_id":"hidden","current":false}]});
+        let result: DeviceSessions = serde_json::from_value(value).unwrap();
+        let projected = serde_json::to_value(result).unwrap();
+        assert_eq!(
+            projected,
+            json!({"current_session_id":id,"sessions":[{"id":id,"device_label":"Desktop","created_at":null,"last_used_at":"2027-01-01","expires_at":null}]})
+        );
+        assert!(
+            serde_json::from_value::<DeviceSessions>(
+                json!({"current_session_id":"bad","sessions":[]})
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn offline_startup_retains_saved_credential_for_retry() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
@@ -875,6 +1078,127 @@ mod tests {
         assert_eq!(controller.connection_issue, Some("unreachable"));
         assert!(controller.retry_at.is_some());
         assert!(controller.bootstrap().unwrap().has_token);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable HTTPS owner and concurrent spec018-account-browser.mjs"]
+    async fn device_security_live() {
+        async fn call(sender: &mpsc::Sender<Command>, cmd: Value) -> Value {
+            let (reply, result) = oneshot::channel();
+            sender.send(Command { cmd, reply }).await.unwrap();
+            timeout(Duration::from_secs(25), result)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        }
+        async fn event(events: &mut mpsc::UnboundedReceiver<(String, String)>, expected: &str) {
+            timeout(Duration::from_secs(90), async {
+                while let Some((name, payload)) = events.recv().await {
+                    if name == expected
+                        && (expected != "core:view_updated"
+                            || serde_json::from_str::<Value>(&payload).unwrap()["synchronized"]
+                                == true)
+                    {
+                        return;
+                    }
+                }
+                panic!("event stream ended");
+            })
+            .await
+            .expect("expected native session event");
+        }
+        let origin = std::env::var("SQUELCH_TEST_ORIGIN").unwrap();
+        let username = std::env::var("SQUELCH_TEST_OWNER").unwrap();
+        let password = std::env::var("SQUELCH_TEST_PASSWORD").unwrap();
+        let mut clients = Vec::new();
+        for label in ["Spec 018 Desktop A", "Spec 018 Desktop B"] {
+            let controller = Controller::with_store(
+                Config {
+                    instance_url: Some(origin.clone()),
+                },
+                Box::new(EphemeralStore::default()),
+                false,
+            );
+            let (sender, receiver) = mpsc::channel(8);
+            let (emit, events) = mpsc::unbounded_channel();
+            let task = tokio::spawn(controller.run(receiver, move |name, payload| {
+                let _ = emit.send((name.to_owned(), payload));
+            }));
+            let result = call(&sender, json!({"type":"login","expected_origin":origin,"username":username,"password":password,"device_label":label})).await;
+            assert_eq!(result["ok"], true);
+            assert!(result.get("token").is_none());
+            call(&sender, json!({"type":"connect"})).await;
+            clients.push((sender, events, task));
+        }
+        for (_, events, _) in &mut clients {
+            event(events, "core:view_updated").await;
+        }
+        // Browser revokes Desktop A. Observe the real transport event and local key removal.
+        event(&mut clients[0].1, "core:session_lost").await;
+        assert_eq!(
+            call(&clients[0].0, json!({"type":"bootstrap"})).await["has_token"],
+            false
+        );
+        let list = call(
+            &clients[1].0,
+            json!({"type":"list_sessions","expected_origin":origin}),
+        )
+        .await;
+        assert_eq!(list["ok"], true);
+        let devices = &list["devices"];
+        let sessions = devices["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert!(
+            !sessions
+                .iter()
+                .any(|row| row["device_label"] == "Spec 018 Desktop A")
+        );
+        let browser = sessions
+            .iter()
+            .find(|row| row["device_label"] == "Browser")
+            .expect("browser session");
+        let target = &browser["id"];
+        let current = &devices["current_session_id"];
+        assert_eq!(
+            call(
+                &clients[1].0,
+                json!({"type":"revoke_session","expected_origin":origin,"session_id":current})
+            )
+            .await["code"],
+            "current_session"
+        );
+        assert_eq!(
+            call(
+                &clients[1].0,
+                json!({"type":"revoke_session","expected_origin":origin,"session_id":target})
+            )
+            .await["ok"],
+            true
+        );
+        assert_eq!(
+            call(
+                &clients[1].0,
+                json!({"type":"revoke_session","expected_origin":origin,"session_id":target})
+            )
+            .await["status"],
+            404
+        );
+        assert_eq!(
+            call(&clients[1].0, json!({"type":"bootstrap"})).await["has_token"],
+            true
+        );
+        // The browser reset invalidates the remaining native session and local cached credentials.
+        event(&mut clients[1].1, "core:session_lost").await;
+        assert_eq!(
+            call(&clients[1].0, json!({"type":"bootstrap"})).await["has_token"],
+            false
+        );
+        assert_eq!(call(&clients[1].0, json!({"type":"login","expected_origin":origin,"username":username,"password":password})).await["code"], "invalid_credentials");
+        for (sender, _, task) in clients {
+            drop(sender);
+            task.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1052,6 +1376,42 @@ mod tests {
             assert!(ephemeral);
             assert_eq!(store.get(url).unwrap().as_deref(), Some(token));
         }
+    }
+
+    #[tokio::test]
+    async fn interrupted_logout_with_locked_credential_clears_active_store() {
+        struct UndeletableStore;
+        impl TokenStore for UndeletableStore {
+            fn get(&self, _: &str) -> Result<Option<String>> {
+                Ok(Some("private-test-token".into()))
+            }
+            fn set(&mut self, _: &str, _: &str) -> Result<()> {
+                anyhow::bail!("locked")
+            }
+            fn delete(&mut self, _: &str) -> Result<()> {
+                anyhow::bail!("locked")
+            }
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let mut controller = Controller::with_store(
+            Config {
+                instance_url: Some(origin),
+            },
+            Box::new(UndeletableStore),
+            false,
+        );
+        let result = controller.command(json!({"type":"logout"})).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"local_cleared":false,"server_revoked":false})
+        );
+        let bootstrap = controller.bootstrap().unwrap();
+        assert!(!bootstrap.has_token);
+        assert!(bootstrap.ephemeral);
+        assert!(controller.retry_at.is_none());
+        assert!(controller.session.is_none());
     }
 
     #[test]

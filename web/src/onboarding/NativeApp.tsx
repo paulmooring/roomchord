@@ -1,11 +1,11 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { Button, TextField, Notice } from "../components/primitives";
-import { acceptInvitation, clearInstance, getBootstrapState, login, logout, register, setInstance } from "../bridge/tauri";
+import { acceptInvitation, clearInstance, getBootstrapState, login, logout, register, resetPassword, setInstance } from "../bridge/tauri";
 import { HttpError } from "../bridge/wasm";
 import type { BootstrapState } from "../bridge/types";
 import { AuthFrame, AuthForm } from "./AuthFrame";
 import { parseDestination, invitationToken, type Destination } from "./destination";
-import { authError, onboardingError } from "./errors";
+import { authError, onboardingError, resetError } from "./errors";
 import type { AuthMode, ChatRenderer } from "./types";
 import styles from "./auth.module.css";
 
@@ -107,6 +107,21 @@ export function NativeApp(props: { chat: ChatRenderer }) {
     const instance = state()?.instance_url;
     if (!instance) return;
     const selected = mode();
+    if (selected === "reset") {
+      setStatus("Resetting password…");
+      void run(async current => {
+        const result = await resetPassword({
+          username: String(data.get("username")), code: String(data.get("code")), new_password: String(data.get("new_password")),
+        }, instance);
+        if (!current()) return;
+        if (!result.ok) { setStatus(result.status === 429 ? onboardingError("rate_limited") : resetError(result.code)); return; }
+        const next = await getBootstrapState();
+        if (!current()) return;
+        setState(next); setReady(false); clearIntent(); setMode("login");
+        setStatus("Password reset. Every device must sign in again." + (result.local_cleared === false ? " System keyring cleanup could not be confirmed." : ""));
+      });
+      return;
+    }
     const credentials = { username: String(data.get("username")), password: String(data.get("password")) };
     let token: string | undefined;
     try {

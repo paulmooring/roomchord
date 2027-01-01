@@ -11,6 +11,7 @@ client-transport = { path = "../../client-transport" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+uuid = { version = "1", features = ["serde"] }
 anyhow = "1"
 directories = "6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

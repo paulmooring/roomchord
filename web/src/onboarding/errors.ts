@@ -43,3 +43,12 @@ export function errorText(error: unknown) {
   }
   return "Request outcome uncertain. Check the current state before trying again.";
 }
+
+
+export function resetError(error: unknown): string {
+  const code = error instanceof HttpError ? error.code : typeof error === "string" ? error : "";
+  if (code === "invalid_code" || code === "invalid_username" || code === "not_found") {
+    return "Invalid or expired operator code. Ask your instance operator for a new code.";
+  }
+  return onboardingError(error);
+}

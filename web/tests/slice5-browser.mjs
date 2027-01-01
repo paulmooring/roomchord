@@ -311,7 +311,9 @@ try {
   const existingPassword = freshPassword();
   const existing = await page();
   await codeSignup(existing, existingName, existingPassword);
-  await button(existing, "Sign out").click();
+  await button(existing, "Account settings").click();
+  await button(existing.getByRole("dialog", {name:"Account settings"}), "Sign out").click();
+  await button(existing.getByRole("dialog", {name:"Sign out of this device?"}), "Sign out").click();
   await visible(button(existing, "Connect"));
   await existing.goto(await link(owner));
   await login(existing, existingName, existingPassword);
@@ -448,10 +450,14 @@ try {
   await hidden(owner.getByRole("checkbox", { name: "Approval required" }));
   await confirmAction(owner, button(owner, "Leave community"), "Leave community", "Leave community?");
   await visible(heading(owner, "Community lobby"));
-  await button(owner, "Sign out").click();
+  await button(owner, "Account settings").click();
+  await button(owner.getByRole("dialog", {name:"Account settings"}), "Sign out").click();
+  await button(owner.getByRole("dialog", {name:"Sign out of this device?"}), "Sign out").click();
   await visible(button(owner, "Connect"));
   await closeAdmin(immediate);
-  await button(immediate, "Sign out").click();
+  await button(immediate, "Account settings").click();
+  await button(immediate.getByRole("dialog", {name:"Account settings"}), "Sign out").click();
+  await button(immediate.getByRole("dialog", {name:"Sign out of this device?"}), "Sign out").click();
   await visible(button(immediate, "Connect"));
   await hidden(chat(immediate));
   await hidden(heading(immediate, "Members"));

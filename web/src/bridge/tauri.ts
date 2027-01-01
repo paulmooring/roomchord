@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ActionKind, AuthResult, BootstrapState, CommandPayload, CoreBridge, LoginCredentials, LogoutResult, RegisterCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
+import type { ActionKind, AuthResult, BootstrapState, CommandPayload, CoreBridge, LoginCredentials, LogoutResult, RegisterCredentials, DeviceSessions, ResetCredentials, SessionLostListener, ViewListener, ViewState } from "./types";
 import { HttpError } from "./wasm";
 
 export function getBootstrapState(): Promise<BootstrapState> {
@@ -45,6 +45,30 @@ export async function acceptInvitation(inviteToken: string, expectedOrigin: stri
   });
   if (response.status < 200 || response.status >= 300) throw new HttpError(response.status, response.body?.code ?? "");
   return response.body;
+}
+
+type DeviceResult = AuthResult & { devices?: DeviceSessions; local_cleared?: boolean };
+
+async function accountCommand(command: CommandPayload, signal?: AbortSignal): Promise<DeviceResult> {
+  signal?.throwIfAborted();
+  const result = await dispatch<DeviceResult>(command, signal);
+  signal?.throwIfAborted();
+  return result;
+}
+
+export async function listSessions(origin: string, signal?: AbortSignal): Promise<DeviceSessions> {
+  const result = await accountCommand({ type: "list_sessions", expected_origin: origin }, signal);
+  if (!result.ok || !result.devices) throw new HttpError(result.status ?? 500, result.code ?? "");
+  return result.devices;
+}
+
+export async function revokeSession(id: string, origin: string, signal?: AbortSignal): Promise<void> {
+  const result = await accountCommand({ type: "revoke_session", session_id: id, expected_origin: origin }, signal);
+  if (!result.ok) throw new HttpError(result.status ?? 500, result.code ?? "");
+}
+
+export function resetPassword(credentials: ResetCredentials, origin: string): Promise<DeviceResult> {
+  return accountCommand({ type: "reset_password", ...credentials, expected_origin: origin });
 }
 
 export async function nativeApi<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {

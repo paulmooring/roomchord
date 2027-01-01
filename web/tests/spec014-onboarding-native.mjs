@@ -111,6 +111,7 @@ try {
   await text("Invitation accepted; join request submitted.").waitFor();
   await page.getByRole("heading", { name: "Waiting for approval" }).waitFor();
   assert.equal(await page.evaluate(() => testCommands.filter(c => c.type === "accept_invitation").length), 1);
+  await button("Account settings").click();
   await button("Reconnect").click();
   assert.equal(await page.evaluate(() => testCommands.filter(c => c.type === "accept_invitation").length), 1);
   await page.evaluate(() => window.loseSession());
@@ -127,14 +128,16 @@ try {
   await page.getByLabel("Password").fill("test-only");
   await page.getByLabel("Signup code").fill("test-code");
   await button("Register (memory only)").click();
-  await button("Sign out").waitFor();
+  await button("Account settings").waitFor();
   assert.ok(await page.evaluate(() => testCommands.find(c => c.type === "register").has_signup));
   await page.evaluate(() => window.testAcceptDelay = 400);
   await button("Community settings").click();
   await page.getByLabel("Invitation URL or token").fill("manual-test-token");
   await button("Accept invitation").click();
   await button("Back to conversations").click();
-  await button("Sign out").click();
+  await button("Account settings").click();
+  await page.getByRole("dialog",{name:"Account settings"}).getByRole("button",{name:"Sign out",exact:true}).click();
+  await page.getByRole("dialog",{name:"Sign out of this device?"}).getByRole("button",{name:"Sign out",exact:true}).click();
   await text("Signed out locally. Server session revocation could not be confirmed.").waitFor();
   assert.equal(await text("Invitation accepted; join request submitted.").count(), 0);
   await button("Change instance").click();

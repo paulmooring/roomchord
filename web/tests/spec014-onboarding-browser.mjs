@@ -43,7 +43,9 @@ try {
   await page.getByRole("heading", { name: "Community lobby" }).waitFor();
   assert.ok(wasmRequests >= 2);
   assert.equal(ticketRequests, 1);
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.getByRole("button", { name: "Account settings", exact: true }).click();
+  await page.getByRole("dialog",{name:"Account settings"}).getByRole("button",{name:"Sign out",exact:true}).click();
+  await page.getByRole("dialog",{name:"Sign out of this device?"}).getByRole("button",{name:"Sign out",exact:true}).click();
   await page.getByText("Sign out could not be confirmed. Your browser session may still be active. Retry when connected.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "Community lobby" }).count(), 0);
   await page.getByRole("button", { name: "Retry sign out" }).click();

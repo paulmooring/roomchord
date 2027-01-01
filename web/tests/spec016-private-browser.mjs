@@ -93,6 +93,7 @@ try {
   await button(a,"Close thread").click();
   await row(a,"private parent one").getByTitle("First discussion").click();
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.value==="first draft");
+  await button(a,"Account settings").click();
   await button(a,"Reconnect").click();
   await visible(heading(a,"First discussion"));
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.value==="first draft");

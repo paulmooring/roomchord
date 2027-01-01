@@ -3,7 +3,7 @@ import { api, HttpError } from "../bridge/wasm";
 import { Button } from "../components/primitives";
 import { AuthFrame, AuthForm } from "./AuthFrame";
 import { InviteEntry } from "./InviteEntry";
-import { onboardingError } from "./errors";
+import { onboardingError, resetError } from "./errors";
 import type { AuthMode, ChatRenderer } from "./types";
 
 function invitePath(): string | null {
@@ -61,7 +61,11 @@ export function BrowserApp(props: { chat: ChatRenderer }) {
       try {
         await api("/api/v1/auth/logout", "POST");
         if (current()) { setLogoutFailed(false); setChecking(false); }
-      } catch { if (current()) setStatus("Sign out could not be confirmed. Your browser session may still be active. Retry when connected."); }
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof HttpError && error.status === 401) { setLogoutFailed(false); setChecking(false); }
+        else setStatus("Sign out could not be confirmed. Your browser session may still be active. Retry when connected.");
+      }
     });
   }
   function submit(event: SubmitEvent) {
@@ -72,6 +76,19 @@ export function BrowserApp(props: { chat: ChatRenderer }) {
     const selected = mode();
     if (selected === "invite" && (!valid() || !token())) return;
     for (const input of form.querySelectorAll<HTMLInputElement>('input[type="password"]')) input.value = "";
+    if (selected === "reset") {
+      setStatus("Resetting password…");
+      void run(async current => {
+        try {
+          await api("/api/v1/auth/reset", "POST", {
+            username: data.get("username"), code: data.get("code"), new_password: data.get("new_password"),
+          });
+          if (!current()) return;
+          ticket = ""; dismiss(); setStatus("Password reset. Every device must sign in again.");
+        } catch (error) { if (current()) setStatus(resetError(error)); }
+      });
+      return;
+    }
     const body = { username: data.get("username"), password: data.get("password"), device_label: "Browser",
       ...(selected === "invite" ? { invite_token: token() } : selected === "signup" ? { signup_code: data.get("signup_code") } : {}) };
     setStatus(selected === "login" ? "Signing in…" : "Creating account…");

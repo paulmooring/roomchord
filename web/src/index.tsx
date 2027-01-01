@@ -96,7 +96,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   };
 
   return <div class="chat-app">
-    <AccountStrip view={view} instance={props.instance} reconnecting={reconnecting} reconnect={reconnect} signOut={props.signOut} changeInstance={props.changeInstance} />
+    <AccountStrip view={view} instance={props.instance} reconnecting={reconnecting} reconnect={reconnect} signOut={props.signOut} changeInstance={props.changeInstance} sessionLost={props.sessionLost} />
     <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
     <Show when={linkFeedback()}><p role="status">{linkFeedback()}</p></Show>
     <Show when={localFeedback() || view().feedback}><p class="action-feedback" role="status">{localFeedback() || view().feedback}</p></Show>

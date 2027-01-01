@@ -93,3 +93,13 @@ export interface CoreBridge {
   sendMessage(id: string, body: string): boolean | Promise<boolean>;
   sendAgain(id: string, confirm: () => boolean): void;
 }
+
+export type DeviceSession = {
+  id: string;
+  device_label?: string | null;
+  created_at?: string | null;
+  last_used_at?: string | null;
+  expires_at?: string | null;
+};
+export type DeviceSessions = { current_session_id: string; sessions: DeviceSession[] };
+export type ResetCredentials = { username: string; code: string; new_password: string };

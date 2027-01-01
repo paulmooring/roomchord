@@ -64,6 +64,7 @@ try {
   await button(first,"# general").click();
   await first.waitForFunction(()=>document.querySelector("#message")?.value==="private draft retained");
   await first.waitForFunction(()=>{const row=document.querySelector('[data-seq="5"]');return row && Math.abs(row.getBoundingClientRect().top-document.querySelector(".timeline").getBoundingClientRect().top)<4});
+  await button(first,"Account settings").click();
   await button(first,"Reconnect").click();
   await first.waitForFunction(()=>{const row=document.querySelector('[data-seq="5"]');return row && document.querySelector("#message")?.value==="private draft retained" && Math.abs(row.getBoundingClientRect().top-document.querySelector(".timeline").getBoundingClientRect().top)<4});
   assert.equal(await first.locator(".message-row").count(),126);

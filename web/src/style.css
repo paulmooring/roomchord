@@ -294,3 +294,18 @@ main:has(.auth-screen) { max-width: none; margin: 0; padding: 0; }
   .admin-content { padding: .6rem; }
   .invite-forms { grid-template-columns: minmax(0,1fr); gap: .25rem; }
 }
+
+.account-panel.modal { width: min(calc(100% - 2rem), 46rem); padding: 0; overflow: hidden; }
+.account-panel[open] { display: flex; flex-direction: column; max-height: 90dvh; }
+.account-panel-header { padding: 1rem; border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: .5rem; flex: none; }
+.account-panel-header h2 { margin: 0; }
+.account-panel-content { overflow-y: auto; min-height: 0; padding: 1rem; }
+.account-card { padding: 1rem; background: var(--surface-raised); border: 1px solid var(--border); border-radius: .65rem; margin-bottom: .8rem; overflow-wrap: anywhere; }
+.account-card h3 { margin: 0; }
+.account-card header { flex-wrap: wrap; gap: .5rem; }
+.device-list { margin: .5rem 0 0; padding: 0; list-style: none; }
+.device-list li { border-top: 1px solid var(--border); padding: .75rem 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: .7rem; }
+.device-list .badge { margin-left: .5rem; }
+.device-list dl { display: grid; grid-template-columns: auto 1fr; gap: .2rem .7rem; margin: .5rem 0 0; font-size: .85rem; }
+.device-list dt { color: var(--muted); }
+.device-list dd { margin: 0; min-width: 0; }

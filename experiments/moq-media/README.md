@@ -244,3 +244,96 @@ Uncertainty is bounded using the sender/receiver audio clock offset ranges
 and the two maximum intersection half-widths. A failed calibration blocks
 clock alignment. An audio clock
 discontinuity can block a run even when all numbered pulses were received.
+
+## S3 native voice (Gate 2 host control)
+
+The independent workspace now includes `native-voice` (shared Rust runner
+and JSON-command CLI) and `processing-probe`. Native voice uses
+`moq-audio = 0.22.11`, `moq-mux = 0.22.11`, Hang 0.22.7 and the existing
+moq-net/moq-tokio 0.22.6. The audio producer accepts supplied PCM directly.
+The native detector observes decoded PCM at the decode callback; the browser
+detector observes the S2 digital playout callback. Both use the S2 numbered
+500 ms impulse fixture. Native Opus uses the upstream kodecs-opus software
+backend, 48 kHz mono, 32 kb/s, 20 ms packets, continuous synthetic input with
+the default Opus tuning. A source change updates the fixture amplitude and
+noise seed while retaining the encoder and session. Gate close calls upstream
+`Producer::discontinuity` and stops writing PCM until reopened.
+
+Run from this directory, with the S1 relay installed in `bin/bin/`, Chromium
+installed and npm dependencies available. Use fresh run IDs to avoid mixing
+samples in raw files.
+
+```sh
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --release --locked --bins
+target/release/processing-probe > results/s3-processing.json
+OPENSSL="$(brew --prefix openssl@3)/bin/openssl" ./generate-certs.sh
+bin/bin/moq-relay relay.toml > logs/s3-relay.log 2>&1 &
+relay_pid=$!
+trap 'kill "$relay_pid" 2>/dev/null || true; wait "$relay_pid" 2>/dev/null || true; rm -f certs/localhost.pem certs/localhost.key certs/wrong.pem certs/wrong.key certs/openssl.cnf; rmdir certs' EXIT
+VOICE_ID=s3-example node native-matrix.mjs browser
+VOICE_ID=s3-example node native-matrix.mjs native
+node summarize-native.mjs s3-example
+```
+
+Each row runs ten fresh joins, 30 seconds warmup plus 300 seconds steady, and
+a source switch followed by ten gate cycles. Repeat the rows with distinct
+IDs for independent steady repetitions (the full design calls for three).
+For a single diagnostic, set `VOICE_TRIAL=probe`, `join-1`, `steady`, or
+`cycles`. `VOICE_SECONDS` overrides steady duration for diagnostics only.
+Raw IPC metadata, browser measurements, process samples and errors are
+gitignored under `results/raw/<id>-<row>/`. The matrix samples native process
+trees via macOS `ps` at 1 Hz during steady intervals, taking differences of
+cumulative CPU time and peak summed RSS. 100% CPU is one logical core.
+Receive payload rates come from upstream decoder byte counters. Browser
+clock offset is bounded by minimum-RTT epoch pings, with audio clock ranges
+and native system-epoch alignment included in the aggregate. Native
+decode timing is a synthetic diagnostic, and actual hardware playout
+and acoustic latency remain Fedora work.
+
+For manual CLI use, the JSON config includes the exact remote peer allowlist
+(the other of A/B), loopback WT URL and scoped trust PEM. Run A and B with
+the same run name in two terminals:
+
+```sh
+target/release/native-voice '{"url":"https://127.0.0.1:4443","trust":"certs/localhost.pem","run":"manual","peer":"A"}'
+target/release/native-voice '{"url":"https://127.0.0.1:4443","trust":"certs/localhost.pem","run":"manual","peer":"B"}'
+```
+
+Type one JSON command per line on stdin. The supported command payloads are
+`{"command":"select","source":1}`, `{"command":"gate","open":false}`,
+`{"command":"gate","open":true}`, and `{"command":"stop"}`. EOF also stops
+the runner. Stdout carries metadata status (roughly 1.96 Hz): epoch times,
+transport/protocol, selected source, gate, current subscription’s cumulative received bytes and
+numbered pulse observations/confidences. Audio samples and encoded payloads
+remain within Rust. The digital processing probe uses the existing
+`moq_audio::aec::Processor` with NS/AGC toggles and render reference; its
+explicit Sonora adaptive-AGC diagnostic exercises the same locked processing
+dependency.
+
+### Opt-in Tauri harness
+
+The standalone `tauri-harness/` crate embeds the same runner. Build from
+the experiment directory (the target directory is shared solely to reuse
+the compile cache).
+
+```sh
+CARGO_TARGET_DIR="$PWD/target" cargo build --release --locked --manifest-path tauri-harness/Cargo.toml
+target/release/moq-voice-tauri
+```
+
+The page issues start, stop, source select and status invokes. Status
+polling waits 500 ms after each response; the response contains only
+transport/protocol, source, gate, byte count, running/error and call count.
+Run `VOICE_ID=s3-tauri-example node tauri-smoke.mjs` with the relay running to launch the release
+binary directly and record the actual metadata IPC trace for 12 seconds.
+Alternatively, set `MOQ_VOICE_SMOKE=1` to run the UI's start, select and stop commands
+automatically with the default `tauri-smoke` room, peer A. Start a CLI peer
+B in that room to exercise the media path and inspect stdout for the
+metadata-only IPC trace. Stop both binaries after the smoke.
+
+After stopping the relay, ensure ports 4443, 4444 and 5179 are clear, and
+delete `certs/`. The S3 self-signed leaf is pinned by Chromium and loaded
+as a scoped Rust trust PEM, so no login-keychain trust installation is
+needed. The S2 cleanup commands above verify that no test CA remains.

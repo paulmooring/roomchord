@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>MoQ Voice Spike</title>
+<style>body{font:16px system-ui;padding:24px}label{display:block;margin:12px 0}input{width:90%}button{margin-right:8px}pre{white-space:pre-wrap}</style>
+<h1>Synthetic voice</h1>
+<label>Relay <input id="url" value="https://127.0.0.1:4443"></label>
+<label>Trust PEM <input id="trust" value="certs/localhost.pem"></label>
+<label>Run <input id="run" value="tauri-smoke"></label>
+<label>Peer <select id="peer"><option>A</option><option>B</option></select></label>
+<label>Source <select id="source"><option value="0">Fixture 1</option><option value="1">Fixture 2</option></select></label>
+<button id="start">Start</button><button id="stop">Stop</button>
+<pre id="status"></pre><script src="main.js"></script>
+</html>

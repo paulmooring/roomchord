@@ -1,0 +1,3291 @@
+{
+  "contract": "Spec 009 §4, §5.2 Mac synthetic control",
+  "generatedAt": "2027-01-01T07:35:15.276Z",
+  "host": {
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91",
+    "cpu": "Apple M6",
+    "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  "pins": {
+    "moqAudio": "0.22.11",
+    "moqMux": "0.22.11",
+    "hang": "0.22.7",
+    "moqNet": "0.22.6",
+    "moqTokio": "0.22.6",
+    "moqRelay": "0.22.6",
+    "kodecsOpus": "0.2.1",
+    "sonora": "0.3.0",
+    "browser": "@moq/net 0.22.3, @moq/publish 0.22.2, @moq/watch 0.22.1"
+  },
+  "nativeFixtureSha256": "f43473caa8bf199e5a458f17fc7389589022ffe62fd20b4b41eb683c555c860e",
+  "processingFixtureSha256": "3e3fcb82a4808f9d941cfdf69526d6f1e2d5cb22c694221fdcda4347908085b9",
+  "chromiumVersion": "Google Chrome for Testing 161.0.8219.4",
+  "methods": {
+    "native": "generated PCM input schedule to upstream decode callback timestamp at detected onset frame; actual device playout blocked",
+    "browser": "S2 digital playout worklet with browser/host epoch calibration",
+    "resource": "ps cumulative CPU seconds differences and peak summed RSS at 1 Hz, no idle subtraction",
+    "payload": "receiver upstream decoder cumulative bytes / elapsed sample time"
+  },
+  "rows": [
+    {
+      "id": "s3-final",
+      "row": "browser",
+      "transportStatus": "PASS",
+      "ipc": [
+        {
+          "trial": "join-1",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9571612942684704,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.944091796875,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-2",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9609438957482561,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.690185546875,
+              "retryLogLines": 2,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-3",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9614707007708445,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.649169921875,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-4",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.961042004648378,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.747802734375,
+              "retryLogLines": 2,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-5",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.960113883765151,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 510.159912109375,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-6",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9609208955606159,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.72705078125,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-7",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.961442052580151,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.703125,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-8",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9608885084560923,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.781005859375,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-9",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.960599888040939,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.945068359375,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-10",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9607941695096027,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 3,
+              "minStatusIntervalMs": 509.755859375,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "steady",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 652,
+              "maxRate": 1.9607244847323033,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 652,
+              "minStatusIntervalMs": 507.15087890625,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "cycles",
+          "participants": [
+            {
+              "commands": 21,
+              "statusMessages": 71,
+              "maxRate": 1.9607698587546794,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 71,
+              "minStatusIntervalMs": 508.684814453125,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        }
+      ],
+      "environment": {
+        "id": "s3-final",
+        "row": "browser",
+        "started": "2027-01-01T07:20:08.069Z",
+        "commit": "f2ec4eb34d73194d5fc2b0684d8873f84fa427ee",
+        "node": "v26.15.1",
+        "platform": "darwin",
+        "arch": "arm64",
+        "fixtureSha256": "0f4f74c966067dfaa9a2cd34194e15be2b5f436962a642332900e73827bf68d7",
+        "trust": "scoped test PEM / WT leaf pin"
+      },
+      "joins": [
+        {
+          "from": "B-browser",
+          "to": "A-native",
+          "method": "decode callback onset",
+          "attempts": 10,
+          "joinMs": {
+            "n": 10,
+            "median": 581.56396484375,
+            "p95": 604.2177734375,
+            "max": 604.2177734375
+          },
+          "missing": 0,
+          "status": "PASS"
+        },
+        {
+          "from": "A-native",
+          "to": "B-browser",
+          "method": "S2 digital playout callback",
+          "attempts": 10,
+          "joinMs": {
+            "n": 10,
+            "median": 541.471923828125,
+            "p95": 855.145263671875,
+            "max": 855.145263671875
+          },
+          "missing": 0,
+          "status": "PASS"
+        }
+      ],
+      "joinTrials": [
+        {
+          "name": "join-1",
+          "seconds": 0,
+          "actualSeconds": 0.82754833984375,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 376.888916015625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 855.145263671875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9571612942684704
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-2",
+          "seconds": 0,
+          "actualSeconds": 1.02184765625,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 581.56396484375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 198.20458984375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9609438957482561
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-3",
+          "seconds": 0,
+          "actualSeconds": 1.02845849609375,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 568.967041015625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 169.1630859375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9614707007708445
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-4",
+          "seconds": 0,
+          "actualSeconds": 1.0248837890625,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 586.557861328125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 540.96435546875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.961042004648378
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-5",
+          "seconds": 0,
+          "actualSeconds": 1.028774169921875,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 604.2177734375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 603.096435546875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.960113883765151
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-6",
+          "seconds": 0,
+          "actualSeconds": 1.02319091796875,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 569.519775390625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 575.540771484375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9609208955606159
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-7",
+          "seconds": 0,
+          "actualSeconds": 1.029361083984375,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 584.753173828125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 539.8271484375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.961442052580151
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-8",
+          "seconds": 0,
+          "actualSeconds": 1.029806884765625,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 564.16796875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 541.471923828125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9608885084560923
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-9",
+          "seconds": 0,
+          "actualSeconds": 1.028021240234375,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 599.198974609375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 573.0849609375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.960599888040939
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-10",
+          "seconds": 0,
+          "actualSeconds": 1.02523095703125,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 587.801025390625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 546.72216796875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                null,
+                null
+              ],
+              "roundTripBound": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "offset": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 3,
+              "maxRate": 1.9607941695096027
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        }
+      ],
+      "steady": [
+        {
+          "name": "steady",
+          "seconds": 300,
+          "actualSeconds": 331.99866552734375,
+          "directions": [
+            {
+              "from": "B-browser",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 585.171875,
+              "latencyMs": {
+                "n": 600,
+                "median": 41.404296875,
+                "p95": 44.56201171875,
+                "max": 123.880615234375
+              },
+              "expected": 600,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": 0,
+              "kbps": 25.730308802295344,
+              "clockUncertaintyMs": 7.9808349609375,
+              "latencyStatus": "PASS",
+              "pulseStatus": "PASS",
+              "payloadStatus": "PASS"
+            },
+            {
+              "from": "A-native",
+              "to": "B-browser",
+              "method": "S2 digital playout callback",
+              "joinMs": 611.94140625,
+              "latencyMs": {
+                "n": 600,
+                "median": 37.638916015625,
+                "p95": 44.145751953125,
+                "max": 97.26953125
+              },
+              "expected": 600,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": 0,
+              "kbps": 30.364159458524277,
+              "clockUncertaintyMs": 7.9808349609375,
+              "latencyStatus": "PASS",
+              "pulseStatus": "PASS",
+              "payloadStatus": "PASS"
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 300,
+              "meanCpu": 0.06120400683126297,
+              "cpuIntervals": {
+                "n": 299,
+                "median": 0.06001739273563946,
+                "p95": 0.08000494171148761,
+                "max": 0.09018283160000143
+              },
+              "peakRSS": 29.28125,
+              "processCounts": [
+                1
+              ],
+              "hostEpochOffsetMs": {
+                "n": 300,
+                "median": 1.029296875,
+                "p95": 2.177978515625,
+                "max": 2.462890625
+              },
+              "status": "PASS"
+            }
+          ],
+          "browser": [
+            {
+              "ranges": [
+                5.26611328125,
+                5.26611328125
+              ],
+              "roundTripBound": {
+                "n": 300,
+                "median": 1.1448974609375,
+                "p95": 1.2249755859375,
+                "max": 1.8848876953125
+              },
+              "offset": {
+                "n": 300,
+                "median": 0.205078125,
+                "p95": 0.285400390625,
+                "max": 0.531494140625
+              }
+            }
+          ],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "webtransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 652,
+              "maxRate": 1.9607244847323033
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ],
+          "catalog": {
+            "selected": {
+              "codec": "opus",
+              "container": {
+                "kind": "legacy"
+              },
+              "description": "4f707573486561640101380180bb0000000000",
+              "sampleRate": 48000,
+              "numberOfChannels": 1,
+              "bitrate": 32000,
+              "warmup": 80
+            },
+            "encoder": {
+              "frames": 14458,
+              "bytes": 1078257,
+              "bitrate": 32000
+            },
+            "decoder": {
+              "frames": 16554,
+              "bytes": 1254543,
+              "underruns": 4,
+              "skips": 0,
+              "trimmed": {},
+              "accelerated": {},
+              "late": 0,
+              "errors": 0,
+              "stalls": 1,
+              "stalled": {},
+              "arrival": {
+                "timestamp": {},
+                "wall": {}
+              }
+            },
+            "sinkMode": "digital-stream"
+          }
+        }
+      ],
+      "cycles": {
+        "switchMs": 501.01806640625,
+        "switchStatus": "PASS",
+        "count": 10,
+        "cycles": [
+          {
+            "closed": 1798788360773.887,
+            "open": 1798788362266.9739,
+            "after200": 0,
+            "recoveryMs": 474.3876953125
+          },
+          {
+            "closed": 1798788363767.841,
+            "open": 1798788365274.342,
+            "after200": 0,
+            "recoveryMs": 467.915283203125
+          },
+          {
+            "closed": 1798788366769.3901,
+            "open": 1798788368269.458,
+            "after200": 0,
+            "recoveryMs": 480.5185546875
+          },
+          {
+            "closed": 1798788369766.4749,
+            "open": 1798788371264.6748,
+            "after200": 0,
+            "recoveryMs": 488.981201171875
+          },
+          {
+            "closed": 1798788372768.259,
+            "open": 1798788374260.4111,
+            "after200": 0,
+            "recoveryMs": 484.11181640625
+          },
+          {
+            "closed": 1798788375763.8792,
+            "open": 1798788377270.096,
+            "after200": 0,
+            "recoveryMs": 478.888916015625
+          },
+          {
+            "closed": 1798788378770.2761,
+            "open": 1798788380258.862,
+            "after200": 0,
+            "recoveryMs": 485.4619140625
+          },
+          {
+            "closed": 1798788381771.361,
+            "open": 1798788383272.315,
+            "after200": 0,
+            "recoveryMs": 475.56689453125
+          },
+          {
+            "closed": 1798788384769.291,
+            "open": 1798788386260.917,
+            "after200": 0,
+            "recoveryMs": 485.260009765625
+          },
+          {
+            "closed": 1798788387767.8372,
+            "open": 1798788389274.7532,
+            "after200": 0,
+            "recoveryMs": 467.81396484375
+          }
+        ],
+        "gateStatus": "PASS",
+        "ipc": [
+          {
+            "commands": 21,
+            "statusMessages": 71,
+            "maxRate": 1.9607698587546794
+          }
+        ],
+        "errors": [
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "id": "s3-final",
+      "row": "native",
+      "transportStatus": "PASS",
+      "ipc": [
+        {
+          "trial": "join-1",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.96023630036027,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.142578125,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9610875417796392,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 509.921142578125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-2",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9609927142609556,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 509.94580078125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9610067969759513,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 509.942138671875,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-3",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.959930521994191,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.22216796875,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9596970316044207,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.282958984375,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-4",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599352111260775,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.220947265625,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599239572472447,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.223876953125,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-5",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599577192714661,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.215087890625,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9602222287095028,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.146240234375,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-6",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9611185270161313,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 509.9130859375,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.959943651620016,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.21875,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-7",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9592939462313488,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.387939453125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9598545611834919,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.241943359375,
+              "retryLogLines": 1,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-8",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.960008364488821,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.201904296875,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9597401621857227,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.271728515625,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-9",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.959263018623522,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.39599609375,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599155169229325,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 510.22607421875,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "join-10",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9616538811149626,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 509.77392578125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.961169232242465,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 2,
+              "minStatusIntervalMs": 509.89990234375,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "steady",
+          "participants": [
+            {
+              "commands": 0,
+              "statusMessages": 651,
+              "maxRate": 1.9607777779150886,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 651,
+              "minStatusIntervalMs": 506.856689453125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 651,
+              "maxRate": 1.960775122303293,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 651,
+              "minStatusIntervalMs": 506.931884765625,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        },
+        {
+          "trial": "cycles",
+          "participants": [
+            {
+              "commands": 21,
+              "statusMessages": 71,
+              "maxRate": 1.9607380800227323,
+              "peer": "A",
+              "totalStatusMessagesIncludingStopInterval": 71,
+              "minStatusIntervalMs": 508.009033203125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            },
+            {
+              "commands": 0,
+              "statusMessages": 71,
+              "maxRate": 1.960772285780345,
+              "peer": "B",
+              "totalStatusMessagesIncludingStopInterval": 71,
+              "minStatusIntervalMs": 508.628173828125,
+              "retryLogLines": 0,
+              "metadataSchema": "checked by runner"
+            }
+          ]
+        }
+      ],
+      "environment": {
+        "id": "s3-final",
+        "row": "native",
+        "started": "2027-01-01T07:26:33.935Z",
+        "commit": "f2ec4eb34d73194d5fc2b0684d8873f84fa427ee",
+        "node": "v26.15.1",
+        "platform": "darwin",
+        "arch": "arm64",
+        "fixtureSha256": "0f4f74c966067dfaa9a2cd34194e15be2b5f436962a642332900e73827bf68d7",
+        "trust": "scoped test PEM / WT leaf pin"
+      },
+      "joins": [
+        {
+          "from": "B-native",
+          "to": "A-native",
+          "method": "decode callback onset",
+          "attempts": 10,
+          "joinMs": {
+            "n": 10,
+            "median": 7.490234375,
+            "p95": 106.791015625,
+            "max": 106.791015625
+          },
+          "missing": 0,
+          "status": "PASS"
+        },
+        {
+          "from": "A-native",
+          "to": "B-native",
+          "method": "decode callback onset",
+          "attempts": 10,
+          "joinMs": {
+            "n": 10,
+            "median": 7.830810546875,
+            "p95": 108.843994140625,
+            "max": 108.843994140625
+          },
+          "missing": 0,
+          "status": "PASS"
+        }
+      ],
+      "joinTrials": [
+        {
+          "name": "join-1",
+          "seconds": 0,
+          "actualSeconds": 0.635579345703125,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 106.791015625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 4.369873046875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.96023630036027
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9610875417796392
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-2",
+          "seconds": 0,
+          "actualSeconds": 0.636375244140625,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.866943359375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 8.258056640625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9609927142609556
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9610067969759513
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-3",
+          "seconds": 0,
+          "actualSeconds": 0.63353173828125,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.809814453125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 8.139892578125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.959930521994191
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9596970316044207
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-4",
+          "seconds": 0,
+          "actualSeconds": 0.633718505859375,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.358154296875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 108.69677734375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599352111260775
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599239572472447
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-5",
+          "seconds": 0,
+          "actualSeconds": 0.63284326171875,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.490234375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 7.537841796875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599577192714661
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9602222287095028
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-6",
+          "seconds": 0,
+          "actualSeconds": 0.633010009765625,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.177978515625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 7.659912109375,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9611185270161313
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.959943651620016
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-7",
+          "seconds": 0,
+          "actualSeconds": 0.633265869140625,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.304931640625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 108.843994140625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9592939462313488
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9598545611834919
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-8",
+          "seconds": 0,
+          "actualSeconds": 0.63311181640625,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.96875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 8.289794921875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.960008364488821
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9597401621857227
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-9",
+          "seconds": 0,
+          "actualSeconds": 0.63371240234375,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.923095703125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 7.830810546875,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.959263018623522
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9599155169229325
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        },
+        {
+          "name": "join-10",
+          "seconds": 0,
+          "actualSeconds": 0.63519091796875,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 7.32275390625,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 7.675048828125,
+              "latencyMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "expected": 0,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": null,
+              "kbps": null
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            },
+            {
+              "peer": "B",
+              "n": 0,
+              "meanCpu": null,
+              "cpuIntervals": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              },
+              "peakRSS": null,
+              "processCounts": [],
+              "hostEpochOffsetMs": {
+                "n": 0,
+                "median": null,
+                "p95": null,
+                "max": null
+              }
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.9616538811149626
+            },
+            {
+              "commands": 0,
+              "statusMessages": 2,
+              "maxRate": 1.961169232242465
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        }
+      ],
+      "steady": [
+        {
+          "name": "steady",
+          "seconds": 300,
+          "actualSeconds": 332.0004401855469,
+          "directions": [
+            {
+              "from": "B-native",
+              "to": "A-native",
+              "method": "decode callback onset",
+              "joinMs": 8.069091796875,
+              "latencyMs": {
+                "n": 600,
+                "median": 1.8818359375,
+                "p95": 2.882080078125,
+                "max": 16.73193359375
+              },
+              "expected": 600,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": 0,
+              "kbps": 32.365331716732896,
+              "clockUncertaintyMs": 5.9677734375,
+              "latencyStatus": "PASS",
+              "pulseStatus": "PASS",
+              "payloadStatus": "PASS"
+            },
+            {
+              "from": "A-native",
+              "to": "B-native",
+              "method": "decode callback onset",
+              "joinMs": 7.89404296875,
+              "latencyMs": {
+                "n": 600,
+                "median": 1.939208984375,
+                "p95": 2.908203125,
+                "max": 16.82177734375
+              },
+              "expected": 600,
+              "late": 0,
+              "missing": 0,
+              "lateMissingPct": 0,
+              "kbps": 30.35932262930005,
+              "clockUncertaintyMs": 5.9677734375,
+              "latencyStatus": "PASS",
+              "pulseStatus": "PASS",
+              "payloadStatus": "PASS"
+            }
+          ],
+          "resources": [
+            {
+              "peer": "A",
+              "n": 300,
+              "meanCpu": 0.05287664599410339,
+              "cpuIntervals": {
+                "n": 299,
+                "median": 0.05003524210778415,
+                "p95": 0.06994066313369424,
+                "max": 0.07012846040977923
+              },
+              "peakRSS": 28.890625,
+              "processCounts": [
+                1
+              ],
+              "hostEpochOffsetMs": {
+                "n": 300,
+                "median": -0.817138671875,
+                "p95": 0.129150390625,
+                "max": 0.4267578125
+              },
+              "status": "PASS"
+            },
+            {
+              "peer": "B",
+              "n": 300,
+              "meanCpu": 0.04575268394454052,
+              "cpuIntervals": {
+                "n": 299,
+                "median": 0.049673929942780214,
+                "p95": 0.059904892208487055,
+                "max": 0.06960206514609617
+              },
+              "peakRSS": 28.953125,
+              "processCounts": [
+                1
+              ],
+              "hostEpochOffsetMs": {
+                "n": 300,
+                "median": -0.86279296875,
+                "p95": 0.169921875,
+                "max": 0.48779296875
+              },
+              "status": "PASS"
+            }
+          ],
+          "browser": [],
+          "transports": [
+            [
+              "WebTransport"
+            ],
+            [
+              "WebTransport"
+            ]
+          ],
+          "protocols": [
+            [
+              "moq-lite-07"
+            ],
+            [
+              "moq-lite-07"
+            ]
+          ],
+          "ipc": [
+            {
+              "commands": 0,
+              "statusMessages": 651,
+              "maxRate": 1.9607777779150886
+            },
+            {
+              "commands": 0,
+              "statusMessages": 651,
+              "maxRate": 1.960775122303293
+            }
+          ],
+          "errors": [
+            null,
+            null
+          ]
+        }
+      ],
+      "cycles": {
+        "switchMs": 453.2158203125,
+        "switchStatus": "PASS",
+        "count": 10,
+        "cycles": [
+          {
+            "closed": 1798788738027.521,
+            "open": 1798788739521.2122,
+            "after200": 0,
+            "recoveryMs": 456.453857421875
+          },
+          {
+            "closed": 1798788741018.782,
+            "open": 1798788742513.8691,
+            "after200": 0,
+            "recoveryMs": 463.330810546875
+          },
+          {
+            "closed": 1798788744019.853,
+            "open": 1798788745522.1392,
+            "after200": 0,
+            "recoveryMs": 455.559814453125
+          },
+          {
+            "closed": 1798788747024.7869,
+            "open": 1798788748521.679,
+            "after200": 0,
+            "recoveryMs": 455.7880859375
+          },
+          {
+            "closed": 1798788750022.839,
+            "open": 1798788751519.989,
+            "after200": 0,
+            "recoveryMs": 457.6669921875
+          },
+          {
+            "closed": 1798788752998.931,
+            "open": 1798788754514.405,
+            "after200": 0,
+            "recoveryMs": 463.1640625
+          },
+          {
+            "closed": 1798788756019.0178,
+            "open": 1798788757522.058,
+            "after200": 0,
+            "recoveryMs": 455.81689453125
+          },
+          {
+            "closed": 1798788759022.4531,
+            "open": 1798788760527.157,
+            "after200": 0,
+            "recoveryMs": 450.184814453125
+          },
+          {
+            "closed": 1798788762026.815,
+            "open": 1798788763516.758,
+            "after200": 0,
+            "recoveryMs": 460.81689453125
+          },
+          {
+            "closed": 1798788765027.827,
+            "open": 1798788766536.617,
+            "after200": 0,
+            "recoveryMs": 440.98095703125
+          }
+        ],
+        "gateStatus": "PASS",
+        "ipc": [
+          {
+            "commands": 21,
+            "statusMessages": 71,
+            "maxRate": 1.9607380800227323
+          },
+          {
+            "commands": 0,
+            "statusMessages": 71,
+            "maxRate": 1.960772285780345
+          }
+        ],
+        "errors": [
+          null,
+          null
+        ]
+      }
+    }
+  ]
+}

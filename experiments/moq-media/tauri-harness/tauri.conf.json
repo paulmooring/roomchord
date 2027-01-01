@@ -1,0 +1,12 @@
+{
+  "productName": "MoQ Voice Spike",
+  "version": "0.1.0",
+  "identifier": "local.roomchord.moq-voice-spike",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "MoQ Voice Spike", "width": 560, "height": 400 }],
+    "security": { "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": { "active": false }
+}

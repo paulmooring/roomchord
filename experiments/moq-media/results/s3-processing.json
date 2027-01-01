@@ -1,0 +1,46 @@
+{
+  "fixture": {
+    "rate": 48000,
+    "seconds": 12,
+    "warmupSeconds": 5,
+    "echoDelayMs": 30,
+    "noiseSeed": 12345
+  },
+  "ns": {
+    "offNoiseDb": -39.711760253155916,
+    "onNoiseDb": -54.03398946087285,
+    "reductionDb": 14.322229207716937,
+    "onPulsePeak": 0.5908995270729065,
+    "offPulsePeak": 0.605674684047699,
+    "outputPeak": 0.5913878679275513,
+    "minPulsePeak": 0.5772819519042969
+  },
+  "agc": {
+    "offSpreadDb": 12.000001638443788,
+    "onSpreadDb": 12.000001638443788,
+    "reductionDb": 0.0,
+    "onLowPulsePeak": 0.14407232403755188,
+    "onHighPulsePeak": 0.573562502861023,
+    "outputPeak": 0.573562502861023,
+    "minLowPulsePeak": 0.14407232403755188,
+    "minHighPulsePeak": 0.573562502861023
+  },
+  "agcAdaptiveDiagnostic": {
+    "onSpreadDb": 12.00000027153557,
+    "reductionDb": -2.7153556914072396e-7,
+    "onHighPulsePeak": 0.5969220399856567,
+    "onLowPulsePeak": 0.14994002878665924,
+    "outputPeak": 1.0,
+    "minLowPulsePeak": 0.14994002878665924,
+    "minHighPulsePeak": 0.5969220399856567
+  },
+  "aec": {
+    "offProjection": 0.6000000236689197,
+    "onProjection": 0.00010528896478884446,
+    "reductionDb": 75.1153682366633,
+    "onPulsePeak": 0.14201121032238007,
+    "offPulsePeak": 0.4780973494052887,
+    "outputPeak": 0.34873706102371216,
+    "minPulsePeak": 0.11376310139894485
+  }
+}

@@ -4,3 +4,5 @@
 /logs/
 
 /results/raw/
+/tauri-harness/target/
+/tauri-harness/gen/

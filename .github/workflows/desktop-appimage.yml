@@ -2,6 +2,11 @@ name: Desktop AppImage candidate
 
 'on':
   workflow_dispatch:
+    inputs:
+      tester_recipient:
+        description: Optional age-compatible SSH Ed25519 public key for private tester delivery
+        required: false
+        type: string
 
 jobs:
   build:
@@ -89,3 +94,26 @@ jobs:
             desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sha256
             desktop/src-tauri/target/release/bundle/appimage/*.AppImage.build-info.txt
           if-no-files-found: error
+      - name: Encrypt tester candidate
+        if: inputs.tester_recipient != ''
+        env:
+          TESTER_RECIPIENT: ${{ inputs.tester_recipient }}
+        working-directory: desktop/src-tauri/target/release/bundle/appimage
+        run: |
+          set -euo pipefail
+          # Accept a single public recipient. Keep the private identity outside CI.
+          if [[ ! "$TESTER_RECIPIENT" =~ ^ssh-ed25519[[:space:]][A-Za-z0-9+/=]+$ ]]; then
+            echo 'Expected one SSH Ed25519 public key without a comment' >&2
+            exit 1
+          fi
+          sudo apt-get install -y age
+          printf '%s\n' "$TESTER_RECIPIENT" > "$RUNNER_TEMP/squelch-recipient.pub"
+          tar -cf - ./*.AppImage ./*.sha256 ./*.build-info.txt | \
+            age -R "$RUNNER_TEMP/squelch-recipient.pub" -o "$RUNNER_TEMP/squelch-candidate.tar.age"
+      - uses: actions/upload-artifact@v4
+        if: inputs.tester_recipient != ''
+        with:
+          name: squelch-encrypted-tester-candidate
+          path: ${{ runner.temp }}/squelch-candidate.tar.age
+          if-no-files-found: error
+          retention-days: 1

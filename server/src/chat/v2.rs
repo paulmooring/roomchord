@@ -480,7 +480,10 @@ async fn run_session(
                 name: "squelch".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
             },
-            limits: Limits::default(),
+            limits: Limits {
+                group_dm_max_participants: chat.requests.group_dm_max_participants,
+                ..Limits::default()
+            },
         },
     )
     .await?;

@@ -9,6 +9,10 @@ pub const TARGET_CHUNK_BYTES: usize = 192 * 1024;
 pub const HISTORY_PAGE_MAX: usize = 100;
 pub const MAX_BODY_BYTES: usize = super::MAX_BODY_BYTES;
 pub const HELLO_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_GROUP_DM_MAX_PARTICIPANTS: usize = 16;
+fn default_group_dm_limit() -> usize {
+    DEFAULT_GROUP_DM_MAX_PARTICIPANTS
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Limits {
@@ -16,6 +20,8 @@ pub struct Limits {
     pub target_chunk_bytes: usize,
     pub max_body_bytes: usize,
     pub history_page_max: usize,
+    #[serde(default = "default_group_dm_limit")]
+    pub group_dm_max_participants: usize,
 }
 
 impl Default for Limits {
@@ -25,6 +31,7 @@ impl Default for Limits {
             target_chunk_bytes: TARGET_CHUNK_BYTES,
             max_body_bytes: MAX_BODY_BYTES,
             history_page_max: HISTORY_PAGE_MAX,
+            group_dm_max_participants: DEFAULT_GROUP_DM_MAX_PARTICIPANTS,
         }
     }
 }

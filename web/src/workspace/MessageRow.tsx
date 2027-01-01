@@ -9,13 +9,19 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
   const [editing, setEditing] = createSignal(false);
   const [body, setBody] = createSignal("");
   const [saving, setSaving] = createSignal(false);
+  const [creating, setCreating] = createSignal(false);
+  const [threadName, setThreadName] = createSignal("");
+  const [threadError, setThreadError] = createSignal("");
+  let starting = false;
+  let threadTrigger!: HTMLButtonElement;
   let alive = true;
   onCleanup(() => { alive = false; });
   createEffect(() => message().can_edit, allowed => { if (!allowed) { setEditing(false); setBody(""); } });
+  createEffect(() => !message().can_start_thread && !message().thread, unavailable => { if (unavailable) { setCreating(false); setThreadName(""); } });
   const time = () => { const value = message().created_at; return value && Number.isFinite(Date.parse(value)) ? new Date(value) : undefined; };
   const command = props.actions.command;
   const target = () => ({ conversation_id: props.conversationId, message_id: message().message_id });
-  return <li class="message-row" data-message-id={message().message_id} data-seq={message().seq} data-author-id={message().author_account_id}>
+  return <li tabindex={-1} class="message-row" data-message-id={message().message_id} data-seq={message().seq} data-author-id={message().author_account_id}>
     <Show when={props.unreadBoundary}><div class="unread-boundary">New messages</div></Show>
     <div class="message-meta">
     <span class="message-avatar" aria-hidden="true">{(message().author_display_name || "?").trim().slice(0, 2).toUpperCase()}</span><strong>{message().author_display_name}</strong><Show when={time()}>{stamp => <time datetime={message().created_at} title={stamp().toLocaleString()}>{stamp().toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</time>}</Show><Show when={message().edited}><small class="muted">(edited)</small></Show></div>
@@ -44,10 +50,33 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
       <Show when={message().thread}>
         <button class={message().thread?.has_unread ? "thread-chip unread" : "thread-chip"} title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}>{message().thread?.reply_count} replies <UnreadCount count={message().thread?.unread_count ?? 0} hasUnread={message().thread?.has_unread ?? false} /> <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
       </Show>
-      <Show when={message().can_start_thread}><button disabled={props.busy()} onClick={() => {
-        const name = prompt("Thread name");
-        if (name?.trim()) command({ type: "create_thread", parent_conversation_id: props.conversationId, parent_message_id: message().message_id, name: name.trim() });
+      <Show when={message().can_start_thread}><button ref={threadTrigger} disabled={props.busy()} onClick={() => {
+        setThreadName(""); setThreadError(""); setCreating(true);
       }}>Start thread</button></Show>
+      <Show when={creating() && (message().can_start_thread || message().thread)}>
+        <dialog class="modal thread-create" aria-label="Start thread" ref={element => queueMicrotask(() => {
+          if (element.isConnected) { element.showModal(); element.querySelector("input")?.focus(); }
+        })} onCancel={event=>{event.preventDefault(); setCreating(false); threadTrigger?.focus({preventScroll:true});}}>
+          <header><h2>Start thread</h2><button type="button" onClick={()=>{setCreating(false); threadTrigger?.focus({preventScroll:true});}}>Close</button></header>
+          <Show when={message().thread} fallback={<form onSubmit={async event=>{
+            event.preventDefault();
+            if (starting || props.busy() || !message().can_start_thread || !threadName().trim()) return;
+            starting = true;
+            try {
+              if (await command({type:"create_thread", parent_conversation_id:props.conversationId, parent_message_id:message().message_id, name:threadName().trim()})) {
+                if (alive) setCreating(false);
+              } else if (alive) setThreadError("Could not submit the thread. Check the conversation and try again.");
+            } finally { starting = false; }
+          }}>
+            <p class="muted thread-source">{message().body}</p>
+            <label>Thread name<input value={threadName()} maxlength="64" required onInput={event=>setThreadName(event.currentTarget.value)}/></label>
+            <Show when={threadError()}><p role="alert">{threadError()}</p></Show>
+            <button disabled={props.busy() || !threadName().trim()}>Create thread</button>
+          </form>}>
+            <p>A thread already exists for this message.</p><button onClick={()=>{setCreating(false); props.actions.openThread(message().thread!.id);}}>Open existing thread</button>
+          </Show>
+        </dialog>
+      </Show>
     </div>
   </li>;
 }

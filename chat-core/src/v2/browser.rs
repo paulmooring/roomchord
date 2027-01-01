@@ -17,6 +17,10 @@ pub struct BrowserClient {
     retired_read_requests: BTreeSet<Uuid>,
     active_conversation: Option<Uuid>,
     active_thread: Option<Uuid>,
+    navigation_revision: u64,
+    pending_navigation: Option<(NavigationTarget, u64)>,
+    group_dm_limit: Option<usize>,
+    command_outcome: Option<Value>,
     caches: BTreeMap<Uuid, ConversationCache>,
     access: BTreeMap<Uuid, ConversationAccess>,
     threads: BTreeMap<Uuid, Uuid>,
@@ -29,6 +33,11 @@ pub struct BrowserClient {
     reconnect: bool,
     session_lost: bool,
     error: String,
+}
+
+enum NavigationTarget {
+    Conversation(Uuid),
+    ThreadForMessage { parent: Uuid, message: Uuid },
 }
 
 struct PendingRead {
@@ -374,6 +383,8 @@ impl BrowserClient {
             id,
             Mutation {
                 command: false,
+                navigation_revision: self.navigation_revision,
+                thread_source: None,
                 kind: kind.into(),
                 target: target.into(),
                 enabled,
@@ -385,6 +396,7 @@ impl BrowserClient {
             },
         );
         self.feedback.clear();
+        self.command_outcome = None;
         Some(encoded)
     }
 
@@ -404,6 +416,14 @@ impl BrowserClient {
         if !self.command_allowed(&frame) || self.management.values().any(|action| !action.unknown) {
             return None;
         }
+        let thread_source = match &frame {
+            ClientMessage::CreateThread {
+                parent_conversation_id,
+                parent_message_id,
+                ..
+            } => Some((*parent_conversation_id, *parent_message_id)),
+            _ => None,
+        };
         let encoded = encode(&frame);
         self.management.insert(
             id,
@@ -417,9 +437,12 @@ impl BrowserClient {
                 unknown: false,
                 status_requested: false,
                 command: true,
+                navigation_revision: self.navigation_revision,
+                thread_source,
             },
         );
         self.feedback.clear();
+        self.command_outcome = None;
         Some(encoded)
     }
 
@@ -428,6 +451,8 @@ impl BrowserClient {
         if !self.synchronized || self.access.get(&id)?.conversation.kind == "thread" {
             return None;
         }
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
+        self.pending_navigation = None;
         if self.active_conversation != Some(id) {
             self.flush_outgoing(
                 [self.active_conversation, self.active_thread]
@@ -454,6 +479,8 @@ impl BrowserClient {
         {
             return None;
         }
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
+        self.pending_navigation = None;
         self.flush_outgoing(self.active_thread.into_iter(), None);
         self.active_thread = Some(id);
         self.touch(id);
@@ -462,6 +489,8 @@ impl BrowserClient {
     }
 
     pub fn close_thread(&mut self) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
+        self.pending_navigation = None;
         self.flush_outgoing(self.active_thread.into_iter(), None);
         self.active_thread = None;
     }
@@ -1191,6 +1220,9 @@ impl BrowserClient {
             "role_scopes":if self.synchronized { self.entities::<RoleScope>("role_scope") } else {vec![]},
             "synchronized":self.synchronized,"generation":self.generation,"error":self.error,
             "accessible_conversation_ids":self.access.keys().collect::<Vec<_>>(),
+            "group_dm_max_participants":self.group_dm_limit.unwrap_or(DEFAULT_GROUP_DM_MAX_PARTICIPANTS),
+            "username":if self.synchronized { self.reducer.state.account.as_ref().map(|a| &a.username) } else { None },
+            "command_outcome":if self.synchronized {self.command_outcome.as_ref()} else {None},
             "feedback":if self.synchronized { &self.feedback } else { "" },
             "action_busy":self.management.values().any(|action| !action.unknown)
         }).as_object().unwrap().clone());
@@ -1217,6 +1249,9 @@ impl BrowserClient {
         self.mutation_reply(&message);
         let completed = matches!(message, ServerMessage::SnapshotEnd { .. });
         match &message {
+            ServerMessage::Welcome { limits, .. } => {
+                self.group_dm_limit = Some(limits.group_dm_max_participants);
+            }
             ServerMessage::SnapshotBegin { .. }
             | ServerMessage::SnapshotAborted { .. }
             | ServerMessage::Event {
@@ -1368,7 +1403,14 @@ impl BrowserClient {
                 }
             }
             ServerMessage::Error { request_id, error } => {
-                self.error = format!("{:?}", error.code);
+                let private_outcome = request_id.is_some_and(|id| {
+                    self.command_outcome
+                        .as_ref()
+                        .is_some_and(|outcome| outcome["request_id"] == id.to_string())
+                });
+                if !private_outcome {
+                    self.error = format!("{:?}", error.code);
+                }
                 if matches!(
                     error.code,
                     ErrorCode::SessionRevoked | ErrorCode::SessionExpired
@@ -1403,6 +1445,8 @@ impl BrowserClient {
                 self.session_lost = true;
                 self.pending = PendingRequests::default();
                 self.management.clear();
+                self.pending_navigation = None;
+                self.command_outcome = None;
                 self.caches.clear();
                 self.access.clear();
                 self.active_conversation = None;
@@ -1418,6 +1462,7 @@ impl BrowserClient {
                 self.generation = self.generation.wrapping_add(1);
             }
             self.refresh_access(now);
+            self.resolve_navigation(outbound);
             if completed {
                 self.error.clear();
                 let frames = self.pending.reconnect(now);
@@ -1429,6 +1474,7 @@ impl BrowserClient {
                 }));
             }
             self.reconcile_management(now, outbound, completed);
+            self.resolve_navigation(outbound);
             for (&id, cache) in &self.caches {
                 if cache.initialized {
                     self.pending.reconcile_cursor(id, cache.cursor);
@@ -1502,6 +1548,8 @@ impl CommunityView {
 
 struct Mutation {
     command: bool,
+    navigation_revision: u64,
+    thread_source: Option<(Uuid, Uuid)>,
     kind: String,
     target: String,
     enabled: bool,
@@ -2050,6 +2098,24 @@ impl BrowserClient {
         let ids: Vec<_> = self.management.keys().copied().collect();
         for id in ids {
             let action = &self.management[&id];
+            if let Some((parent, message)) = action.thread_source
+                && self.access.contains_key(&parent)
+                && self.threads.contains_key(&message)
+            {
+                // The unique authorized thread appeared before the response.
+                // This also handles simultaneous creation and lost responses.
+                let revision = action.navigation_revision;
+                self.management.remove(&id);
+                self.pending_navigation = Some((
+                    NavigationTarget::ThreadForMessage { parent, message },
+                    revision,
+                ));
+                self.feedback = "Action completed".into();
+                self.command_outcome = Some(
+                    json!({"request_id":id,"kind":"thread_created","ok":true,"message":self.feedback}),
+                );
+                continue;
+            }
             let valid = self.mutation_valid(id, action);
             let action = self.management.get_mut(&id).unwrap();
             let expired = action.first.is_some_and(|first| first.expired(now));
@@ -2076,6 +2142,61 @@ impl BrowserClient {
                 outbound.push(frame);
             }
         }
+    }
+
+    fn resolve_navigation(&mut self, outbound: &mut Vec<ClientMessage>) {
+        let Some((target, revision)) = self.pending_navigation.as_ref() else {
+            return;
+        };
+        if *revision != self.navigation_revision {
+            self.pending_navigation = None;
+            return;
+        }
+        let (id, thread) = match target {
+            NavigationTarget::Conversation(id) => (*id, false),
+            NavigationTarget::ThreadForMessage { parent, message } => {
+                if self.active_conversation != Some(*parent) {
+                    self.pending_navigation = None;
+                    return;
+                }
+                let Some(id) = self.threads.get(message) else {
+                    return;
+                };
+                (*id, true)
+            }
+        };
+        if !self.access.contains_key(&id) {
+            return;
+        }
+        self.pending_navigation = None;
+        let frame = if thread {
+            self.open_thread(&id.to_string())
+        } else {
+            self.select_conversation(&id.to_string())
+        };
+        if let Some(frame) = frame.and_then(|frame| serde_json::from_str(&frame).ok()) {
+            outbound.push(frame);
+        }
+    }
+
+    fn private_feedback(kind: &str, code: ErrorCode) -> String {
+        if matches!(
+            kind,
+            "dm_ready"
+                | "group_dm_created"
+                | "group_dm_member_added"
+                | "group_dm_updated"
+                | "group_dm_left"
+        ) {
+            match code {
+                ErrorCode::NotFound => return "No matching local account. Check the exact username.".into(),
+                ErrorCode::BadRequest => return "Check recipients, duplicates, self selection and the group participant limit.".into(),
+                ErrorCode::Conflict => return "Membership changed or the group is full. Review the current participants.".into(),
+                ErrorCode::Forbidden => return "You no longer have permission for this conversation.".into(),
+                _ => {}
+            }
+        }
+        format!("Action failed: {:?}", code)
     }
 
     fn mutation_reply(&mut self, message: &ServerMessage) {
@@ -2110,16 +2231,64 @@ impl BrowserClient {
                 error,
             } => {
                 if let Some(action) = self.management.get_mut(id) {
-                    if error.retryable {
-                        self.feedback = "Action pending retry".into();
+                    if error.code == ErrorCode::RateLimited
+                        && !action.unknown
+                        && action.attempts <= 1
+                        && matches!(
+                            action.kind.as_str(),
+                            "dm_ready" | "group_dm_created" | "group_dm_member_added"
+                        )
+                    {
+                        let kind = action.kind.clone();
+                        self.management.remove(id);
+                        self.feedback = match error.retry_after_ms {
+                            Some(ms) => format!(
+                                "Too many username lookups. Try again in {} seconds.",
+                                ms.div_ceil(1000)
+                            ),
+                            None => "Too many username lookups. Try again later.".into(),
+                        };
+                        self.command_outcome = Some(
+                            json!({"request_id":id,"kind":kind,"ok":false,"message":self.feedback}),
+                        );
+                    } else if error.retryable {
+                        self.feedback = if error.code == ErrorCode::RateLimited
+                            && matches!(
+                                action.kind.as_str(),
+                                "dm_ready" | "group_dm_created" | "group_dm_member_added"
+                            ) {
+                            "Rate limited. Action pending retry".into()
+                        } else {
+                            "Action pending retry".into()
+                        };
                     } else if (action.unknown || action.attempts > 1)
                         && error.code == ErrorCode::Forbidden
                     {
                         action.unknown = true;
                         self.feedback = "Action outcome unknown".into();
                     } else {
+                        let kind = action.kind.clone();
+                        let revision = action.navigation_revision;
+                        let source = action.thread_source;
                         self.management.remove(id);
-                        self.feedback = format!("Action failed: {:?}", error.code);
+                        if error.code == ErrorCode::Conflict
+                            && let Some((parent_conversation_id, parent_message_id)) = source
+                        {
+                            self.pending_navigation = Some((
+                                NavigationTarget::ThreadForMessage {
+                                    parent: parent_conversation_id,
+                                    message: parent_message_id,
+                                },
+                                revision,
+                            ));
+                            self.feedback =
+                                "Thread already exists. Opening it when available.".into();
+                        } else {
+                            self.feedback = Self::private_feedback(&kind, error.code);
+                        }
+                        self.command_outcome = Some(
+                            json!({"request_id":id,"kind":kind,"ok":false,"message":self.feedback}),
+                        );
                     }
                 }
                 return;
@@ -2182,8 +2351,29 @@ impl BrowserClient {
                     _ => {}
                 }
             }
+            let revision = self.management[id].navigation_revision;
+            match message {
+                ServerMessage::DmReady { conversation, .. }
+                | ServerMessage::GroupDmCreated { conversation, .. } => {
+                    self.pending_navigation =
+                        Some((NavigationTarget::Conversation(conversation.id), revision));
+                }
+                ServerMessage::ThreadCreated { conversation, .. } => {
+                    if let (Some(parent), Some(message)) =
+                        (conversation.parent_id, conversation.parent_message_id)
+                    {
+                        self.pending_navigation = Some((
+                            NavigationTarget::ThreadForMessage { parent, message },
+                            revision,
+                        ));
+                    }
+                }
+                _ => {}
+            }
             self.management.remove(id);
             self.feedback = "Action completed".into();
+            self.command_outcome =
+                Some(json!({"request_id":id,"kind":kind,"ok":true,"message":self.feedback}));
         }
     }
 }
@@ -3552,6 +3742,160 @@ mod multi_conversation_tests {
 
     fn receive(client: &mut BrowserClient, value: Value) -> Vec<ClientMessage> {
         serde_json::from_str(&client.receive(&value.to_string(), 10., 10.)).unwrap()
+    }
+
+    #[test]
+    fn private_navigation_waits_for_authorized_state_and_resolves_thread_conflict() {
+        let mut client = BrowserClient::new();
+        let actor = Uuid::now_v7();
+        let parent = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let message = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        let snap = Uuid::now_v7();
+        receive(
+            &mut client,
+            json!({"type":"welcome","version":2,"session_id":Uuid::now_v7(),"account_id":actor,"server":{"name":"test","version":"test"},"limits":{"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100,"group_dm_max_participants":3}}),
+        );
+        receive(
+            &mut client,
+            json!({"type":"snapshot_begin","snapshot_id":snap,"account":{"account_id":actor,"username":"ada","display_name":"Ada","is_instance_owner":false}}),
+        );
+        receive(
+            &mut client,
+            json!({"type":"snapshot_chunk","snapshot_id":snap,"index":0,
+            "conversations":[{"id":parent,"kind":"dm","last_seq":1,"version":1}],
+            "participants":[{"conversation_id":parent,"account_id":actor,"version":1}]}),
+        );
+        let frames = receive(
+            &mut client,
+            json!({"type":"snapshot_end","snapshot_id":snap,"chunk_count":1}),
+        );
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("history")
+        };
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[{"message_id":message,"conversation_id":parent,"seq":1,"author_account_id":actor,"created_at":"now","body":"parent","version":1}],"has_more":false}),
+        );
+        assert_eq!(client.view_json()["group_dm_max_participants"], 3);
+        let frame = client.command(&json!({"type":"create_thread","parent_conversation_id":parent,"parent_message_id":message,"name":"Topic"}).to_string(),0.,0.).unwrap();
+        let request: Value = serde_json::from_str(&frame).unwrap();
+        client.handed_off(&frame, 0., 0.);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":request["request_id"],"code":"conflict","message":"exists"}),
+        );
+        assert!(client.active_thread.is_none());
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_upserted","entity":{"type":"conversation","key":thread},"version":2,"data":{"id":thread,"kind":"thread","parent_id":parent,"parent_message_id":message,"name":"Topic","last_seq":0,"version":2}}),
+        );
+        assert_eq!(client.active_thread, Some(thread));
+        client.close_thread();
+        let frame = client
+            .command(
+                &json!({"type":"create_dm","username":"other"}).to_string(),
+                0.,
+                0.,
+            )
+            .unwrap();
+        let request: Value = serde_json::from_str(&frame).unwrap();
+        let conversation = json!({"id":other,"kind":"dm","last_seq":0,"version":3});
+        receive(
+            &mut client,
+            json!({"type":"dm_ready","request_id":request["request_id"],"conversation":conversation}),
+        );
+        assert_eq!(client.active_conversation, Some(parent));
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_upserted","entity":{"type":"conversation","key":other},"version":3,"data":conversation}),
+        );
+        assert_eq!(client.active_conversation, Some(parent));
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"participant_upserted","entity":{"type":"participant","key":{"conversation_id":other,"account_id":actor}},"version":4,"data":{"conversation_id":other,"account_id":actor,"version":4}}),
+        );
+        assert_eq!(client.active_conversation, Some(other));
+        // Queued results may not steal navigation after explicit selection.
+        let frame = client
+            .command(
+                &json!({"type":"create_dm","username":"other"}).to_string(),
+                0.,
+                0.,
+            )
+            .unwrap();
+        let request: Value = serde_json::from_str(&frame).unwrap();
+        client.select_conversation(&parent.to_string());
+        receive(
+            &mut client,
+            json!({"type":"dm_ready","request_id":request["request_id"],"conversation":conversation}),
+        );
+        assert_eq!(client.active_conversation, Some(parent));
+    }
+
+    #[test]
+    fn private_rate_limit_is_definite_and_thread_event_can_complete_before_reply() {
+        let mut client = BrowserClient::new();
+        let actor = Uuid::now_v7();
+        let parent = Uuid::now_v7();
+        let message = Uuid::now_v7();
+        let thread = Uuid::now_v7();
+        let snap = Uuid::now_v7();
+        receive(
+            &mut client,
+            json!({"type":"snapshot_begin","snapshot_id":snap,"account":{"account_id":actor,"username":"ada","display_name":"Ada","is_instance_owner":false}}),
+        );
+        receive(
+            &mut client,
+            json!({"type":"snapshot_chunk","snapshot_id":snap,"index":0,"conversations":[{"id":parent,"kind":"dm","last_seq":1,"version":1}],"participants":[{"conversation_id":parent,"account_id":actor,"version":1}]}),
+        );
+        let frames = receive(
+            &mut client,
+            json!({"type":"snapshot_end","snapshot_id":snap,"chunk_count":1}),
+        );
+        let ClientMessage::History { request_id, .. } = frames[0] else {
+            panic!("history")
+        };
+        receive(
+            &mut client,
+            json!({"type":"history_page","request_id":request_id,"messages":[{"message_id":message,"conversation_id":parent,"seq":1,"author_account_id":actor,"created_at":"now","body":"parent","version":1}],"has_more":false}),
+        );
+        let frame = client
+            .command(
+                &json!({"type":"create_dm","username":"missing"}).to_string(),
+                0.,
+                0.,
+            )
+            .unwrap();
+        let request: Value = serde_json::from_str(&frame).unwrap();
+        client.handed_off(&frame, 0., 0.);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":request["request_id"],"code":"rate_limited","message":"retry","retryable":true,"retry_after_ms":3200}),
+        );
+        assert_eq!(client.view_json()["action_busy"], false);
+        assert_eq!(
+            client.view_json()["command_outcome"]["message"],
+            "Too many username lookups. Try again in 4 seconds."
+        );
+        let frame=client.command(&json!({"type":"create_thread","parent_conversation_id":parent,"parent_message_id":message,"name":"Topic"}).to_string(),0.,0.).unwrap();
+        let request: Value = serde_json::from_str(&frame).unwrap();
+        client.handed_off(&frame, 0., 0.);
+        receive(
+            &mut client,
+            json!({"type":"event","kind":"conversation_upserted","entity":{"type":"conversation","key":thread},"version":2,"data":{"id":thread,"kind":"thread","parent_id":parent,"parent_message_id":message,"name":"Topic","last_seq":0,"version":2}}),
+        );
+        assert_eq!(client.active_thread, Some(thread));
+        assert_eq!(client.view_json()["action_busy"], false);
+        receive(
+            &mut client,
+            json!({"type":"error","request_id":request["request_id"],"code":"conflict","message":"exists"}),
+        );
+        assert_eq!(client.active_thread, Some(thread));
+        assert_eq!(client.view_json()["error"], "");
+        let legacy: Limits=serde_json::from_value(json!({"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100})).unwrap();
+        assert_eq!(legacy.group_dm_max_participants, 16);
     }
 
     #[test]

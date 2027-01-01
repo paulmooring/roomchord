@@ -5,21 +5,19 @@ import type { Editor } from "./types";
 const CHANNEL_PERMISSIONS = ["view_channel", "send_messages", "moderate_messages", "manage_channels"] as const;
 
 export function ConversationEditor(props: {
-  editor: Editor; view: () => ViewState; category?: Category; channel?: Conversation; group?: Conversation;
+  editor: Editor; view: () => ViewState; category?: Category; channel?: Conversation;
   command: Command; close: () => void;
 }) {
   const item = props.editor;
   const view = props.view;
   const initialChannel = props.channel;
-  const initialGroup = props.group;
   const initial = item.kind === "category" ? props.category : initialChannel;
   const [error, setError] = createSignal("");
-  const [groupMode, setGroupMode] = createSignal(false);
   const [roleId, setRoleId] = createSignal("");
   const roles = () => view().roles.filter(role => role.system_kind !== "owner" && role.community_id === view().community?.id);
   const busy = () => view().action_busy;
   const isChannel = item.kind === "channel";
-  const title = item.kind === "dm" ? "New DM / Group DM" : item.kind === "scope" ? "Role permissions" : item.kind === "rename" ? "Rename group DM" : item.kind === "add" ? "Add member" : `${item.id ? "Edit" : "New"} ${item.kind}`;
+  const title = item.kind === "scope" ? "Role permissions" : `${item.id ? "Edit" : "New"} ${item.kind}`;
   async function submit(payload: Parameters<Command>[0]) {
     if (await props.command(payload)) props.close();
     else setError("Action could not be submitted. Check your input and permissions.");
@@ -34,20 +32,6 @@ export function ConversationEditor(props: {
     } else {
       submit(item.id ? { type: "update_category", category_id: item.id, ...fields } : { type: "create_category", community_id: view().community?.id, ...fields });
     }
-  }
-  function saveMembers(event: SubmitEvent) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget as HTMLFormElement);
-    const accounts = data.getAll("account_id").map(String).filter(Boolean);
-    const usernames = String(data.get("usernames") ?? "").split(/\r?\n/).map(name => name.trim()).filter(Boolean);
-    const members = [...accounts.map(account_id => ({ account_id })), ...usernames.map(username => ({ username }))];
-    if (!members.length || (item.kind === "add" && members.length !== 1)) {
-      setError(item.kind === "add" ? "Choose one account or enter one exact username." : "Choose at least one recipient.");
-      return;
-    }
-    if (item.kind === "add") submit({ type: "add_group_dm_member", conversation_id: item.id, ...members[0] });
-    else if (members.length > 1 || groupMode() || String(data.get("name") ?? "").trim()) submit({ type: "create_group_dm", name: String(data.get("name") ?? "").trim() || null, members });
-    else submit({ type: "create_dm", ...(accounts.length ? { target_account_id: accounts[0] } : { username: usernames[0] }) });
   }
   return <dialog class="modal" aria-label={title} ref={element => queueMicrotask(() => { if (element.isConnected) element.showModal(); })} onCancel={event => { event.preventDefault(); props.close(); }}>
       <header><h2>{title}</h2><button type="button" onClick={props.close}>Close</button></header>
@@ -87,26 +71,6 @@ export function ConversationEditor(props: {
             <button disabled={busy()}>Save role permissions</button>
           </form>;
         }}</Show>
-      </Show>
-      <Show when={item.kind === "dm" || item.kind === "add"}>
-        <form onSubmit={saveMembers}>
-          <label>Known accounts<select name="account_id" multiple={item.kind === "dm"}>
-            <Show when={item.kind === "add"}><option value="">Choose an account</option></Show>
-            <For each={view().users.filter(user => user.account_id !== view().account_id)} keyed={user => user.account_id}>{user => <option value={user().account_id}>{user().display_name}</option>}</For>
-          </select></label>
-          <label>{item.kind === "add" ? "Exact username" : "Exact usernames (one per line)"}<textarea name="usernames" rows={item.kind === "add" ? 1 : 3} /></label>
-          <Show when={item.kind === "dm"}>
-            <label><input type="checkbox" checked={groupMode()} onChange={event => setGroupMode(event.currentTarget.checked)} /> Create group DM</label>
-            <label>Group name (optional)<input name="name" /></label>
-          </Show>
-          <button disabled={busy()}>{item.kind === "add" ? "Add member" : "Create conversation"}</button>
-        </form>
-      </Show>
-      <Show when={item.kind === "rename"}>
-        <form onSubmit={event => {
-          event.preventDefault();
-          submit({ type: "update_group_dm", conversation_id: item.id, name: String(new FormData(event.currentTarget).get("name")).trim() || null });
-        }}><label>Group name (leave empty to use member names)<input name="name" value={initialGroup?.name ?? ""} /></label><button disabled={busy()}>Save name</button></form>
       </Show>
       <Show when={error()}><p role="alert">{error()}</p></Show>
   </dialog>;

@@ -14,6 +14,9 @@ export type ViewState = {
   generation: number;
   state: "connecting" | "member" | "pending" | "rejected" | "lobby";
   account_id?: string;
+  username?: string | null;
+  group_dm_max_participants?: number;
+  command_outcome?: {request_id: string; kind: string; ok: boolean; message: string} | null;
   accessible_conversation_ids?: string[];
   community?: { id: string; name: string; settings: { approval_required?: boolean } };
   owner?: boolean;
@@ -59,7 +62,7 @@ export type Pane = Conversation & {
   messages: Message[]; history_loading?: boolean; history_exhausted?: boolean; history_error?: boolean; pending: { id: string; body: string; status: string }[];
 };
 export type ThreadPane = Pane & {
-  parent_archived: boolean; can_archive: boolean;
+  parent_archived: boolean; can_archive: boolean; parent_message_id?: string | null;
   parent_message_preview: { body: string; deleted_at: string | null; deleted: boolean } | null;
 };
 export type CommandPayload = { type: string; [key: string]: unknown };

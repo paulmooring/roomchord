@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -25,9 +25,9 @@ Let members open private conversations and follow a side discussion without losi
 
 ## Acceptance
 
-- [ ] Verify two accounts open the same 1:1 DM. Try unknown, self and duplicate targets, a named and unnamed group, the cap and one above it, concurrent add, rename and leave.
-- [ ] Open two message threads successively with different drafts, prepend parent history and receive replies. Hidden parent or thread remains unread until actually viewed.
-- [ ] Exercise channel, DM and group threads with deleted parents, parent archive, lost access and reconnect. Confirm one thread per parent and no leaked content.
-- [ ] Verify desktop and browser clients converge on participant changes, archive state, reply counts and private read markers.
+- [x] Verify two accounts open the same 1:1 DM. Try unknown, self and duplicate targets, a named and unnamed group, the cap and one above it, concurrent add, rename and leave.
+- [x] Open two message threads successively with different drafts, prepend parent history and receive replies. Hidden parent or thread remains unread until actually viewed.
+- [x] Exercise channel, DM and group threads with deleted parents, parent archive, lost access and reconnect. Confirm one thread per parent and no leaked content.
+- [x] Verify desktop and browser clients converge on participant changes, archive state, reply counts and private read markers.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).

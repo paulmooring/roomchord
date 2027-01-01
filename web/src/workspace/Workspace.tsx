@@ -4,6 +4,7 @@ import type { ChatActions, Editor } from "./types";
 import { Navigator } from "./Navigator";
 import { MessagePane } from "./MessagePane";
 import type { ConversationMemory } from "./ConversationMemory";
+import { PrivateConversationEditor } from "./PrivateConversationEditor";
 import { ConversationEditor } from "./ConversationEditor";
 
 export function Workspace(props: { view: () => ViewState; actions: ChatActions; previouslySelected: () => boolean; memory: ConversationMemory }) {
@@ -25,7 +26,31 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
   let navigationDialog: HTMLDialogElement | undefined;
   const view = props.view;
   props.memory.reconcile(view());
-  const actions = props.actions;
+  const actions: ChatActions = {
+    ...props.actions,
+    closeThread: () => {
+      const thread = view().active_thread;
+      const messageId = thread?.parent_message_id ?? view().active_conversation?.messages.find(message => message.thread?.id === thread?.id)?.message_id;
+      if (messageId) {
+        // Wait for the authoritative view to make the compact parent visible.
+        restoreThreadFocus = messageId;
+      }
+      props.actions.closeThread();
+    }
+  };
+  let restoreThreadFocus: string | undefined;
+  createEffect(() => view().active_thread?.id, id => {
+    if (!id && restoreThreadFocus) {
+      const messageId = restoreThreadFocus;
+      restoreThreadFocus = undefined;
+      requestAnimationFrame(() => {
+        const row = document.querySelector<HTMLElement>(`.conversation-slot [data-message-id="${CSS.escape(messageId)}"]`);
+        (row?.querySelector<HTMLElement>(".thread-chip") ?? row ?? document.querySelector<HTMLElement>(".conversation-slot .pane-header h2"))?.focus({preventScroll:true});
+      });
+    } else if (id && compact()) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(".thread-pane .thread-back")?.focus({preventScroll:true}));
+    }
+  });
   const channels = () => [...view().uncategorized_channels, ...view().categories.flatMap(category => category.channels)];
   const busy = () => view().action_busy;
   const sessionKey = () => JSON.stringify([view().account_id, view().generation]);
@@ -111,11 +136,11 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
           <h2>{view().state === "pending" ? "Waiting for approval" : view().state === "rejected" ? "Join request rejected" : view().state === "lobby" ? "Community lobby" : props.previouslySelected() ? "Conversation unavailable" : "No conversation selected"}</h2>
           <p>{view().state === "lobby" ? "Accept an invitation to join a community. You can also start a direct message." : channels().length || view().dms.length || view().group_dms.length ? "Choose a channel or direct message, or start a new DM." : "No conversations are available. Use navigation to start a direct message."}</p>
         </div>}>
-          {id => <MessagePane pane={() => view().active_conversation!} memory={props.memory} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} />}
+          {id => <MessagePane pane={() => view().active_conversation!} memory={props.memory} groupLimit={view().group_dm_max_participants} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} />}
         </Show>
       </div>
       <Show when={view().active_thread?.id} keyed>
-        {id => <MessagePane pane={() => view().active_thread!} memory={props.memory} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} thread={() => view().active_thread!} covered={drawer} />}
+        {id => <MessagePane pane={() => view().active_thread!} memory={props.memory} groupLimit={view().group_dm_max_participants} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} thread={() => view().active_thread!} compact={compact()} covered={drawer} />}
       </Show>
     </div>
     <Show when={editor()} keyed>{item => {
@@ -126,7 +151,9 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
         (!item.id ? view().can_manage_channels : !!(item.scopeType === "category" || item.kind === "category" ? category()?.can_manage : channel()?.can_manage)));
       createEffect(allowed, permitted => { if (!permitted) setEditor(undefined); });
       return <Show when={allowed()}>
-        <ConversationEditor editor={item} view={view} category={category()} channel={channel()} group={group()} command={actions.command} close={() => setEditor(undefined)} />
+        <Show when={item.kind === "dm" || item.kind === "add" || item.kind === "rename"} fallback={<ConversationEditor editor={item} view={view} category={category()} channel={channel()} command={actions.command} close={() => setEditor(undefined)} />}>
+          <PrivateConversationEditor editor={item} view={view} group={group} command={actions.command} close={() => setEditor(undefined)} />
+        </Show>
       </Show>;
     }}</Show>
   </div>;

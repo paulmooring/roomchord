@@ -146,11 +146,15 @@ try {
     el.dispatchEvent(new Event("scroll"));
   });
   await reply.evaluate(el => el.scrollIntoView({ block: "center" }));
-  assert.ok(await reply.evaluate(el => {
+  // Compact navigation restores focus on the thread header and layout may
+  // settle on the next frame. Wait for the same visible-bottom condition.
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".thread-pane .timeline .message-row");
+    if (!el) return false;
     const rect = el.getBoundingClientRect();
     const clip = el.closest(".timeline").getBoundingClientRect();
     return rect.bottom <= Math.min(clip.bottom, window.innerHeight) && rect.bottom > Math.max(clip.top, 0);
-  }), "the compact thread reply must reach its visible timeline bottom");
+  }, undefined, {timeout:5000});
   await waitForRead(mobileRead);
   await button("Close thread").click();
   assert.deepEqual(reads, [[a, 20], [thread, 1], [mobileThread, 1]]);

@@ -2832,3 +2832,80 @@ Reproduction and teardown are in the [experiment README](../../experiments/moq-m
 [Sanitized aggregate including selection graphs](../../experiments/moq-media/results/fedora-f3-summary.json).
 Raw WAV, PCM, monotonic schedules, receipt timestamps and unsanitized
 baseline inventory are under `results/raw-f3/`, verified ignored.
+
+### Fedora G2 F4 — real device voice and Tauri onboarding smoke (2027-01-01)
+
+**G2 remains FAIL (essential pinned AGC), with acoustic and app-level
+voice evidence still BLOCKED.** Fedora 45, Linux x86_64, KDE Wayland,
+PipeWire 1.6.12 / Pulse compatibility 15.0, WirePlumber 0.5.19.
+Worktree baseline `89f89b0`. Paul did not need to speak or manipulate
+hardware. The existing S3 interop, IPC and digital AEC controls remain
+separate evidence.
+
+| F4 criterion | Verdict and observation |
+| --- | --- |
+| HyperX default microphone, 30 s, 48 kHz mono s16le | **FAIL signal / PASS stream acquisition**: 1,440,000 samples, all exactly zero. RMS and peak digitally silent (−∞ dBFS, aggregate floor −200 dBFS); no spectral energy. Pulse source unmuted, 100% volume. Hardware mute or other cause unverified. |
+| NexiGo webcam microphone, same format and duration | **PASS presence/capture; level caveat**: RMS −18.10 dBFS, peak 0.00 dBFS, 99.976% nonzero, 12,975 full-scale samples (0.90%). USB card initially `off`; temporarily enabled `input:analog-stereo`, captured mono, restored `off`. |
+| NS on real recordings, ≥6 dB | **PASS NexiGo**: −40.92 → −54.25 dBFS, 13.33 dB reduction. **BLOCKED HyperX**: zero recorded noise; numerical processor residual −120.87 → −118.64 dBFS (−2.23 dB change) cannot measure actual noise suppression. |
+| AGC, ≥6 dB spread reduction for levels 12 dB apart | **FAIL**: both recordings, both adjacent 12 dB pairs, 12.00 → 12.00 dB, 0.00 dB reduction. The ±12 dB extremes likewise 24.00 → 24.00 dB. Replicates S3. No clipping or muted impulses in the processed fixtures. |
+| HyperX acoustic bleed / AEC | **BLOCKED**: 15 s capture with 12 s far-end sequence, all mic samples zero. Projected bleed digitally silent (−∞ dBFS, −200 dBFS numerical floor; below −40 dBFS). Correlation and lag undefined for zero-energy capture. Nothing measurable to cancel; cannot distinguish closed-back isolation from inactive mic signal. |
+| Default device switch, ≤2 s recovery | **PASS PipeWire/Pulse routing and PCM level transition**: same persistent `parec` process with explicit `@DEFAULT_SOURCE@`. Follow-up NexiGo route observed by 13.95 ms, first nonzero PCM by 73.78 ms; HyperX route by 66.84 ms, zero-level PCM by 97.38 ms and sustained through 2.56 s. App/relay subscriber recovery and playout remain BLOCKED. |
+| Duplex HyperX in/out | **PASS OS routing**: active graph nodes 67 (sink), 68 (source), 131 (playback stream), 133 (capture stream), all running; active links 68→133 and stereo 131→67. `paplay` exit 0. Mic signal failure remains as above. |
+| Linux Tauri GUI | **PASS connect screen render**: native release executable built and alive at 12 s; noninteractive Spectacle active-window PNG 1260×954, 100,103 bytes. Visual inspection shows Squelch window title, “Connect to an instance”, instance URL input and Connect button. Screenshot stored locally and ignored. |
+| Tauri onboarding idle resources | 60.309 s, 61 samples, three processes; mean CPU 0.000995 cores, peak 0.00995 cores; summed RSS mean 565.71 MiB, peak 565.77 MiB. CPU below 1 core; RSS exceeds the 450 MiB Gate 2 reference even idle. This is an onboarding baseline, not the required native voice-load measurement. |
+| Physical unplug/hotplug | **BLOCKED**: requires Paul's hands. |
+| Acoustic speech processing/gating, actual Linux Tauri voice interop, login/chat GUI interaction | **BLOCKED / remaining**: no human acoustic speech fixture or app voice integration exercised. |
+
+Spectrum uses Hann-windowed FFT relative power. NexiGo power by band
+(Hz): 0–80 20.86%, 80–300 70.99%, 300–1000 6.24%, 1000–4000
+1.51%, 4000–8000 0.24%, 8000–24000 0.17%. HyperX has zero power in
+all bands. Webcam saturation is present in the raw data; a quarter-gain
+mix prevents arithmetic clipping in the offline comparison. `processing-probe`
+uses the existing S3 `moq_audio::aec::Processor` wrapping Sonora 0.3.0,
+48 kHz 10 ms blocks, 12 s fixture, first 5 s excluded. Noise is the first
+12 s of recorded PCM scaled by 0.25 (−12.04 dB), plus identical S3
+75 ms three-frequency impulses every 500 ms. The initial unattenuated
+webcam mix clipped; the recorded results use the corrected gain. NS
+off/on uses identical mixed input and silent render; NexiGo on-peak
+0.581, minimum impulse peak 0.575. AGC uses mixed input scaled to
+0.25 × nominal and ±12 dB copies (input peaks ≤0.843; output peaks
+≤0.611; minimum low/high pulse peaks ≥0.036/0.570). Offline acoustic
+AEC skipped because no measured far-end return. No DSP implementation
+added.
+
+The far-end signal used S3 frequencies (400, 2200, 4000 Hz), 75 ms
+bursts every 500 ms, digital peak −18.46 dBFS, `paplay --volume=32768`
+(50% Pulse stream volume), explicit HyperX sink. Total playback sequence
+length 16 s across primary and 4 s graph follow-up, only 2.4 s of
+nonzero pulse windows. No RAOP playback. Reference-to-capture projection
+search covers all valid offsets. The timing follow-up records route
+identity and 50 ms PCM chunks through the same process; timestamps are
+monotonic elapsed from `pactl set-default-source` request to inspection
+and chunk delivery, including buffering. Zero after switching back is
+consistent with the silent baseline and does not prove recovered speech.
+
+**Build and resources.** Installed the pinned wasm-bindgen CLI 0.2.130
+under the ignored experiment raw directory, ran `npm ci` and the web
+production build with the available Node 22.23.4 / npm 10.9.9 (repository
+pins newer versions), then `cargo build --release --locked` against
+`desktop/src-tauri/Cargo.toml` (39.59 s, exit 0). GTK 3.24.52 and
+WebKitGTK 2.54.5. Missing librsvg2-devel did not block executable build;
+no bundle attempted. Used isolated XDG config/data/cache/state directories,
+existing Wayland session and process-tree psutil CPU deltas and summed RSS
+at 1 Hz, including WebKit children. SIGTERM to the owned process group
+returned −15 and no surviving owned processes. No credentials entered.
+
+**Effort and cleanup.** Review/build began approximately 10:32 PST;
+primary audio 10:33:17–10:34:34, GUI 10:34:02–10:35:16, supplemental
+switch/duplex 10:35 PST; analysis and documentation followed. Restored
+original effective HyperX default source and original configured Bluetooth
+source metadata, NexiGo card profile `off`, unchanged module inventory and
+display configuration. No owned audio/GUI processes remain. No sudo,
+production edits or commit.
+
+Evidence: [audio aggregate](../../experiments/moq-media/results/fedora-f4-audio.json),
+[processing aggregate](../../experiments/moq-media/results/fedora-f4-processing.json),
+[route/duplex follow-up](../../experiments/moq-media/results/fedora-f4-followup.json),
+[GUI aggregate](../../experiments/moq-media/results/fedora-f4-gui.json).
+WAVs, screenshot, raw graph, build logs and isolated XDG directories are
+under ignored `experiments/moq-media/results/raw-f4/`.

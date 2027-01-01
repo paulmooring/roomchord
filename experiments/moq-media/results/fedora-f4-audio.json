@@ -1,0 +1,94 @@
+{
+  "started": "2027-01-01 10:33:17 PST",
+  "capture": {
+    "hyperx": {
+      "seconds": 30.0,
+      "rmsDbfs": -200.0,
+      "peakDbfs": -200.0,
+      "nonzeroFraction": 0.0,
+      "bandPowerPercent": {
+        "0-80": 0.0,
+        "80-300": 0.0,
+        "300-1000": 0.0,
+        "1000-4000": 0.0,
+        "4000-8000": 0.0,
+        "8000-24001": 0.0
+      },
+      "fullScaleSamples": 0
+    },
+    "nexigo": {
+      "seconds": 30.0,
+      "rmsDbfs": -18.09677721874613,
+      "peakDbfs": 0.0,
+      "nonzeroFraction": 0.9997569444444444,
+      "bandPowerPercent": {
+        "0-80": 20.856108272456815,
+        "80-300": 70.9889448385136,
+        "300-1000": 6.242664216533387,
+        "1000-4000": 1.5057045424825055,
+        "4000-8000": 0.23861440203685816,
+        "8000-24001": 0.1679637279768231
+      },
+      "fullScaleSamples": 12975
+    }
+  },
+  "bleed": {
+    "seconds": 15.0,
+    "rmsDbfs": -200.0,
+    "peakDbfs": -200.0,
+    "nonzeroFraction": 0.0,
+    "bandPowerPercent": {
+      "0-80": 0.0,
+      "80-300": 0.0,
+      "300-1000": 0.0,
+      "1000-4000": 0.0,
+      "4000-8000": 0.0,
+      "8000-24001": 0.0
+    },
+    "referencePeakDbfs": -18.463242380151744,
+    "projectedRmsDbfs": -200.0,
+    "correlation": null,
+    "lagMs": null,
+    "streamVolumePercent": 50,
+    "nonzeroSeconds": 1.8,
+    "zeroFloorDbfs": -200.0
+  },
+  "switch": [
+    {
+      "target": "nexigo",
+      "observations": [
+        [
+          0.06850098700033413,
+          true,
+          -24.925003787866746
+        ]
+      ]
+    },
+    {
+      "target": "hyperx",
+      "observations": [
+        [
+          0.045188472000063484,
+          true,
+          -33.93343863854114
+        ]
+      ]
+    }
+  ],
+  "cleanup": {
+    "defaultRestored": true,
+    "modulesUnchanged": true,
+    "displayUnchanged": true
+  },
+  "ended": "2027-01-01 10:34:34 PST",
+  "finalCleanup": {
+    "defaultSourceMatches": true,
+    "defaultSinkMatches": true,
+    "configuredSourceMatches": true,
+    "webcamProfileMatches": true,
+    "modulesMatch": true,
+    "displayMatches": true,
+    "noF4Streams": true,
+    "noF4Processes": true
+  }
+}

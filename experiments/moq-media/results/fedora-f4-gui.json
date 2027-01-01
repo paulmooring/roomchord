@@ -1,0 +1,18 @@
+{
+  "started": "2027-01-01 10:34:02 PST",
+  "aliveAt12s": true,
+  "screenshotExit": 0,
+  "screenshotBytes": 100103,
+  "screenshotFormat": "PNG image data, 1260 x 954, 8-bit/color RGBA, non-interlaced",
+  "aliveAtEnd": true,
+  "seconds": 60.30910325600007,
+  "samples": 61,
+  "meanCpuCores": 0.0009948820884749755,
+  "peakCpuCores": 0.009949906845737906,
+  "meanRssMiB": 565.7091444672132,
+  "peakRssMiB": 565.76953125,
+  "peakProcesses": 3,
+  "exitCode": -15,
+  "remainingOwnedProcesses": 0,
+  "ended": "2027-01-01 10:35:16 PST"
+}

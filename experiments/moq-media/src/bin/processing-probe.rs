@@ -125,7 +125,46 @@ fn correlated(samples: &[f32], reference: &[f32]) -> f64 {
     }
     max
 }
+// F4: use recorded 48 kHz mono s16le PCM with the same S3 impulse and windows.
+fn recorded_fixture(path: &str) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    let room: Vec<f32> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b) as f32 / 32768.)
+        .collect();
+    let n = RATE * 12;
+    anyhow::ensure!(room.len() >= n, "need 12 seconds of recorded PCM");
+    let input: Vec<_> = (0..n).map(|i| impulse(i) + 0.25 * room[i]).collect();
+    let silence = vec![0.; n];
+    let off = process(&input, &silence, false, false)?;
+    let on = process(&input, &silence, true, false)?;
+    let levels = [-12., 0., 12.];
+    let mut agc = Vec::new();
+    for level in levels {
+        let scaled: Vec<_> = input
+            .iter()
+            .map(|s| s * 0.25 * 10.0f32.powf(level / 20.))
+            .collect();
+        let off = process(&scaled, &silence, false, false)?;
+        let on = process(&scaled, &silence, false, true)?;
+        agc.push(json!({"relativeDb":level,"inputPeak":peak(&scaled),"offDb":db(&windows(&off,false)),"onDb":db(&windows(&on,false)),"outputPeak":peak(&on),"minPulsePeak":minimum_pulse_peak(&on)}));
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "ns":{"offNoiseDb":db(&windows(&off,true)),"onNoiseDb":db(&windows(&on,true)),"reductionDb":db(&windows(&off,true))-db(&windows(&on,true)),"inputPeak":peak(&input),"outputPeak":peak(&on),"minPulsePeak":minimum_pulse_peak(&on)},
+            "agc":agc,"seconds":12,"warmupSeconds":5,"roomMixGain":0.25
+        }))?
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    if let Some(path) = std::env::args().nth(1) {
+        return recorded_fixture(&path);
+    }
     let n = RATE * 12;
     let silence = vec![0.; n];
     let mut seed = 12345;

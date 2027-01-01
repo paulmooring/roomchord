@@ -541,41 +541,6 @@ async fn connect_ticket(
     Ok(Json(ConnectTicketResponse { ticket, expires_in }).into_response())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::to_bytes;
-    use serde_json::{Value, json};
-
-    #[tokio::test]
-    async fn shared_error_envelope() {
-        let response = ApiError::ambiguous_credentials().into_response();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(
-            body,
-            json!({"code":"ambiguous_credentials", "message":"ambiguous credentials", "retryable":false})
-        );
-
-        let response = ApiError::rate_limited(3).into_response();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(response.headers()[header::RETRY_AFTER], "3");
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(
-            body,
-            json!({"code":"rate_limited", "message":"rate limited", "retryable":true, "retry_after_ms":3000})
-        );
-
-        let response = ApiError::rate_limited_ms(1501).into_response();
-        assert_eq!(response.headers()[header::RETRY_AFTER], "2");
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(body["retry_after_ms"], 1501);
-    }
-}
-
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let mut response = next.run(request).await;
     response
@@ -837,4 +802,39 @@ async fn review(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn shared_error_envelope() {
+        let response = ApiError::ambiguous_credentials().into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"code":"ambiguous_credentials", "message":"ambiguous credentials", "retryable":false})
+        );
+
+        let response = ApiError::rate_limited(3).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "3");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"code":"rate_limited", "message":"rate limited", "retryable":true, "retry_after_ms":3000})
+        );
+
+        let response = ApiError::rate_limited_ms(1501).into_response();
+        assert_eq!(response.headers()[header::RETRY_AFTER], "2");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["retry_after_ms"], 1501);
+    }
 }

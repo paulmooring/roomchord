@@ -14,8 +14,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: '.node-version'
       - name: Install pinned Rust toolchain
@@ -85,7 +85,7 @@ jobs:
             done
             exit 1
           '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event.repository.private
         with:
           name: squelch-linux-appimage-candidate
@@ -110,7 +110,7 @@ jobs:
           printf '%s\n' "$TESTER_RECIPIENT" > "$RUNNER_TEMP/squelch-recipient.pub"
           tar -cf - ./*.AppImage ./*.sha256 ./*.build-info.txt | \
             age -R "$RUNNER_TEMP/squelch-recipient.pub" -o "$RUNNER_TEMP/squelch-candidate.tar.age"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.tester_recipient != ''
         with:
           name: squelch-encrypted-tester-candidate

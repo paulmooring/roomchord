@@ -1,0 +1,7 @@
+{
+  "productName": "roomchord",
+  "identifier": "gg.pwm.roomchord",
+  "build": { "frontendDist": "../../web/dist" },
+  "app": { "windows": [{ "label": "main", "title": "Roomchord", "width": 1100, "height": 800 }] },
+  "bundle": { "active": true, "targets": ["appimage"], "icon": ["icons/icon.png"] }
+}

@@ -60,7 +60,7 @@ export type ThreadPane = Pane & {
   parent_message_preview: { body: string; deleted_at: string | null; deleted: boolean } | null;
 };
 export type CommandPayload = { type: string; [key: string]: unknown };
-export type Command = (payload: CommandPayload) => boolean;
+export type Command = (payload: CommandPayload) => boolean | Promise<boolean>;
 
 export type ViewListener = (view: ViewState) => void;
 export type SessionLostListener = () => void;
@@ -78,6 +78,6 @@ export interface CoreBridge {
   setSeenSeq(id: string, seq: number): void;
   markRead(id: string, seq: number): void;
   loadOlder(id: string): void;
-  sendMessage(id: string, body: string): boolean;
+  sendMessage(id: string, body: string): boolean | Promise<boolean>;
   sendAgain(id: string, confirm: () => boolean): void;
 }

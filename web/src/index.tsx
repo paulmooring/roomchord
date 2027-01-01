@@ -1,8 +1,14 @@
 import { render } from "@solidjs/web";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import { api, createWasmBridge, HttpError } from "./bridge/wasm";
+import { api as browserApi, createWasmBridge, HttpError } from "./bridge/wasm";
+import { createTauriBridge, getBootstrapState, logout, nativeApi } from "./bridge/tauri";
+
 import type { ActionKind, Category, Command, Conversation, CoreBridge, Message, Pane, ThreadPane, ViewState } from "./bridge/types";
 import "./style.css";
+
+const isTauri = "__TAURI_INTERNALS__" in window;
+const createBridge = isTauri ? createTauriBridge : createWasmBridge;
+const api = isTauri ? nativeApi : browserApi;
 
 type ChatActions = {
   command: Command;
@@ -11,7 +17,7 @@ type ChatActions = {
   closeThread: () => void;
   setSeenSeq: (id: string, seq: number) => void;
   loadOlder: (id: string) => void;
-  send: (id: string, body: string) => boolean;
+  send: (id: string, body: string) => boolean | Promise<boolean>;
   sendAgain: (id: string) => void;
 };
 type Editor = { kind: "category" | "channel" | "scope" | "dm" | "rename" | "add"; id?: string; scopeType?: "category" | "channel" };
@@ -39,8 +45,8 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   const [linkFeedback, setLinkFeedback] = createSignal("");
   const [localFeedback, setLocalFeedback] = createSignal("");
   const actions: ChatActions = {
-    command: payload => {
-      const submitted = bridge.command(payload);
+    command: async payload => {
+      const submitted = await bridge.command(payload);
       setLocalFeedback(submitted ? "" : "Action could not be submitted. Check your input and permissions.");
       return submitted;
     },
@@ -49,8 +55,8 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
     closeThread: bridge.closeThread,
     setSeenSeq: bridge.setSeenSeq,
     loadOlder: bridge.loadOlder,
-    send: (id, body) => {
-      const submitted = bridge.sendMessage(id, body);
+    send: async (id, body) => {
+      const submitted = await bridge.sendMessage(id, body);
       setLocalFeedback(submitted ? "" : "Message could not be submitted. Check your input and permissions.");
       return submitted;
     },
@@ -174,6 +180,7 @@ function Workspace(props: { view: () => ViewState; actions: ChatActions }) {
 function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions; busy: () => boolean; edit: (kind: Editor["kind"], id?: string) => void; thread?: () => ThreadPane }) {
   const pane = props.pane;
   const [draft, setDraft] = createSignal("");
+  const [submitting, setSubmitting] = createSignal(false);
   let timeline: HTMLDivElement;
   function reportSeen() {
     if (!timeline?.isConnected || timeline.clientHeight === 0) return;
@@ -269,14 +276,19 @@ function MessagePane(props: { pane: () => Pane; id: string; actions: ChatActions
         </li>}</For>
       </ul>
     </div>
-    <form class="composer" onSubmit={event => {
+    <form class="composer" onSubmit={async event => {
       event.preventDefault();
-      if (props.actions.send(props.id, draft())) setDraft("");
+      if (submitting()) return;
+      const submittedDraft = draft();
+      setSubmitting(true);
+      try {
+        if (await props.actions.send(props.id, submittedDraft) && draft() === submittedDraft) setDraft("");
+      } finally { setSubmitting(false); }
     }}>
       <Show when={blocked()}><p class="notice" role="status">{reason()}</p></Show>
       <label for={props.thread ? "thread-message" : "message"}>{props.thread ? "Thread message" : "Message"}</label>
       <textarea id={props.thread ? "thread-message" : "message"} value={draft()} disabled={blocked()} onInput={event => setDraft(event.currentTarget.value)} />
-      <button type="submit" disabled={blocked() || !draft().trim()}>Send</button>
+      <button type="submit" disabled={blocked() || submitting() || !draft().trim()}>Send</button>
     </form>
   </div>;
 }
@@ -290,9 +302,9 @@ function MessageRow(props: { message: () => Message; conversationId: string; act
   return <li class="message-row">
     <strong>{message().author_display_name}</strong> <Show when={message().edited}><small class="muted">(edited)</small></Show>
     <Show when={editing() && message().can_edit} fallback={<p class={message().deleted_at ? "tombstone" : ""}>{message().deleted_at ? "Message deleted" : message().body}</p>}>
-      <form onSubmit={event => {
+      <form onSubmit={async event => {
         event.preventDefault();
-        if (command({ type: "edit_message", ...target(), body: body() })) setEditing(false);
+        if (await command({ type: "edit_message", ...target(), body: body() })) setEditing(false);
       }}>
         <textarea aria-label="Edit message" value={body()} onInput={event => setBody(event.currentTarget.value)} />
         <div class="toolbar"><button disabled={props.busy() || !body().trim()}>Save edit</button><button type="button" onClick={() => setEditing(false)}>Cancel</button></div>
@@ -331,8 +343,8 @@ function ConversationEditor(props: {
   const busy = () => view().action_busy;
   const isChannel = item.kind === "channel";
   const title = item.kind === "dm" ? "New DM / Group DM" : item.kind === "scope" ? "Role permissions" : item.kind === "rename" ? "Rename group DM" : item.kind === "add" ? "Add member" : `${item.id ? "Edit" : "New"} ${item.kind}`;
-  function submit(payload: Parameters<Command>[0]) {
-    if (props.command(payload)) props.close();
+  async function submit(payload: Parameters<Command>[0]) {
+    if (await props.command(payload)) props.close();
     else setError("Action could not be submitted. Check your input and permissions.");
   }
   function save(event: SubmitEvent) {
@@ -707,14 +719,36 @@ function App() {
       </form>
     </Show>
   }>
-    <Chat createBridge={createWasmBridge} initialTicket={takeTicket()} signOut={signOut} sessionLost={sessionLost} invite={token} dismiss={dismiss} />
+    <Chat createBridge={createBridge} initialTicket={takeTicket()} signOut={signOut} sessionLost={sessionLost} invite={token} dismiss={dismiss} />
   </Show>;
+}
+
+function NativeApp() {
+  const [ready, setReady] = createSignal(false);
+  const [status, setStatus] = createSignal("Checking session…");
+  const [ephemeral, setEphemeral] = createSignal(false);
+  function sessionLost() { setReady(false); setStatus("Sign in to continue"); }
+  void getBootstrapState().then(state => {
+    setEphemeral(state.ephemeral);
+    setReady(state.has_token);
+    setStatus(state.instance_url ? "Sign in to continue" : "No instance configured");
+  }).catch(() => setStatus("Could not load the desktop client."));
+  async function signOut() {
+    try { await logout(); sessionLost(); }
+    catch { setStatus("Could not sign out."); setReady(false); }
+  }
+  return <>
+    <Show when={ephemeral()}><p role="status">System keyring unavailable. Credentials are kept in memory only.</p></Show>
+    <Show when={ready()} fallback={<p role="status">{status()}</p>}>
+      <Chat createBridge={createBridge} initialTicket="" signOut={signOut} sessionLost={sessionLost} invite={() => null} dismiss={() => {}} />
+    </Show>
+  </>;
 }
 
 const root = document.getElementById("app");
 if (root) {
   try {
-    render(App, root);
+    render(isTauri ? NativeApp : App, root);
   } catch {
     root.textContent = "Could not load the chat client.";
   }

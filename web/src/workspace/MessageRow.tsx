@@ -13,6 +13,12 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
   const [threadName, setThreadName] = createSignal("");
   const [threadError, setThreadError] = createSignal("");
   let starting = false;
+  let row!: HTMLLIElement;
+  let editTrigger: HTMLButtonElement | undefined;
+  function closeEdit() {
+    setEditing(false);
+    queueMicrotask(() => { if (alive && row?.isConnected) (editTrigger?.isConnected && !editTrigger.disabled ? editTrigger : row).focus({preventScroll:true}); });
+  }
   let threadTrigger!: HTMLButtonElement;
   let alive = true;
   onCleanup(() => { alive = false; });
@@ -21,7 +27,7 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
   const time = () => { const value = message().created_at; return value && Number.isFinite(Date.parse(value)) ? new Date(value) : undefined; };
   const command = props.actions.command;
   const target = () => ({ conversation_id: props.conversationId, message_id: message().message_id });
-  return <li tabindex={-1} class="message-row" data-message-id={message().message_id} data-seq={message().seq} data-author-id={message().author_account_id}>
+  return <li ref={row} tabindex={-1} class="message-row" data-message-id={message().message_id} data-seq={message().seq} data-author-id={message().author_account_id}>
     <Show when={props.unreadBoundary}><div class="unread-boundary">New messages</div></Show>
     <div class="message-meta">
     <span class="message-avatar" aria-hidden="true">{(message().author_display_name || "?").trim().slice(0, 2).toUpperCase()}</span><strong>{message().author_display_name}</strong><Show when={time()}>{stamp => <time datetime={message().created_at} title={stamp().toLocaleString()}>{stamp().toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</time>}</Show><Show when={message().edited}><small class="muted">(edited)</small></Show></div>
@@ -33,17 +39,17 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
         const session = props.sessionKey();
         setSaving(true);
         try {
-          if (await command({ type: "edit_message", ...target(), body: submitted }) && alive && session === props.sessionKey() && message().can_edit && body() === submitted) setEditing(false);
+          if (await command({ type: "edit_message", ...target(), body: submitted }) && alive && session === props.sessionKey() && message().can_edit && body() === submitted) closeEdit();
         } finally { if (alive) setSaving(false); }
       }}>
-        <textarea aria-label="Edit message" value={body()} onInput={event => setBody(event.currentTarget.value)} />
-        <div class="toolbar"><button disabled={props.busy() || saving() || !body().trim()}>Save edit</button><button type="button" onClick={() => setEditing(false)}>Cancel</button></div>
+        <textarea ref={element => queueMicrotask(() => { if (element.isConnected) element.focus(); })} aria-label="Edit message" value={body()} onInput={event => setBody(event.currentTarget.value)} />
+        <div class="toolbar"><button disabled={props.busy() || saving() || !body().trim()}>Save edit</button><button type="button" onClick={closeEdit}>Cancel</button></div>
       </form>
     </Show>
     <div class="toolbar message-actions">
-      <Show when={message().can_edit && !editing()}><button disabled={props.busy() || saving()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}>Edit</button></Show>
+      <Show when={message().can_edit && !editing()}><button ref={editTrigger} disabled={props.busy() || saving()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}>Edit</button></Show>
       <Show when={message().can_delete && props.sessionKey()} keyed>{session =>
-        <ConfirmAction title="Delete this message?" description="Everyone in this conversation will see a deleted message in its place." label="Delete"
+        <ConfirmAction title="Delete this message?" description="Everyone in this conversation will see a deleted message in its place." label="Delete" fallbackFocus={() => row}
           disabled={props.busy() || !message().can_delete || session !== props.sessionKey()}
           confirm={() => session === props.sessionKey() && message().can_delete && !props.busy() && command({ type: "delete_message", ...target() })} />
       }</Show>

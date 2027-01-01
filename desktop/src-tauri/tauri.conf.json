@@ -3,7 +3,7 @@
   "identifier": "gg.pwm.squelch",
   "build": { "frontendDist": "../../web/dist" },
   "app": {
-    "windows": [{ "label": "main", "title": "Squelch", "width": 1100, "height": 800 }],
+    "windows": [{ "label": "main", "title": "Squelch", "width": 1100, "height": 800, "zoomHotkeysEnabled": true }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://* wss://*; object-src 'none'; base-uri 'none'; form-action 'self'"
     }

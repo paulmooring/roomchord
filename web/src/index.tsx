@@ -18,6 +18,7 @@ import type { ChatProps } from "./onboarding/types";
 import { NativeApp } from "./onboarding/NativeApp";
 import { BrowserApp } from "./onboarding/BrowserApp";
 import { InviteEntry } from "./onboarding/InviteEntry";
+import { installModalFocus } from "./components/modalFocus";
 
 function Chat(props: ChatProps & { createBridge: () => CoreBridge }) {
   const bridge = props.createBridge();
@@ -92,7 +93,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
       if (view().synchronized && session === sessionKey()) setLocalFeedback(submitted ? "" : "Message could not be submitted. Check your input and permissions.");
       return submitted;
     },
-    sendAgain: id => bridge.sendAgain(id, () => window.confirm("Sending again may create a duplicate message. Continue?")),
+    sendAgain: id => bridge.sendAgain(id, () => true),
   };
 
   return <div class="chat-app">
@@ -113,7 +114,10 @@ const root = document.getElementById("app");
 if (root) {
   try {
     const renderChat = (props: ChatProps) => <Chat {...props} createBridge={createBridge} />;
-    render(() => isTauri ? <NativeApp chat={renderChat} /> : <BrowserApp chat={renderChat} />, root);
+    render(() => {
+      onCleanup(installModalFocus());
+      return isTauri ? <NativeApp chat={renderChat} /> : <BrowserApp chat={renderChat} />;
+    }, root);
   } catch {
     root.textContent = "Could not load the chat client.";
   }

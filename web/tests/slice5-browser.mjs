@@ -20,6 +20,7 @@ let releaseDelayedList;
 async function page() {
   const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
   const tab = await context.newPage();
+  if (process.env.SQUELCH_TEST_WSS === "1") await tab.addInitScript(() => { globalThis.WebTransport = undefined; });
   const cdp = await context.newCDPSession(tab);
   await cdp.send("Network.enable");
   cdp.on("Network.webTransportConnectionEstablished", () => transports.add("WebTransport"));

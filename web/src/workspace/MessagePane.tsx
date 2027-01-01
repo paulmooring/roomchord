@@ -11,7 +11,7 @@ export function MessagePane(props: { pane: () => Pane; id: string; actions: Chat
   const memory = props.memory.get(props.id);
   const blocked = () => pane().archived || props.thread?.().parent_archived || !pane().can_send;
   const reason = () => props.thread?.().parent_archived ? "Parent conversation is archived." : pane().archived ? "This conversation is archived." : "You do not have permission to send messages.";
-  return <div class={props.thread ? "message-pane thread-pane" : "message-pane"} inert={props.covered?.() ?? false}>
+  return <div role="region" aria-label={props.thread ? "Thread conversation" : "Current conversation"} class={props.thread ? "message-pane thread-pane" : "message-pane"} inert={props.covered?.() ?? false}>
     <ConversationHeader pane={pane} id={props.id} actions={props.actions} busy={props.busy} edit={props.edit} thread={props.thread} compact={props.compact} groupLimit={props.groupLimit} />
     <Show when={props.thread}>
       <div class="parent-preview"><strong>Parent message</strong>

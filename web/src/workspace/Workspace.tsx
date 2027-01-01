@@ -11,6 +11,19 @@ import { ConversationEditor } from "./ConversationEditor";
 
 export function Workspace(props: { view: () => ViewState; actions: ChatActions; previouslySelected: () => boolean; memory: ConversationMemory; action: (kind: ActionKind, target?: string, enabled?: boolean) => void; sessionLost:()=>void; instance:string; nativeInvitation?:()=>JSX.Element }) {
   const [editor, setEditor] = createSignal<Editor>();
+  let editorTrigger: HTMLElement | undefined;
+  let adminTrigger!: HTMLButtonElement;
+  function closeEditor(item: Editor) {
+    if (editor() !== item) return;
+    const trigger = editorTrigger;
+    editorTrigger = undefined;
+    setEditor(undefined);
+    queueMicrotask(() => {
+      if (editor()) return;
+      if (trigger?.isConnected && !trigger.closest("[hidden], [inert]") && !trigger.matches(":disabled") && trigger.getClientRects().length) trigger.focus({preventScroll:true});
+      else if (opener?.isConnected) opener.focus({preventScroll:true});
+    });
+  }
   const [adminOpen,setAdminOpen]=createSignal(false);
   const [collapsed, setCollapsed] = createSignal(false);
   const [sections, setSections] = createSignal<ReadonlySet<string>>(new Set<string>());
@@ -47,11 +60,18 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
       const messageId = restoreThreadFocus;
       restoreThreadFocus = undefined;
       requestAnimationFrame(() => {
+        // An explicit focus change made while the view was settling wins.
+        const focused = document.activeElement;
+        if (focused && focused !== document.body && focused.isConnected && !focused.closest(".thread-pane")) return;
         const row = document.querySelector<HTMLElement>(`.conversation-slot [data-message-id="${CSS.escape(messageId)}"]`);
         (row?.querySelector<HTMLElement>(".thread-chip") ?? row ?? document.querySelector<HTMLElement>(".conversation-slot .pane-header h2"))?.focus({preventScroll:true});
       });
     } else if (id && compact()) {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>(".thread-pane .thread-back")?.focus({preventScroll:true}));
+      requestAnimationFrame(() => {
+        if (view().active_thread?.id === id && compact() && !document.activeElement?.closest(".thread-pane")) {
+          document.querySelector<HTMLElement>(".thread-pane .thread-back")?.focus({preventScroll:true});
+        }
+      });
     }
   });
   const channels = () => [...view().uncategorized_channels, ...view().categories.flatMap(category => category.channels)];
@@ -84,12 +104,14 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
     navigationDialog?.close();
   });
   function edit(kind: Editor["kind"], id?: string, scopeType?: Editor["scopeType"]) {
-    closeDrawer();
+    editorTrigger = adminOpen() ? adminTrigger : drawer() ? opener : document.activeElement as HTMLElement;
+    closeDrawer(false);
     setAdminOpen(false);
     setEditor({ kind, id, scopeType });
   }
   function select(id: string) {
     closeDrawer();
+    editorTrigger = undefined;
     setEditor(undefined);
     actions.select(id);
   }
@@ -109,7 +131,8 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
       <button type="button" id="navigation-toggle" ref={opener} aria-expanded={(compact() ? drawer() : showSidebar()) ? "true" : "false"} onClick={toggle}>
         {compact() ? "Open navigation" : showSidebar() ? "Hide navigation" : "Show navigation"}
       </button>
-      <button type="button" onClick={() => setAdminOpen(true)}>Community settings</button>
+      <button ref={adminTrigger} type="button" onClick={() => setAdminOpen(true)}>Community settings</button>
+      <button class="skip-conversation" type="button" onClick={() => document.querySelector<HTMLElement>(threadOnly() ? ".thread-pane .pane-header h2" : ".conversation-slot .pane-header h2, .conversation-slot .empty-pane h2")?.focus({preventScroll:true})}>Go to conversation</button>
     </div>
     <div class={`chat-workspace${showSidebar() ? "" : " sidebar-hidden"}${view().active_thread ? " has-thread" : ""}${threadOnly() ? " thread-only" : ""}`}>
       <Show when={showSidebar()}>{navigator()}</Show>
@@ -134,7 +157,7 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
       </Show>
       <div class="conversation-slot" hidden={threadOnly()} inert={threadOnly() || drawer()}>
         <Show when={view().active_conversation?.id} keyed fallback={<div class="empty-pane">
-          <h2>{view().state === "pending" ? "Waiting for approval" : view().state === "rejected" ? "Join request rejected" : view().state === "lobby" ? "Community lobby" : props.previouslySelected() ? "Conversation unavailable" : "No conversation selected"}</h2>
+          <h2 tabindex={-1}>{view().state === "pending" ? "Waiting for approval" : view().state === "rejected" ? "Join request rejected" : view().state === "lobby" ? "Community lobby" : props.previouslySelected() ? "Conversation unavailable" : "No conversation selected"}</h2>
           <p>{view().state === "lobby" ? "Accept an invitation to join a community. You can also start a direct message." : channels().length || view().dms.length || view().group_dms.length ? "Choose a channel or direct message, or start a new DM." : "No conversations are available. Use navigation to start a direct message."}</p>
         </div>}>
           {id => <MessagePane pane={() => view().active_conversation!} memory={props.memory} groupLimit={view().group_dm_max_participants} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} />}
@@ -151,10 +174,10 @@ export function Workspace(props: { view: () => ViewState; actions: ChatActions; 
       const group = () => view().group_dms.find(group => group.id === item.id);
       const allowed = () => item.kind === "dm" || ((item.kind === "rename" || item.kind === "add") ? !!group() :
         (!item.id ? view().can_manage_channels : !!(item.scopeType === "category" || item.kind === "category" ? category()?.can_manage : channel()?.can_manage)));
-      createEffect(allowed, permitted => { if (!permitted) setEditor(undefined); });
+      createEffect(allowed, permitted => { if (!permitted) closeEditor(item); });
       return <Show when={allowed()}>
-        <Show when={item.kind === "dm" || item.kind === "add" || item.kind === "rename"} fallback={<ConversationEditor editor={item} view={view} category={category()} channel={channel()} command={actions.command} close={() => setEditor(undefined)} />}>
-          <PrivateConversationEditor editor={item} view={view} group={group} command={actions.command} close={() => setEditor(undefined)} />
+        <Show when={item.kind === "dm" || item.kind === "add" || item.kind === "rename"} fallback={<ConversationEditor editor={item} view={view} category={category()} channel={channel()} command={actions.command} close={() => closeEditor(item)} />}>
+          <PrivateConversationEditor editor={item} view={view} group={group} command={actions.command} close={() => closeEditor(item)} />
         </Show>
       </Show>;
     }}</Show>

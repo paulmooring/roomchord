@@ -107,7 +107,8 @@ try {
   assert.equal(await button("Add member").isEnabled(),false);
   assert.deepEqual((await commands("add_group_dm_member")).at(-1),{type:"add_group_dm_member",conversation_id:"group",account_id:"carol"});
   await page.getByLabel("Message",{exact:true}).fill("group draft");
-  await button("Leave").click();await heading("Bob").waitFor();
+  await button("Leave").click();
+  await page.getByRole("dialog",{name:"Leave this group DM?"}).getByRole("button",{name:"Leave",exact:true}).click();await heading("Bob").waitFor();
   assert.equal(await page.getByText("group draft",{exact:true}).count(),0);
   const row=id=>page.locator('[data-message-id="'+id+'"]');
   for(const [id,title] of [["m1","First"],["m2","Second"]]){

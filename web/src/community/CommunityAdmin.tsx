@@ -22,7 +22,12 @@ export function CommunityAdmin(props: {
   const busy=()=>view().action_busy;
   const channels=()=>[...view().uncategorized_channels,...view().categories.flatMap(category=>category.channels)];
   const manage=()=>view().can_manage_channels||view().categories.some(c=>c.can_manage)||channels().some(c=>c.can_manage);
-  const scroll=(id:string)=>dialog.querySelector<HTMLElement>("#admin-"+id)?.scrollIntoView({block:"start"});
+  function scroll(id: string) {
+    const section = dialog.querySelector<HTMLElement>("#admin-" + id);
+    const heading = section?.querySelector<HTMLElement>("h3");
+    if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+    section?.scrollIntoView({block:"start"});
+  }
   function memberAction(kind:ActionKind,row:Member,enabled?:boolean) {
     if(!current()||busy())return false;
     const target=view().roster?.find(member=>member.account_id===row.account_id);

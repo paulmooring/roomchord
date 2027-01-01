@@ -309,3 +309,27 @@ main:has(.auth-screen) { max-width: none; margin: 0; padding: 0; }
 .device-list dl { display: grid; grid-template-columns: auto 1fr; gap: .2rem .7rem; margin: .5rem 0 0; font-size: .85rem; }
 .device-list dt { color: var(--muted); }
 .device-list dd { margin: 0; min-width: 0; }
+
+/* Keep compact/zoomed controls legible without forcing horizontal scrolling. */
+.account-actions, .account-actions > button { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.account-actions { max-width: min(24rem, 100%); }
+.account-actions > button { white-space: normal; max-width: 100%; }
+.account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-actions > button svg, .account-actions > button > [aria-hidden] { flex: none; }
+.message-meta strong, .toolbar, .admin-list li, .device-list li { min-width: 0; overflow-wrap: anywhere; }
+.device-list dl { grid-template-columns: auto minmax(0, 1fr); }
+.composer textarea, .message-row textarea, .modal input, .modal select { min-width: 0; max-width: 100%; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+.timeline:focus-visible { outline-offset: -3px; }
+.skip-conversation { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.skip-conversation:focus-visible { position: static; width: auto; height: auto; clip-path: none; }
+@media (prefers-contrast: more) {
+  :root { --muted: #d4dae1; --control-border: #a2abb9; --border: #748195; }
+  :focus-visible, .chat-app :focus-visible { outline-width: 3px; }
+}
+@media (forced-colors: active) {
+  :root { color-scheme: light dark; --accent: Highlight; --text: CanvasText; --muted: CanvasText; --control-border: ButtonText; --border: CanvasText; --window: Canvas; --navigator: Canvas; --surface: Canvas; --surface-raised: Canvas; --selection: Highlight; --on-accent: HighlightText; }
+  .sidebar .nav-item[aria-current="page"], .unread-count, .unread-badge { color: HighlightText; background: Highlight; forced-color-adjust: none; }
+  .unread-thread-dot { background: Highlight; border: 1px solid CanvasText; forced-color-adjust: none; }
+  .badge, .notice, .action-feedback { color: CanvasText; border: 1px solid CanvasText; }
+}

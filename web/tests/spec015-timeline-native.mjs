@@ -25,7 +25,8 @@ try {
     const commandLog = []; window.commands = commandLog;
     const emit = () => callbacks.get(listeners.get("core:view_updated"))?.({payload:JSON.stringify(state)});
     const setAlpha = update => { alpha={...alpha,...update}; if(state.active_conversation?.id==="a") state.active_conversation=alpha; emit(); };
-    window.prepend = () => setAlpha({messages:[...Array.from({length:50},(_,i)=>row(i+1)), ...alpha.messages],history_loading:false,history_exhausted:true});
+    window.prepend = () => setAlpha({messages:[...Array.from({length:50},(_,i)=>row(i+1)), ...alpha.messages],history_loading:false,history_error:false,history_exhausted:true});
+    window.historyFailed = () => setAlpha({history_loading:false,history_error:true});
     window.longHistory = () => setAlpha({messages:Array.from({length:1000},(_,i)=>row(i+1)), history_exhausted:true});
     window.append = () => setAlpha({messages:[...alpha.messages,row(alpha.messages.at(-1).seq+1)]});
     window.pending = pending => setAlpha({pending});
@@ -46,7 +47,7 @@ try {
         }
         if(cmd.type==="api")return {status:200,body:[]};
         if(cmd.type==="select_conversation"){state.active_conversation=cmd.id==="a"?alpha:beta;state.generation++;emit();}
-        if(cmd.type==="load_older")setAlpha({history_loading:true});
+        if(cmd.type==="load_older")setAlpha({history_loading:true,history_error:false});
         if(cmd.type==="send_to"){ const result=window.sendAccepted; await new Promise(resolve=>setTimeout(resolve,window.sendDelay)); return result; }
         return true;
       }
@@ -64,13 +65,20 @@ try {
   const before=await anchor(70);
   await button("Load older messages").evaluate(el=>el.click());
   await page.getByText("Loading messages…").waitFor();
+  await page.evaluate(()=>window.historyFailed());
+  await page.getByText("Could not load messages.").waitFor();
+  await button("Retry history").evaluate(el=>el.click());
+  await page.getByText("Loading messages…").waitFor();
   await page.evaluate(()=>window.prepend());
   await row(1).waitFor();
   await page.waitForFunction(()=>document.querySelectorAll(".message-row").length===100);
   await page.waitForFunction(()=>Math.abs(document.querySelector('[data-seq="70"]').getBoundingClientRect().top-document.querySelector(".timeline").getBoundingClientRect().top)<4);
   assert.ok(Math.abs(await anchor(70)-before)<4);
+  assert.equal(await page.locator("ol[role=log]").count(),0);
+  assert.equal(await page.locator(".timeline-container > [role=status]").first().textContent(),"");
   await page.evaluate(()=>window.append());
   await row(101).waitFor();
+  await page.getByText("1 new message received",{exact:true}).waitFor();
   assert.ok(Math.abs(await anchor(70)-before)<4);
   assert.equal(await page.locator(".unread-boundary").count(),1);
   for (const [width,height] of [[1440,900],[800,600],[1100,800]]) {
@@ -116,6 +124,7 @@ try {
   await page.waitForFunction(()=>document.querySelector("#message").value==="");
   await page.evaluate(()=>window.pending([{id:"unknown",body:"uncertain",status:"Delivery unknown"},{id:"rejected",body:"rejected",status:"Rejected"}]));
   await button("Send again").click();
+  await page.getByRole("dialog",{name:"Send again?"}).getByRole("button",{name:"Cancel"}).click();
   assert.equal(await page.evaluate(()=>commands.filter(c=>c.type==="send_again").length),0);
   await composer.fill("private draft");
   await row(102).getByRole("button",{name:"Edit",exact:true}).click();

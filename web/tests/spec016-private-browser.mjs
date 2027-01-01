@@ -146,7 +146,8 @@ try {
   await visible(a.locator(".thread-pane").getByText("group reply",{exact:true}));
   await a.getByLabel("Thread message",{exact:true}).fill("discard group draft");
   await button(a,"Close thread").click();
-  await button(a,"Leave").click(); await hidden(heading(a,"Renamed squad"));
+  await button(a,"Leave").click();
+  await button(a.getByRole("dialog",{name:"Leave this group DM?"}),"Leave").click(); await hidden(heading(a,"Renamed squad"));
   await hidden(row(a,"group parent")); await visible(heading(b,"Group discussion"));
   await b.waitForFunction(()=>document.querySelector(".members")?.textContent.includes("2 / 3 participants"));
   await button(b,"Add member").click();

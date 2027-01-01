@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { ConfirmAction } from "../components/primitives";
 import type { Pane, ThreadPane } from "../bridge/types";
 import type { ChatActions, Editor } from "./types";
 
@@ -16,7 +17,7 @@ export function ConversationHeader(props: { pane: () => Pane; id: string; action
         <div class="toolbar">
           <button disabled={props.busy()} onClick={() => props.edit("rename", props.id)}>Rename</button>
           <button disabled={props.busy() || pane().participants.length >= (props.groupLimit ?? 16)} onClick={() => props.edit("add", props.id)}>Add member</button>
-          <button disabled={props.busy()} onClick={() => { if (confirm("Leave this group DM?")) command({ type: "leave_group_dm", conversation_id: props.id }); }}>Leave</button>
+          <ConfirmAction title="Leave this group DM?" description={`Leave ${pane().label}. You will lose access to its messages and threads until another participant adds you again.`} label="Leave" disabled={props.busy()} confirm={() => command({ type: "leave_group_dm", conversation_id: props.id })}/>
         </div>
       </Show>
       <Show when={props.thread}>

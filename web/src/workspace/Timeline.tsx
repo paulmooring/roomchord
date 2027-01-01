@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { Pane } from "../bridge/types";
 import type { ChatActions } from "./types";
 import { MessageRow } from "./MessageRow";
+import { ConfirmAction } from "../components/primitives";
 import type { ConversationMemory, ScrollPosition } from "./ConversationMemory";
 
 export function Timeline(props: {
@@ -10,6 +11,8 @@ export function Timeline(props: {
 }) {
   const pane = props.pane;
   const [following, setFollowing] = createSignal(props.memory.position?.following ?? false);
+  const [announcement, setAnnouncement] = createSignal("");
+  const [deliveryAnnouncement, setDeliveryAnnouncement] = createSignal("");
   const [boundary, setBoundary] = createSignal(props.memory.position?.unreadBoundary);
   const visibleBoundary = createMemo(() => { const seq = boundary(); return seq === undefined ? undefined : pane().messages.find(message => message.seq >= seq)?.seq; });
   let timeline!: HTMLDivElement;
@@ -25,6 +28,28 @@ export function Timeline(props: {
   let position: ScrollPosition | undefined = props.memory.position;
   const rows = () => Array.from(timeline.querySelectorAll<HTMLElement>(".message-row"));
   const visible = () => timeline?.isConnected && timeline.clientHeight > 0 && !timeline.closest("[hidden], [inert]");
+  let lastKnownSeq = pane().messages.at(-1)?.seq;
+  if (lastKnownSeq === undefined && pane().history_exhausted) lastKnownSeq = 0;
+  let received = 0;
+  const mayAnnounce = () => visible() && !document.querySelector("dialog[open]");
+  createEffect(() => pane().messages.at(-1)?.seq, latest => {
+    if (latest === undefined || latest <= (lastKnownSeq ?? 0)) return;
+    if (lastKnownSeq !== undefined && mayAnnounce()) {
+      received += pane().messages.filter(message => message.seq > lastKnownSeq!).length;
+      setAnnouncement(`${received} new message${received === 1 ? "" : "s"} received`);
+    }
+    lastKnownSeq = latest;
+  });
+  let oldDeliveries = new Map(pane().pending.map(item => [item.id, item.status]));
+  createEffect(() => JSON.stringify(pane().pending.map(item => [item.id, item.status])), () => {
+    const pending = pane().pending;
+    const changed = pending.filter(item => oldDeliveries.get(item.id) !== item.status);
+    oldDeliveries = new Map(pending.map(item => [item.id, item.status]));
+    if (!mayAnnounce() || !changed.length) return;
+    const unknown = changed.filter(item => item.status === "Delivery unknown").length;
+    const rejected = changed.filter(item => item.status === "Rejected").length;
+    if (unknown || rejected) setDeliveryAnnouncement([unknown && `${unknown} message delivery unknown`, rejected && `${rejected} message rejected`].filter(Boolean).join(". "));
+  });
   const nearBottom = () => timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 48;
   function capture() {
     if (!visible() || !initialized || restoring || !props.memory.active() || !rows().length) return;
@@ -140,7 +165,9 @@ export function Timeline(props: {
     viewport?.removeEventListener("resize", scheduleLayout);
   });
   return <div class="timeline-container">
-    <div class="timeline" ref={element => { timeline = element; observer.observe(element); scheduleLayout(); }} onScroll={scroll}>
+    <p class="visually-hidden" role="status" aria-atomic="true">{announcement()}</p>
+    <p class="visually-hidden" role="status" aria-atomic="true">{deliveryAnnouncement()}</p>
+    <div class="timeline" tabindex={0} role="region" aria-label={props.thread ? "Thread timeline" : "Message timeline"} ref={element => { timeline = element; observer.observe(element); scheduleLayout(); }} onScroll={scroll}>
       <div class="history-controls">
         <Show when={pane().history_loading}><span role="status">Loading messages…</span></Show>
         <Show when={pane().history_error}><span role="status">Could not load messages.</span></Show>
@@ -149,7 +176,7 @@ export function Timeline(props: {
         </Show>
         <Show when={pane().history_exhausted && pane().messages.length}><span class="muted">Beginning of conversation</span></Show>
       </div>
-      <ol ref={element => observer.observe(element)} aria-label={props.thread ? "Thread message history" : "Message history"} role="log">
+      <ol ref={element => observer.observe(element)} aria-label={props.thread ? "Thread message history" : "Message history"}>
         <For each={pane().messages} keyed={message => message.message_id}>{message =>
           <MessageRow message={message} conversationId={props.id} actions={props.actions} busy={props.busy} sessionKey={props.sessionKey}
             unreadBoundary={message().seq === visibleBoundary()} />
@@ -158,7 +185,7 @@ export function Timeline(props: {
       <Show when={!pane().messages.length && !pane().history_loading && !pane().history_error}><p class="muted">No messages yet.</p></Show>
       <ul class="deliveries" aria-label="Delivery status">
         <For each={pane().pending} keyed={delivery => delivery.id}>{delivery => <li><p>{delivery().body}</p><small>{delivery().status}</small>
-          <Show when={delivery().status === "Delivery unknown"}><button disabled={props.blocked} onClick={() => props.actions.sendAgain(delivery().id)}>Send again</button></Show>
+          <Show when={delivery().status === "Delivery unknown"}><ConfirmAction title="Send again?" description="The previous delivery is uncertain. Sending again may create a duplicate message." label="Send again" disabled={props.blocked} confirm={() => { if (props.blocked || delivery().status !== "Delivery unknown") return false; props.actions.sendAgain(delivery().id); return true; }} /></Show>
         </li>}</For>
       </ul>
     </div>

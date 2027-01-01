@@ -41,7 +41,7 @@ export function AccountStrip(props: {
     <Brand />
     <div class="account-context"><p role="status">{connection()}</p></div>
     <div class="account-actions">
-      <Button ref={trigger} variant="icon" aria-label="Account settings" onClick={() => setOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>{identity()} ▾</Button>
+      <Button ref={trigger} variant="icon" aria-label="Account settings" onClick={() => setOpen(true)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg><span class="account-name" title={identity()}>{identity()}</span><span aria-hidden="true">▾</span></Button>
     </div>
     <Show when={open()}><dialog class="account-panel modal" aria-label="Account settings" ref={element => {
         dialog = element;

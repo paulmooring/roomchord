@@ -28,6 +28,7 @@ export function ConfirmAction(props: {
   label: string;
   disabled: boolean;
   confirm: () => boolean | Promise<boolean>;
+  fallbackFocus?: () => HTMLElement | undefined;
 }) {
   const [open, setOpen] = createSignal(false);
   const [pending, setPending] = createSignal(false);
@@ -35,11 +36,20 @@ export function ConfirmAction(props: {
   let trigger!: HTMLButtonElement;
   let dialog!: HTMLDialogElement;
   let alive = true;
-  onCleanup(() => { alive = false; });
+  onCleanup(() => {
+    alive = false;
+    if (props.fallbackFocus && (document.activeElement === document.body || document.activeElement === trigger || dialog?.contains(document.activeElement))) {
+      requestAnimationFrame(() => {
+        const fallback = props.fallbackFocus?.();
+        if (fallback?.isConnected && (document.activeElement === document.body || !document.activeElement?.isConnected)) fallback.focus({preventScroll:true});
+      });
+    }
+  });
   function close() {
     dialog?.close();
     setOpen(false);
-    if (trigger?.isConnected) trigger.focus();
+    if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+    else props.fallbackFocus?.()?.focus({preventScroll:true});
   }
   async function confirm() {
     if (submitting || props.disabled || !alive) return;

@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -28,9 +28,9 @@ Qualify the assembled Graphite UI under real desktop constraints. Turn failures 
 
 ## Acceptance
 
-- [ ] Attach a platform matrix with versions, test steps, measured results and open blockers. Distinguish emulation from native observations.
-- [ ] Test forced WSS fallback, failed certificate validation, server restart and loss during send. Verify no silent duplicate or stale access after recovery.
-- [ ] Demonstrate end-to-end keyboard completion, readable scaling and native accessibility feedback. Track unverified configurations explicitly.
-- [ ] Verify no externally hosted UI assets, fixture shortcuts, tokens in diagnostics or production CSP relaxations. Record regression fixes before packaging.
+- [x] Attach a platform matrix with versions, test steps, measured results and open blockers. Distinguish emulation from native observations.
+- [x] Test forced WSS fallback, failed certificate validation, server restart and loss during send. Verify no silent duplicate or stale access after recovery.
+- [x] Demonstrate end-to-end keyboard completion, readable scaling and native accessibility feedback. Track unverified configurations explicitly.
+- [x] Verify no externally hosted UI assets, fixture shortcuts, tokens in diagnostics or production CSP relaxations. Record regression fixes before packaging.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).

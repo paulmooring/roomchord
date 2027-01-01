@@ -74,6 +74,22 @@ The script builds inside `rust:1.100.1-bookworm` by default. Override the image 
 
 The `Desktop AppImage` GitHub Actions workflow can be run manually to produce a downloadable workflow artifact. Pushing a `v*` tag also publishes the AppImage as a GitHub Release asset.
 
+## macOS (local unsigned build)
+
+On Apple Silicon, install Xcode Command Line Tools (`xcode-select --install`), Rust via Rustup, Node.js/npm, and the build CLIs. From the repository root:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install tauri-cli --version '^2' --locked
+npm ci --prefix web
+npm --prefix web run build
+(cd desktop && CI=true cargo tauri build --config src-tauri/tauri.macos.conf.json --bundles app,dmg --no-sign -- --locked)
+```
+
+The build uses the macOS overlay and the host architecture. `CI=true` skips Finder scripting during DMG creation. Find the app and DMG under `desktop/src-tauri/target/release/bundle/macos/` and `desktop/src-tauri/target/release/bundle/dmg/`. Copies of the local build are kept in the gitignored `desktop/dist/macos/` directory so Cargo target cleans do not remove them.
+
+Locally built artifacts normally have no quarantine attribute. If a trusted copy acquires quarantine when transferred, use Finder's right-click **Open** where available, or remove that attribute from the copied app with `xattr -d com.apple.quarantine roomchord.app`. Signing identity, Apple Developer Program enrollment, notarization and public release publishing are deferred. The configured minimum macOS version is 15.0, pending compatibility testing.
+
 ## Troubleshooting
 
 - Missing WebKitGTK headers or `webkit2gtk-4.1` pkg-config errors: install the development packages above, then rerun the build. The 4.0 WebKitGTK headers are insufficient.

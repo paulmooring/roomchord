@@ -97,7 +97,10 @@ try {
   await page.waitForFunction(()=>document.activeElement?.id==="navigation-toggle");
   await activate(button(page,"Open navigation"));
   const channel=drawer.locator(".nav-row").filter({hasText:"# general"});
-  await activate(button(channel,"Roles"));
+  await activate(button(channel,"Conversation menu"));
+  const menu=drawer.getByRole("menu",{name:"Conversation options"});
+  await menu.getByRole("menuitem",{name:"Open channel"}).waitFor();
+  await page.keyboard.press("ArrowDown");await page.keyboard.press("ArrowDown");await page.keyboard.press("Enter");
   const scope=page.getByRole("dialog",{name:"Role permissions"});
   await tabTo(scope.getByRole("combobox"));
   await scope.getByRole("combobox").press("u");

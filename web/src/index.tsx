@@ -6,6 +6,8 @@ import { createTauriBridge } from "./bridge/tauri";
 import type { CoreBridge, ViewState } from "./bridge/types";
 import "./style.css";
 import "./workspace/graphite.css";
+import "./workspace/refinement.css";
+import { FeedbackBanner } from "./components/FeedbackBanner";
 
 import type { ChatActions } from "./workspace/types";
 import { type SettingsPage, personalPage } from "./settings/SettingsRail";
@@ -61,6 +63,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   onCleanup(memory.clear);
   const [linkFeedback, setLinkFeedback] = createSignal("");
   const [localFeedback, setLocalFeedback] = createSignal("");
+  const feedback = () => localFeedback() || view().feedback || linkFeedback();
   const [reconnecting, setReconnecting] = createSignal(false);
   const [settingsPage, setSettingsPage] = createSignal<SettingsPage>();
   const sessionKey = () => JSON.stringify([view().account_id, view().generation]);
@@ -73,8 +76,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   });
   let settingsSession = sessionKey();
   createEffect(sessionKey, key => {
-    setLocalFeedback(""); setLinkFeedback("");
-    if (key !== settingsSession) { settingsSession = key; setSettingsPage(undefined); }
+    if (key !== settingsSession) { settingsSession = key; setSettingsPage(undefined); setLocalFeedback(""); setLinkFeedback(""); }
   });
   createEffect(() => view().synchronized, synchronized => { if (!synchronized && !personalPage(settingsPage())) setSettingsPage(undefined); });
   async function reconnect() {
@@ -107,8 +109,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   return <div class="chat-app">
     <AccountStrip settingsPage={settingsPage} selectSettings={setSettingsPage} view={view} instance={props.instance} reconnecting={reconnecting} reconnect={reconnect} signOut={props.signOut} changeInstance={props.changeInstance} sessionLost={props.sessionLost} />
     <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
-    <Show when={linkFeedback()}><p role="status">{linkFeedback()}</p></Show>
-    <Show when={localFeedback() || view().feedback}><p class="action-feedback" role="status">{localFeedback() || view().feedback}</p></Show>
+    <FeedbackBanner text={feedback()} identity={view().command_outcome?.request_id} temporary={feedback() === "Action completed" || feedback().startsWith("Invitation accepted")} />
     <Show when={view().synchronized}>
       {props.invitationPrompt}
       <Show when={sessionKey()} keyed>

@@ -27,7 +27,7 @@ The Cargo workspace contains the Axum server and a shared Rust chat core. The So
 Use Rustup, Node.js 26.14.0, npm 12.2.3, and Docker with the Compose plugin. The repository pins Rust and its WASM target in `rust-toolchain.toml` and Node in `.node-version`. The Compose file starts PostgreSQL 19.0. Install the CLI version that matches the Rust WASM dependency:
 
 ```sh
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install wasm-bindgen-cli --version 0.2.132 --locked
 ```
 
 Start PostgreSQL, create a local owner account, and run the server from the repository root:

@@ -116,7 +116,7 @@ try {
 
   await page.evaluate(() => window.emitView({ can_manage_channels: true }));
   await button("New category", nav).click();
-  const editor = page.getByRole("dialog", { name: "New category" });
+  const editor = nav.getByRole("form", { name: "New category" });
   await editor.waitFor();
   await page.evaluate(() => window.emitView({ can_manage_channels: false }));
   await editor.waitFor({ state: "detached" });

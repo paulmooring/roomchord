@@ -4,6 +4,9 @@ export type ChatActions = {
   command: Command;
   select: (id: string) => void;
   openThread: (id: string) => void;
+  replyTo?: (conversationId: string, messageId: string) => void;
+  profile?: (accountId: string) => void;
+  canProfile?: (accountId: string) => boolean;
   closeThread: () => void;
   setSeenSeq: (id: string, seq: number) => void;
   loadOlder: (id: string) => void;

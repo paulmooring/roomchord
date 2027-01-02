@@ -5,6 +5,8 @@ import type { ChatActions, Editor } from "./types";
 import { type SettingsPage, personalPage } from "../settings/SettingsRail";
 import { Icon } from "../components/Icon";
 import { Navigator } from "./Navigator";
+import { ProfilePane } from "./ProfilePane";
+import { PendingThread } from "./PendingThread";
 import { MessagePane } from "./MessagePane";
 import type { ConversationMemory } from "./ConversationMemory";
 import { PrivateConversationEditor } from "./PrivateConversationEditor";
@@ -47,6 +49,9 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
   props.memory.reconcile(view());
   const actions: ChatActions = {
     ...props.actions,
+    replyTo,
+    profile:openProfile,
+    canProfile:id=>!!knownPerson(id),
     closeThread: () => {
       const thread = view().active_thread;
       const messageId = thread?.parent_message_id ?? view().active_conversation?.messages.find(message => message.thread?.id === thread?.id)?.message_id;
@@ -80,6 +85,129 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
   const channels = () => [...view().uncategorized_channels, ...view().categories.flatMap(category => category.channels)];
   const busy = () => view().action_busy;
   const sessionKey = () => JSON.stringify([view().account_id, view().generation]);
+  type PendingReply = { parent: string; message: string; session: string };
+  const [pendingReply,setPendingReply] = createSignal<PendingReply>();
+  const [profileId,setProfileId] = createSignal<string>();
+  function knownPerson(id:string) {
+    const state=view();
+    const known=state.users.find(user=>user.account_id===id) ?? state.active_conversation?.participants.find(user=>user.account_id===id)
+      ?? state.active_thread?.participants.find(user=>user.account_id===id)
+      ?? [...state.dms,...state.group_dms].flatMap(conversation=>conversation.participants).find(user=>user.account_id===id);
+    const member=state.roster?.find(user=>user.account_id===id);
+    return known ?? (member ? {account_id:member.account_id,display_name:member.name} : undefined);
+  }
+  const profilePerson = () => profileId() ? knownPerson(profileId()!) : undefined;
+  function openProfile(id:string) {
+    if(!knownPerson(id))return;
+    const hadPending=!!pendingReply();
+    clearPending();
+    if(view().active_thread||hadPending)props.actions.closeThread();
+    closeDrawer(false);
+    setProfileId(id);
+    queueMicrotask(()=>document.querySelector<HTMLElement>(".profile-pane h2")?.focus({preventScroll:true}));
+  }
+  function closeProfile() { setProfileId(undefined); queueMicrotask(()=>document.querySelector<HTMLElement>(".conversation-slot .pane-header h2")?.focus({preventScroll:true})); }
+  createEffect(()=>({id:profileId(),person:profilePerson()}),state=>{if(state.id && !state.person)setProfileId(undefined);});
+
+  const [replyWaiting,setReplyWaiting] = createSignal(false);
+  const [replyError,setReplyError] = createSignal("");
+  let firstReply: { target: PendingReply; body: string; previousOutcome?: string } | undefined;
+  let openingThread: string | undefined;
+  const pendingMessage = () => {
+    const pending = pendingReply();
+    const conversation = view().active_conversation;
+    return pending && conversation?.id === pending.parent ? conversation.messages.find(message=>message.message_id===pending.message) : undefined;
+  };
+  function clearPending() {
+    const target=pendingReply();
+    if(target)props.memory.discardEmptyReply(target.parent,target.message);
+    setPendingReply(undefined); setReplyWaiting(false); setReplyError(""); firstReply=undefined; openingThread=undefined;
+  }
+  function closePending() {
+    const messageId=pendingReply()?.message;
+    clearPending();
+    // Invalidate the Rust core's pending navigation revision even when
+    // creation was already submitted and cannot be canceled.
+    props.actions.closeThread();
+    queueMicrotask(()=>{const row=messageId&&document.querySelector<HTMLElement>(`.conversation-slot [data-message-id="${CSS.escape(messageId)}"]`);(row || document.querySelector<HTMLElement>(".conversation-slot .pane-header h2"))?.focus({preventScroll:true});});
+  }
+  function replyTo(conversationId:string,messageId:string) {
+    const conversation=view().active_conversation;
+    const message=conversation?.id===conversationId ? conversation.messages.find(row=>row.message_id===messageId) : undefined;
+    if (!message) return;
+    setProfileId(undefined);
+    if (message.thread) {
+      const draft=props.memory.replyDraft(conversationId,messageId);
+      if(draft.draft()) {
+        const actual=props.memory.get(message.thread.id);
+        actual.change(actual.draft() ? actual.draft()+"\n"+draft.draft() : draft.draft());
+      }
+      props.memory.forgetReply(conversationId,messageId);
+      clearPending(); props.actions.openThread(message.thread.id); return;
+    }
+    if (!message.can_start_thread || busy()) return;
+    if(view().active_thread) props.actions.closeThread();
+    clearPending();
+    setPendingReply({parent:conversationId,message:messageId,session:sessionKey()});
+    queueMicrotask(()=>document.querySelector<HTMLTextAreaElement>(".thread-pane textarea")?.focus({preventScroll:true}));
+  }
+  async function sendFirstReply(body:string) {
+    const target=pendingReply(), message=pendingMessage();
+    if (!target || !message || replyWaiting() || busy() || target.session!==sessionKey()) return false;
+    firstReply={target,body,previousOutcome:view().command_outcome?.request_id};
+    setReplyWaiting(true); setReplyError("");
+    if (message.thread) { openingThread=message.thread.id; props.actions.openThread(message.thread.id); }
+    else if (!message.can_start_thread || !await props.actions.command({type:"create_thread",parent_conversation_id:target.parent,parent_message_id:target.message,name:"Replies"})) {
+      if (pendingReply()===target) { firstReply=undefined;setReplyWaiting(false);setReplyError("Could not open this thread. Check access and try again."); }
+    }
+    // The provisional composer retains its draft until the authoritative
+    // thread arrives; it never sends to a provisional ID.
+    return false;
+  }
+  createEffect(() => ({ target:pendingReply(), message:pendingMessage(), state:view() }), snapshot=>{
+    const {target,message,state}=snapshot;
+    if(!target)return;
+    if(!state.synchronized || target.session!==sessionKey() || !message || (!message.thread && !message.can_start_thread)) {
+      props.memory.forgetReply(target.parent,target.message);
+      clearPending(); return;
+    }
+    const active=state.active_thread;
+    if(active && (active.parent_message_id===target.message || message.thread?.id===active.id)) {
+      const draft=props.memory.replyDraft(target.parent,target.message);
+      const body=draft.draft();
+      const actual=props.memory.get(active.id);
+      const attempt=firstReply;
+      const submitted=attempt?.target===target?attempt.body:undefined;
+      const focused=document.activeElement?.closest(".thread-pane");
+      const existing=actual.draft();
+      if(body && !existing) actual.change(body);
+      else if(body && !submitted) actual.change(existing+"\n"+body);
+      const revision=actual.revision();
+      props.memory.forgetReply(target.parent,target.message);
+      clearPending();
+      if(submitted && active.can_send && !active.archived && !active.parent_archived) {
+        actual.setSubmitting(true);
+        void Promise.resolve(props.actions.send(active.id,submitted)).then(accepted=>{
+          if(!actual.active())return;
+          if(accepted && actual.revision()===revision && actual.draft()===submitted) actual.change("");
+          else if(!accepted && actual.draft()!==submitted) actual.change(actual.draft() ? actual.draft()+"\n"+submitted : submitted);
+        }).finally(()=>{if(actual.active()) actual.setSubmitting(false);});
+      }
+      if(focused) queueMicrotask(()=>document.querySelector<HTMLTextAreaElement>(".thread-pane textarea")?.focus({preventScroll:true}));
+      return;
+    }
+    if(message.thread && openingThread!==message.thread.id) {
+      openingThread=message.thread.id;
+      props.actions.openThread(message.thread.id);
+    }
+    const outcome=state.command_outcome;
+    if(firstReply && outcome?.request_id!==firstReply.previousOutcome && outcome?.kind==="thread_created" && !outcome.ok && !outcome.message.includes("already exists")) {
+      firstReply=undefined;setReplyWaiting(false);setReplyError(outcome.message);
+    } else if(firstReply && state.feedback==="Action outcome unknown") {
+      firstReply=undefined;setReplyWaiting(false);setReplyError("Thread creation is still uncertain. Your reply has been kept.");
+    }
+  });
+
   createEffect(() => {
     const pane = view().active_conversation;
     if (!pane) return "";
@@ -113,6 +241,8 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
     setEditor({ kind, id, scopeType });
   }
   function select(id: string) {
+    clearPending();
+    setProfileId(undefined);
     closeDrawer();
     editorTrigger = undefined;
     setEditor(undefined);
@@ -123,14 +253,14 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
     else { setCollapsed(value => !value); queueMicrotask(() => opener()?.focus({ preventScroll: true })); }
   }
   const showSidebar = () => !compact() && !collapsed();
-  const threadOnly = () => compact() && !!view().active_thread;
+  const threadOnly = () => compact() && (!!view().active_thread || !!pendingReply() || !!profilePerson());
   const navigationToggle = () => <button class="icon-button" type="button" id="navigation-toggle"
     aria-label={compact() ? "Open navigation" : showSidebar() ? "Hide navigation" : "Show navigation"}
     title={compact() ? "Open navigation" : showSidebar() ? "Hide navigation" : "Show navigation"}
     aria-expanded={(compact() ? drawer() : showSidebar()) ? "true" : "false"} onClick={toggle}><Icon name="panel" /></button>;
   const skip = () => <button class="skip-conversation" type="button" onClick={() => document.querySelector<HTMLElement>(threadOnly() ? ".thread-pane .pane-header h2" : ".conversation-slot .pane-header h2, .conversation-slot .empty-pane h2")?.focus({preventScroll:true})}>Go to conversation</button>;
   const settings = () => <button class="icon-button" ref={adminTrigger} type="button" aria-label="Community settings" title="Community settings" onClick={() => openAdmin()}><Icon name="settings" /></button>;
-  const navigator = (isDrawer = false) => <Navigator view={view} select={select} edit={edit} collapsed={sections} toggle={toggleSection}
+  const navigator = (isDrawer = false) => <Navigator view={view} select={select} command={actions.command} profile={openProfile} edit={edit} collapsed={sections} toggle={toggleSection}
     header={isDrawer ? undefined : navigationToggle()} instance={props.instance}
     openCommunity={() => { closeDrawer(false); openAdmin(); }} skip={isDrawer ? undefined : skip()} />;
   const headerStart = () => <Show when={!showSidebar() && !threadOnly()}>{navigationToggle()}{skip()}</Show>;
@@ -142,7 +272,7 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
     <Show when={view().active_conversation && view().state !== "member"}>
       <p role="status" class="action-feedback">{view().state === "pending" ? "Waiting for approval" : view().state === "rejected" ? "Join request rejected" : "Community lobby"}</p>
     </Show>
-    <div class={`chat-workspace${showSidebar() ? "" : " sidebar-hidden"}${view().active_thread ? " has-thread" : ""}${threadOnly() ? " thread-only" : ""}`}>
+    <div class={`chat-workspace${showSidebar() ? "" : " sidebar-hidden"}${(view().active_thread || pendingReply() || profilePerson()) ? " has-thread" : ""}${threadOnly() ? " thread-only" : ""}`}>
       <Show when={showSidebar()}>{navigator()}</Show>
       <Show when={compact() && drawer()}>
         <dialog class="navigation-drawer" aria-label="Conversation navigation"
@@ -152,10 +282,11 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
           onCancel={event => { event.preventDefault(); closeDrawer(); }}
           onClick={event => { if (event.target === event.currentTarget) closeDrawer(); }}
           onKeyDown={event => {
-            if (event.key !== "Tab") return;
-            const controls = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+            if (event.key !== "Tab" || (event.target as HTMLElement).closest("dialog")!==event.currentTarget) return;
+            const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex='0']"))
+              .filter(control=>control.closest("dialog")===event.currentTarget && control.getClientRects().length && !control.closest("[hidden],[inert]"));
             if (!controls.length) return;
-            const index = controls.indexOf(document.activeElement as HTMLButtonElement);
+            const index = controls.indexOf(document.activeElement as HTMLElement);
             event.preventDefault();
             controls[(index + (event.shiftKey ? controls.length - 1 : 1)) % controls.length]?.focus();
           }}>
@@ -175,9 +306,11 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
           {id => <MessagePane pane={() => view().active_conversation!} memory={props.memory} groupLimit={view().group_dm_max_participants} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} headerStart={headerStart} headerEnd={headerEnd} />}
         </Show>
       </div>
-      <Show when={view().active_thread?.id} keyed>
+      <Show when={!profilePerson() && !pendingReply() && view().active_thread?.id} keyed>
         {id => <MessagePane pane={() => view().active_thread!} memory={props.memory} groupLimit={view().group_dm_max_participants} id={id} actions={actions} busy={busy} sessionKey={sessionKey} edit={edit} thread={() => view().active_thread!} parent={() => view().active_conversation?.messages.find(message => message.message_id === view().active_thread?.parent_message_id || message.thread?.id === id)} compact={compact()} covered={drawer} headerStart={threadHeaderStart} headerEnd={threadHeaderEnd} />}
       </Show>
+      <Show when={!profilePerson() && pendingReply() && pendingMessage()}><PendingThread headerStart={threadHeaderStart} headerEnd={threadHeaderEnd} message={()=>pendingMessage()!} memory={props.memory.replyDraft(pendingReply()!.parent,pendingReply()!.message)} actions={actions} send={sendFirstReply} waiting={replyWaiting()} error={replyError()} busy={busy()} covered={drawer()} close={closePending}/></Show>
+      <Show when={profilePerson()}>{person=><ProfilePane person={person()} member={view().roster?.find(member=>member.account_id===person().account_id)} self={person().account_id===view().account_id} busy={busy()} covered={drawer()} close={closeProfile} headerStart={threadHeaderStart} headerEnd={threadHeaderEnd} message={()=>{const id=person().account_id;closeProfile();void actions.command({type:"create_dm",target_account_id:id});}}/>}</Show>
     </div>
     <Show when={adminOpen()}><CommunityAdmin page={props.settingsPage()!} select={props.selectSettings} view={view} action={props.action} instance={props.instance} sessionLost={props.sessionLost} nativeInvitation={props.nativeInvitation} edit={edit} close={()=>props.selectSettings(undefined)}/></Show>
     <Show when={editor()} keyed>{item => {

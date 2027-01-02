@@ -10,6 +10,7 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
   const [items, setItems] = createSignal<Invite[]>([]);
   const [link, setLink] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const [loaded, setLoaded] = createSignal(false);
   const [status, setStatus] = createSignal("");
   const [never, setNever] = createSignal(false);
   const [editor, setEditor] = createSignal<"link" | "direct">();
@@ -24,7 +25,7 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
   onCleanup(() => { editorDialog?.close(); active = false; controller.abort(); setItems([]); setLink(""); });
   function fail(error: unknown) {
     if (!current()) return;
-    if (permissionDenied(error)) { setItems([]); setLink(""); }
+    if (permissionDenied(error)) { setItems([]); setLink(""); setLoaded(false); }
     if (error instanceof HttpError && error.status === 401) props.sessionLost();
     else setStatus(communityError(error));
   }
@@ -46,7 +47,7 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
         } else setStatus(method === "DELETE" ? "Invitation revoked." : "Direct invitation sent.");
       }
       const rows = await communityApi<Invite[]>(path, "GET", undefined, controller.signal);
-      if (current()) setItems(rows);
+      if (current()) { setItems(rows); setLoaded(true); }
       return current();
     } catch (error) { fail(error); return false; }
     finally { if (current()) { running = false; setBusy(false); } }
@@ -122,6 +123,6 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
       </div>
       <ConfirmAction title="Revoke invitation?" description={`Revoke this ${item().kind} invitation created by ${accountName(item().created_by_account_id)}. The unused invitation will no longer be valid.`} label="Revoke" disabled={busy() || !current()} confirm={()=>run("DELETE",undefined,item().id)}/>
     </li>}</For></ul>
-    <Show when={!items().length && !busy()}><p class="muted">No active invitations.</p></Show>
+    <Show when={loaded() && !items().length && !busy()}><p class="muted">No active invitations.</p></Show>
   </section>;
 }

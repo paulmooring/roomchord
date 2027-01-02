@@ -112,11 +112,16 @@ try {
   assert.equal(await page.getByText("group draft",{exact:true}).count(),0);
   const row=id=>page.locator('[data-message-id="'+id+'"]');
   for(const [id,title] of [["m1","First"],["m2","Second"]]){
-    await row(id).getByRole("button",{name:"Start thread"}).click();
-    const dialog=page.getByRole("dialog",{name:"Start thread"});
-    await dialog.getByLabel("Thread name").fill(title);
-    await dialog.getByRole("button",{name:"Create thread"}).click();
-    await heading(title).waitFor();
+    await row(id).getByRole("button",{name:"Reply"}).click();
+    const thread=page.getByRole("region",{name:"Thread conversation"});
+    await thread.getByText("Start the conversation here.").waitFor();
+    assert.equal((await commands("create_thread")).length,id==="m1"?0:1);
+    await page.getByLabel("Thread message",{exact:true}).fill(title+" opening reply");
+    await thread.getByRole("button",{name:"Send",exact:true}).click();
+    await thread.getByRole("button",{name:"Archive",exact:true}).waitFor();
+    await page.waitForFunction(({id,title})=>window.commands.some(c=>c.type==="send_to"&&c.id===id&&c.body===title+" opening reply"),{id:id==="m1"?"t1":"t2",title});
+    await page.waitForFunction(()=>document.querySelector("#thread-message")?.value==="");
+    assert.equal((await commands("create_thread")).at(-1).name,"Replies");
     await page.getByLabel("Thread message",{exact:true}).fill(title+" draft");
     if(id==="m1"){
       await page.locator(".conversation-slot").getByRole("button",{name:"Load older messages"}).evaluate(el=>el.click());
@@ -125,16 +130,16 @@ try {
       assert.equal((await page.evaluate(()=>window.commands.filter(c=>c.type==="load_older"))).at(-1).id,"dm");
     }
     await button("Close thread").click();
-    await page.waitForFunction(t=>document.activeElement?.title===t,title);
+    await page.waitForFunction(()=>document.activeElement?.title==="Open replies");
   }
-  await row("m1").getByTitle("First").click();
+  await row("m1").getByTitle("Open replies").click();
   assert.equal(await page.getByLabel("Thread message",{exact:true}).inputValue(),"First draft");
   await button("Archive").click();await button("Unarchive").waitFor();
   assert.equal(await page.getByLabel("Thread message",{exact:true}).isEnabled(),false);
   assert.deepEqual((await commands("archive_thread")).at(-1),{type:"archive_thread",conversation_id:"t1",archived:true});
   await page.setViewportSize({width:800,height:600});
   await page.waitForFunction(()=>document.querySelector(".conversation-slot")?.hidden);
-  await button("Close thread").click();await page.waitForFunction(()=>document.activeElement?.title==="First");
+  await button("Close thread").click();await page.waitForFunction(()=>document.activeElement?.title==="Open replies");
   assert.deepEqual(errors,[]);
   console.log("PASS: native recipient picker, exact IPC, cap, participant updates, group leave, thread creation, independent drafts, archive and compact focus");
 } finally {await browser.close();}

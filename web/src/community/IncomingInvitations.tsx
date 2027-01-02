@@ -1,10 +1,11 @@
-import { createSignal, For, onCleanup } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { HttpError } from "../bridge/wasm";
 import { communityApi, communityError, permissionDenied, type Invite } from "./api";
 
 export function IncomingInvitations(props: { sessionLost: () => void; current: () => boolean }) {
   const [items, setItems] = createSignal<Invite[]>([]);
   const [busy, setBusy] = createSignal(false);
+  const [loaded, setLoaded] = createSignal(false);
   const [feedback, setFeedback] = createSignal("");
   let running = false;
   let active = true;
@@ -22,10 +23,10 @@ export function IncomingInvitations(props: { sessionLost: () => void; current: (
         setFeedback(result?.status === "pending" ? "Invitation accepted; join request submitted." : operation === "decline" ? "Invitation declined" : "Invitation accepted");
       }
       const rows = await communityApi<Invite[]>("/api/v1/invites/incoming", "GET", undefined, controller.signal);
-      if (current()) setItems(rows);
+      if (current()) { setItems(rows); setLoaded(true); }
     } catch (error) {
       if (!current()) return;
-      if (permissionDenied(error) || (error instanceof HttpError && error.status === 409)) setItems([]);
+      if (permissionDenied(error) || (error instanceof HttpError && error.status === 409)) { setItems([]); setLoaded(false); }
       if (error instanceof HttpError && error.status === 401) props.sessionLost();
       else setFeedback(communityError(error));
     } finally { if (current()) { running = false; setBusy(false); } }
@@ -38,6 +39,6 @@ export function IncomingInvitations(props: { sessionLost: () => void; current: (
       <div class="toolbar"><button disabled={busy()} onClick={() => void run(item().id, "accept")}>Accept</button>
       <button disabled={busy()} onClick={() => void run(item().id, "decline")}>Decline</button></div>
     </li>}</For></ul>
-    {(!items().length && !busy()) && <p class="muted">No incoming invitations.</p>}
+    <Show when={loaded() && !items().length && !busy()}><p class="muted">No incoming invitations.</p></Show>
   </section>;
 }

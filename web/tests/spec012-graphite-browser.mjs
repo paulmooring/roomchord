@@ -65,10 +65,12 @@ try {
   const managedRow = page.locator(".nav-row").filter({ hasText: "# managed" });
   const ordinaryRow = page.locator(".nav-row").filter({ hasText: "# ordinary" });
   for (const row of [categoryRow, managedRow]) {
-    await button(row, "Edit").click();
+    await row.click({button:"right"});
+    await page.getByRole("menuitem",{name:"Edit",exact:true}).click();
     await page.getByRole("dialog").waitFor();
     await button(page.getByRole("dialog"), "Close").click();
-    await button(row, "Roles").click();
+    await row.click({button:"right"});
+    await page.getByRole("menuitem",{name:"Roles",exact:true}).click();
     await page.getByRole("dialog", { name: "Role permissions" }).waitFor();
     await button(page.getByRole("dialog"), "Close").click();
   }

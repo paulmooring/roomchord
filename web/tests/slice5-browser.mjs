@@ -375,6 +375,7 @@ try {
 
   stage = "scope administration";
   await closeAdmin(applicant);
+  stage = "scope administration — create category";
   await openAdmin(owner, "Channels & access");
   await button(admin(owner), "New category").click();
   let editor = owner.getByRole("dialog", { name: "New category" });
@@ -382,6 +383,7 @@ try {
   await editor.getByLabel("Access mode").selectOption("scoped");
   await button(editor, "Save category").click();
   await hidden(editor);
+  stage = "scope administration — create channel";
   await openAdmin(owner, "Channels & access");
   await button(admin(owner), "New channel").click();
   editor = owner.getByRole("dialog", { name: "New channel" });
@@ -393,26 +395,26 @@ try {
   await applicant.getByLabel("Message", { exact: true }).fill("Scope-private parent");
   await button(applicant, "Send").click();
   await visible(status(applicant, "Scope-private parent"));
-  await applicant.locator(".message-row").filter({ hasText: "Scope-private parent" }).getByRole("button", { name: "Start thread" }).click();
-  const threadEditor = applicant.getByRole("dialog", { name: "Start thread" });
-  await threadEditor.getByLabel("Thread name").fill("Scope-private thread");
-  await button(threadEditor, "Create thread").click();
-  await visible(heading(applicant, "Scope-private thread"));
+  stage = "scope administration — create first reply";
+  await applicant.locator(".message-row").filter({ hasText: "Scope-private parent" }).getByRole("button", { name: "Reply" }).click();
   await applicant.getByLabel("Thread message", { exact: true }).fill("Private thread reply");
   await applicant.getByLabel("Thread message", { exact: true }).press("Enter");
   await visible(status(applicant, "Private thread reply"));
   await openAdmin(owner, "Channels & access");
+  stage = "scope administration — move channel";
   const channelRow = () => admin(owner).getByRole("listitem").filter({ hasText: "# studio-test" });
   const categoryRow = () => admin(owner).getByRole("listitem").filter({ hasText: "Private Studio · scoped" });
   await button(channelRow(), "Edit channel").click();
   editor = owner.getByRole("dialog", { name: "Edit channel" });
   await editor.getByLabel("Category").selectOption({ label: "Private Studio" });
   await button(editor, "Save channel").click();
+  await button(owner.getByRole("dialog",{name:"Move channel?"}),"Move channel").click();
   await hidden(editor);
   await hidden(button(applicant, "# studio-test"));
   await hidden(status(applicant, "Scope-private parent"));
   await hidden(status(applicant, "Private thread reply"));
   await openAdmin(owner, "Channels & access");
+  stage = "scope administration — grant access";
   await button(categoryRow(), "Roles").click();
   editor = owner.getByRole("dialog", { name: "Role permissions" });
   await editor.getByLabel("Role").selectOption({ label: "User" });
@@ -430,6 +432,7 @@ try {
   await button(editor, "Save channel").click();
   await hidden(editor);
   await openAdmin(owner, "Channels & access");
+  stage = "scope administration — delete category";
   await button(categoryRow(), "Edit category").click();
   editor = owner.getByRole("dialog", { name: "Edit category" });
   await button(editor, "Delete category").click();

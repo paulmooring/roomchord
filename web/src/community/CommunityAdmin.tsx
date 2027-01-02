@@ -4,6 +4,7 @@ import type { ActionKind, Member, ViewState } from "../bridge/types";
 import type { Editor } from "../workspace/types";
 import { Avatar, Icon } from "../components/Icon";
 import { communityPages, SettingsRail, type SettingsPage } from "../settings/SettingsRail";
+import { FeedbackBanner } from "../components/FeedbackBanner";
 import { ConfirmAction } from "../components/primitives";
 import { IncomingInvitations } from "./IncomingInvitations";
 import { InvitationManager } from "./InvitationManager";
@@ -41,7 +42,7 @@ export function CommunityAdmin(props: {
     <div class="settings-layout">
       <SettingsRail view={view} page={props.page} select={props.select} />
       <div class="admin-content settings-detail">
-        <Show when={view().feedback}><p role="status" class="admin-feedback">Community action: {view().feedback}</p></Show>
+        <FeedbackBanner text={view().feedback ? "Community action: "+view().feedback : ""} identity={view().command_outcome?.request_id} temporary={view().feedback==="Action completed"} />
         <Show when={view().community && props.page === "overview"}>
           <section class="admin-card" id="admin-overview"><h3>Community</h3>
             <p class="muted">{view().community?.name} · {props.instance.replace(/^https?:\/\//, "")}</p>

@@ -1,5 +1,6 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { Category, Command, Conversation, ViewState } from "../bridge/types";
+import { prepareFirstPosition } from "./ordering";
 import { ConfirmAction } from "../components/primitives";
 import type { Editor } from "./types";
 
@@ -10,6 +11,8 @@ export function ConversationEditor(props: {
   command: Command; close: () => void;
 }) {
   const item = props.editor;
+  let alive=true;
+  onCleanup(()=>{alive=false;});
   const view = props.view;
   const initialChannel = props.channel;
   const initial = item.kind === "category" ? props.category : initialChannel;
@@ -17,6 +20,7 @@ export function ConversationEditor(props: {
   const [roleId, setRoleId] = createSignal("");
   const roles = () => view().roles.filter(role => (role.system_kind === "user" || role.system_kind === "mod") && role.community_id === view().community?.id);
   const [submitting, setSubmitting] = createSignal(false);
+  const [move, setMove] = createSignal<Parameters<Command>[0]>();
   const busy = () => view().action_busy || submitting();
   const liveCategory = () => view().categories.find(category => category.id === item.id);
   const liveChannel = () => [...view().uncategorized_channels, ...view().categories.flatMap(category => category.channels)].find(channel => channel.id === item.id);
@@ -24,33 +28,42 @@ export function ConversationEditor(props: {
   const permitted = () => item.id ? (item.kind === "category" ? liveCategory()?.can_manage : item.kind === "channel" ? liveChannel()?.can_manage : scope()?.can_manage) : view().can_manage_channels;
   const isChannel = item.kind === "channel";
   const title = item.kind === "scope" ? "Role permissions" : `${item.id ? "Edit" : "New"} ${item.kind}`;
-  async function submit(payload: Parameters<Command>[0]) {
+  type Payload = Parameters<Command>[0];
+  async function submit(payload: Payload | (() => Promise<Payload | undefined>)) {
     if (busy() || !permitted()) return false;
     setSubmitting(true);
     try {
-      if (await props.command(payload)) { props.close(); return true; }
-      setError("Action could not be submitted. Check your input and permissions.");
+      const prepared=typeof payload==="function" ? await payload() : payload;
+      if(!prepared || !alive || view().action_busy || !permitted())return false;
+      if (await props.command(prepared)) { if(alive)props.close(); return true; }
+      if(alive)setError("Action could not be submitted. Check your input and permissions.");
       return false;
-    } finally { setSubmitting(false); }
+    } finally { if(alive)setSubmitting(false); }
   }
   function save(event: SubmitEvent) {
     event.preventDefault();
     const data = new FormData(event.currentTarget as HTMLFormElement);
-    const fields = { name: String(data.get("name")).trim(), position: Number(data.get("position")), access_mode: data.get("access_mode") };
-    if (!fields.name || fields.name.length > 64 || !Number.isInteger(fields.position) || fields.position < -2147483648 || fields.position > 2147483647) { setError("Enter a name and a valid whole-number position."); return; }
-    if (isChannel) {
-      const channel = { ...fields, category_id: data.get("category_id") || null };
-      submit(item.id ? { type: "update_channel", conversation_id: item.id, ...channel, archived: data.has("archived") } : { type: "create_channel", community_id: view().community?.id, ...channel });
-    } else {
-      submit(item.id ? { type: "update_category", category_id: item.id, ...fields } : { type: "create_category", community_id: view().community?.id, ...fields });
-    }
+    const fields = { name: String(data.get("name")).trim(), access_mode: data.get("access_mode") };
+    if (!fields.name || fields.name.length > 64) { setError("Enter a name of up to 64 characters."); return; }
+    const category_id = isChannel ? String(data.get("category_id") || "") || null : null;
+    if (!item.id) {
+      void submit(async()=>{
+        const position=await prepareFirstPosition(view,props.command,isChannel?"channel":"category",category_id,()=>alive&&view().synchronized&&!!permitted());
+        if(position===undefined){if(alive)setError("No safe position is available at the top with your current permissions.");return;}
+        return isChannel ? {type:"create_channel",community_id:view().community?.id,...fields,category_id,position}
+          : {type:"create_category",community_id:view().community?.id,...fields,position};
+      });
+    } else if (isChannel) {
+      const payload = {type:"update_channel",conversation_id:item.id,...fields,category_id,archived:data.has("archived")};
+      if ((liveChannel()?.category_id ?? null) !== category_id) setMove(payload);
+      else void submit(payload);
+    } else void submit({type:"update_category",category_id:item.id,...fields});
   }
   return <dialog class="modal" aria-label={title} ref={element => queueMicrotask(() => { if (element.isConnected) element.showModal(); })} onCancel={event => { event.preventDefault(); props.close(); }}>
       <header><h2>{title}</h2><button type="button" onClick={props.close}>Close</button></header>
       <Show when={item.kind === "category" || item.kind === "channel"}>
         <form onSubmit={save}>
           <label>Name<input name="name" required maxlength="64" value={initial?.name ?? ""} /></label>
-          <label>Position<input name="position" type="number" step="1" required value={initial?.position ?? 0} /></label>
           <label>Access mode<select name="access_mode" value={initial?.access_mode ?? "community"}><option value="community">Community</option><option value="scoped">Scoped</option></select></label>
           <Show when={isChannel}>
             <label>Category<select name="category_id" value={initialChannel?.category_id ?? ""}>
@@ -94,6 +107,10 @@ export function ConversationEditor(props: {
           </form>;
         }}</Show>
       </Show>
+      <Show when={move()} keyed>{payload=><dialog class="modal" aria-label="Move channel?" ref={element=>queueMicrotask(()=>{if(element.isConnected)element.showModal();})} onCancel={event=>{event.preventDefault();setMove(undefined);}}>
+        <h2>Move channel?</h2><p>Inherited permissions may change who can see or send messages in this channel and its threads.</p>
+        <div class="toolbar"><button type="button" autofocus onClick={()=>setMove(undefined)}>Cancel</button><button type="button" class="primary-action" disabled={busy()} onClick={()=>{setMove(undefined);void submit(payload);}}>Move channel</button></div>
+      </dialog>}</Show>
       <Show when={error()}><p role="alert">{error()}</p></Show>
   </dialog>;
 }

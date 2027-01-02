@@ -88,7 +88,7 @@ try {
   const button = name => page.getByRole("button", { name, exact: true });
   const alpha = page.getByRole("button", { name: /^# alpha\b/ });
   const beta = page.getByRole("button", { name: /^# beta\b/ });
-  const topic = page.getByTitle("Topic", { exact: true });
+  const topic = page.locator(`[data-message-id="${id(119)}"] .thread-chip`);
   await alpha.waitFor();
   assert.ok(await alpha.evaluate(el => el.classList.contains("unread")));
   assert.ok(await alpha.locator(".unread-count.unread-badge").isVisible());
@@ -135,7 +135,7 @@ try {
   assert.deepEqual(reads, [[a, 20], [thread, 1]]);
 
   await page.setViewportSize({ width: 390, height: 450 });
-  const mobileTopic = page.getByTitle("Mobile topic", { exact: true });
+  const mobileTopic = page.locator(`[data-message-id="${id(118)}"] .thread-chip`);
   await page.evaluate(() => { globalThis.delayReadTimers = false; });
   await mobileTopic.click();
   await reply.waitFor();
@@ -160,7 +160,7 @@ try {
   assert.deepEqual(reads, [[a, 20], [thread, 1], [mobileThread, 1]]);
   assert.equal(await page.locator(".conversation-slot").evaluate(el => el.hidden || el.inert), false);
 
-  await page.getByTitle("Tall topic", { exact: true }).click();
+  await page.locator(`[data-message-id="${id(117)}"] .thread-chip`).click();
   await reply.waitFor();
   await page.waitForTimeout(700);
   assert.deepEqual(reads, [[a, 20], [thread, 1], [mobileThread, 1]], "opening the tall reply must not mark it read");

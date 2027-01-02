@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 const origin=process.env.SQUELCH_TEST_ORIGIN, ownerName=process.env.SQUELCH_TEST_OWNER, password=process.env.SQUELCH_TEST_PASSWORD;
 const codes=(process.env.SQUELCH_TEST_SIGNUP_CODES??"").split(",");
 assert.ok(origin&&ownerName&&password&&codes.length>=3);
-const browser=await chromium.launch({channel:"chromium"});
+const browser=await chromium.launch({channel:"chromium",args:process.env.SQUELCH_TEST_WSS==="1"?["--disable-quic","--disable-http2"]:[]});
 let stage="sign in";
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
 const heading=(page,name)=>page.getByRole("heading",{name,exact:true});
@@ -14,6 +14,7 @@ const hidden=locator=>locator.waitFor({state:"detached",timeout:20000});
 async function page() {
   const tab=await (await browser.newContext()).newPage({viewport:{width:1440,height:900}});
   tab.on("dialog",dialog=>dialog.accept());
+  if(process.env.SQUELCH_TEST_WSS==="1")await tab.addInitScript(()=>{globalThis.WebTransport=undefined;});
   await tab.goto(origin);
   return tab;
 }
@@ -44,12 +45,12 @@ async function send(tab,body,thread=false) {
 }
 function row(tab,body) {return tab.locator(".conversation-slot .message-row").filter({has:tab.getByText(body,{exact:true})});}
 async function startThread(tab,body,title) {
-  await row(tab,body).getByRole("button",{name:"Start thread",exact:true}).click();
-  const dialog=tab.getByRole("dialog",{name:"Start thread"});
-  await dialog.getByLabel("Thread name").fill(title);
-  await dialog.getByRole("button",{name:"Create thread",exact:true}).click();
-  await visible(heading(tab,title));
+  await row(tab,body).getByRole("button",{name:"Reply",exact:true}).click();
+  await tab.getByLabel("Thread message",{exact:true}).fill(title+" first reply");
+  await tab.getByLabel("Thread message",{exact:true}).press("Enter");
+  await visible(tab.locator(".thread-pane").getByText(title+" first reply",{exact:true}));
 }
+
 try {
   const a=await page(); await a.locator("#username").fill(ownerName); await a.locator("#password").fill(password);
   await button(a,"Connect").click(); await visible(heading(a,"# general"));
@@ -82,24 +83,24 @@ try {
   await startThread(a,"private parent one","First discussion");
   await a.getByLabel("Thread message",{exact:true}).fill("first draft");
   await button(a,"Close thread").click();
-  await visible(row(a,"private parent one").getByTitle("First discussion"));
-  for(const tab of [a,b]) {
-    await row(tab,"private parent two").getByRole("button",{name:"Start thread",exact:true}).click();
-    await tab.getByRole("dialog",{name:"Start thread"}).getByLabel("Thread name").fill("Second discussion");
+  await visible(row(a,"private parent one").getByTitle("Open replies"));
+  for(const [tab,author] of [[a,"a"],[b,"b"]]) {
+    await row(tab,"private parent two").getByRole("button",{name:"Reply",exact:true}).click();
+    await tab.getByLabel("Thread message",{exact:true}).fill("Second discussion reply "+author);
   }
-  await Promise.all([a,b].map(tab=>tab.getByRole("dialog",{name:"Start thread"}).getByRole("button",{name:"Create thread",exact:true}).click()));
-  await visible(heading(a,"Second discussion")); await visible(heading(b,"Second discussion"));
+  await Promise.all([a,b].map(tab=>tab.getByLabel("Thread message",{exact:true}).press("Enter")));
+  for(const tab of [a,b])for(const author of ["a","b"])await visible(tab.locator(".thread-pane").getByText("Second discussion reply "+author,{exact:true}));
   await button(b,"Close thread").click();
   await a.getByLabel("Thread message",{exact:true}).fill("second draft");
   await button(a,"Close thread").click();
-  await row(a,"private parent one").getByTitle("First discussion").click();
+  await row(a,"private parent one").getByTitle("Open replies").click();
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.value==="first draft");
   await button(a,"Account settings").click();
   await button(a,"Reconnect").click();
-  await visible(heading(a,"First discussion"));
+  await visible(a.locator(".thread-pane").getByRole("heading",{name:"Replies",exact:true}));
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.value==="first draft");
-  await row(b,"private parent one").getByTitle("First discussion").click();
-  await visible(heading(b,"First discussion"));
+  await row(b,"private parent one").getByTitle("Open replies").click();
+  await visible(b.locator(".thread-pane").getByRole("heading",{name:"Replies",exact:true}));
   await send(b,"private reply",true);
   await visible(a.locator(".thread-pane").getByText("private reply",{exact:true}));
   await row(a,"private parent one").getByRole("button",{name:"Delete",exact:true}).click();
@@ -110,12 +111,12 @@ try {
   assert.equal(await b.getByLabel("Thread message",{exact:true}).isEnabled(),false);
   await button(a,"Unarchive").click(); await visible(button(b,"Archive"));
   await button(a,"Close thread").click();
-  await row(a,"private parent two").getByTitle("Second discussion").click();
+  await row(a,"private parent two").getByTitle("Open replies").click();
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.value==="second draft");
   await a.setViewportSize({width:800,height:600});
   await a.waitForFunction(()=>document.querySelector(".conversation-slot")?.hidden===true);
   await button(a,"Close thread").click();
-  await a.waitForFunction(()=>document.activeElement?.title==="Second discussion");
+  await a.waitForFunction(()=>document.activeElement?.title==="Open replies");
   await a.setViewportSize({width:1440,height:900});
   stage="group creation and concurrent membership";
   dialog=await picker(a,[bName],true,"Squad");
@@ -126,7 +127,11 @@ try {
   const addA=a.getByRole("dialog",{name:"Add member"}),addB=b.getByRole("dialog",{name:"Add member"});
   await addA.getByLabel("Exact username").fill(cName);
   await addB.getByLabel("Exact username").fill(dName);
-  await Promise.all([addA.getByRole("button",{name:"Add member"}).click(),addB.getByRole("button",{name:"Add member"}).click()]);
+  const addButtons=[addA,addB].map(panel=>panel.getByRole("button",{name:"Add member",exact:true}));
+  await Promise.all(addButtons.map(control=>control.waitFor()));
+  // Dispatch in the same interval. A remote membership update may disable
+  // the second action before its pointer animation settles.
+  await Promise.all(addButtons.map(control=>control.evaluate(element=>element.click())));
   await a.waitForFunction(()=>document.querySelector(".members")?.textContent.includes("3 / 3 participants"));
   await b.waitForFunction(()=>document.querySelector(".members")?.textContent.includes("3 / 3 participants"));
   assert.equal(await a.locator(".members").textContent(),await b.locator(".members").textContent());
@@ -142,21 +147,21 @@ try {
   stage="group thread and leave";
   await send(a,"group parent"); await visible(row(b,"group parent"));
   await startThread(a,"group parent","Group discussion");
-  await row(b,"group parent").getByTitle("Group discussion").click();
+  await row(b,"group parent").getByTitle("Open replies").click();
   await send(b,"group reply",true);
   await visible(a.locator(".thread-pane").getByText("group reply",{exact:true}));
   await a.getByLabel("Thread message",{exact:true}).fill("discard group draft");
   await button(a,"Close thread").click();
   await button(a,"Leave").click();
   await button(a.getByRole("dialog",{name:"Leave this group DM?"}),"Leave").click(); await hidden(heading(a,"Renamed squad"));
-  await hidden(row(a,"group parent")); await visible(heading(b,"Group discussion"));
+  await hidden(row(a,"group parent")); await visible(b.locator(".thread-pane").getByRole("heading",{name:"Replies",exact:true}));
   await b.waitForFunction(()=>document.querySelector(".members")?.textContent.includes("2 / 3 participants"));
   await button(b,"Add member").click();
   const readd=b.getByRole("dialog",{name:"Add member"});
   await readd.getByLabel("Exact username").fill(ownerName);
   await readd.getByRole("button",{name:"Add member"}).click();
   await button(a,"Renamed squad").click();
-  await row(a,"group parent").getByTitle("Group discussion").click();
+  await row(a,"group parent").getByTitle("Open replies").click();
   assert.equal(await a.getByLabel("Thread message",{exact:true}).inputValue(),"");
   await button(a,"Close thread").click();
   stage="channel thread and parent archive";
@@ -164,13 +169,15 @@ try {
   await send(a,"channel parent");
   await startThread(a,"channel parent","Channel discussion");
   const channelRow=a.locator(".nav-row").filter({has:a.getByTitle("# general",{exact:true})});
-  await channelRow.getByRole("button",{name:"Edit",exact:true}).click();
+  await channelRow.click({button:"right"});
+  await a.getByRole("menuitem",{name:"Edit",exact:true}).click();
   const channelEditor=a.getByRole("dialog",{name:"Edit channel"});
   await channelEditor.getByLabel("Archived").check();
   await channelEditor.getByRole("button",{name:"Save channel"}).click();
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.disabled);
   await visible(a.locator(".thread-pane").getByText("Parent conversation is archived.",{exact:true}));
-  await channelRow.getByRole("button",{name:"Edit",exact:true}).click();
+  await channelRow.click({button:"right"});
+  await a.getByRole("menuitem",{name:"Edit",exact:true}).click();
   await channelEditor.getByLabel("Archived").uncheck();
   await channelEditor.getByRole("button",{name:"Save channel"}).click();
   await a.waitForFunction(()=>document.querySelector("#thread-message")?.disabled===false);

@@ -51,7 +51,7 @@ sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev \
 Install Rust via Rustup (the repository pins Rust and the WASM target in `rust-toolchain.toml`) and Node.js with npm (see `.node-version`, and the npm version in web/package.json). From the repository root, install the build CLIs and frontend dependencies:
 
 ```sh
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install wasm-bindgen-cli --version 0.2.132 --locked
 cargo install tauri-cli --version 2.13.1 --locked
 npm ci --prefix web
 ```
@@ -83,7 +83,7 @@ The `Desktop AppImage candidate` GitHub Actions workflow can be dispatched manua
 On Apple Silicon, install Xcode Command Line Tools (`xcode-select --install`), Rust via Rustup, Node.js/npm, and the build CLIs. From the repository root:
 
 ```sh
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install wasm-bindgen-cli --version 0.2.132 --locked
 cargo install tauri-cli --version 2.13.1 --locked
 npm ci --prefix web
 npm --prefix web run build

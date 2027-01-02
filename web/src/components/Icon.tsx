@@ -1,6 +1,7 @@
 import { For } from "solid-js";
 
 const paths = {
+  more: "M5 12h.01M12 12h.01M19 12h.01",
   panel: "M3 5h18v14H3z M9 5v14",
   settings: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 3h4l1 3 3 1 3 3-2 2 2 2-3 3-3 1-1 3h-4l-1-3-3-1-3-3 2-2-2-2 3-3 3-1z",
   chevron: "m9 6 6 6-6 6",
@@ -17,7 +18,7 @@ const paths = {
 };
 
 export function Icon(props: { name: keyof typeof paths }) {
-  return <svg class="graphite-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[props.name]} /></svg>;
+  return <svg class="graphite-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={props.name === "more" ? "3" : "1.65"} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[props.name]} /></svg>;
 }
 
 const colors = ["#63deac", "#a99bea", "#e9a36b", "#75b9eb", "#e490ac", "#d7c77e"];

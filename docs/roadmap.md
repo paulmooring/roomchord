@@ -232,3 +232,7 @@ The workflow assumes the default output path `desktop/src-tauri/target/release/b
 On Fedora 45 x86_64 at `505ddf0`, PyYAML 6.0.3, Bash syntax checks and Dockerized actionlint 1.7.12 passed for the new workflow. GitHub macOS execution remains unverified. A local offline locked Cargo metadata check for the standalone desktop manifest failed resolving wasm-bindgen: chat-core requires 0.2.132 while the desktop lockfile's js-sys 0.3.107 requires 0.2.130. The root WASM pin is aligned with the CLI, but the standalone desktop lockfile needs a coordinated update before the locked DMG build can succeed. That fix is outside CI-3's workflow-only implementation scope.
 
 CI-1/CI-3 follow-up: switched both macOS jobs to `macos-15` after the PR #27 CI run failed on the unavailable `macos-14` runner.
+
+### 2027-01-01 · GitHub Actions CI-4
+
+Moved 12 SQLx tests to the ignored PostgreSQL tier (10 listed unit tests and two owner CLI integration tests). On Linux x86_64, the locked workspace tests without DATABASE_URL passed (113 passed, 158 ignored), all 12 retiered tests passed against disposable PostgreSQL 16-alpine, and formatting passed. The container was removed and the Ubuntu ignored-suite step is unchanged.

@@ -62,6 +62,7 @@ async fn verify(pool: &PgPool, expected_name: &str) -> anyhow::Result<()> {
 }
 
 #[sqlx::test(migrations = false)]
+#[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
 async fn default_owner_cli(pool: PgPool) -> anyhow::Result<()> {
     let output = create_owner(&pool, &["--password-stdin"])?;
     assert!(
@@ -76,6 +77,7 @@ async fn default_owner_cli(pool: PgPool) -> anyhow::Result<()> {
 }
 
 #[sqlx::test(migrations = false)]
+#[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
 async fn named_owner_cli(pool: PgPool) -> anyhow::Result<()> {
     let output = create_owner(&pool, &["--password-stdin", "--community", "Named"])?;
     assert!(

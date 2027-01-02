@@ -324,6 +324,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn atomic_bootstrap(pool: PgPool) -> Result<()> {
         let hash = auth::hash_password("a strong password")?;
         sqlx::query(

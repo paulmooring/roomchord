@@ -1,0 +1,110 @@
+name: Desktop DMG candidate
+
+'on':
+  workflow_dispatch:
+    inputs:
+      tester_recipient:
+        description: Optional age-compatible SSH Ed25519 public key for private tester delivery
+        required: false
+        type: string
+
+jobs:
+  build:
+    runs-on: macos-14
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.node-version'
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: Install wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.132 --locked
+      - name: Build frontend
+        run: npm ci --prefix web && npm --prefix web run build
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version 2.13.1 --locked
+      - name: Build DMG
+        working-directory: desktop
+        env:
+          CI: 'true'
+        run: cargo tauri build --config src-tauri/tauri.macos.conf.json --bundles dmg --no-sign -- --locked
+      - name: Record candidate metadata
+        working-directory: desktop/src-tauri/target/release/bundle/dmg
+        run: |
+          for artifact in ./*.dmg; do
+            sha256sum "$artifact" > "$artifact.sha256"
+            {
+              printf 'candidate_commit=%s\n' "$GITHUB_SHA"
+              printf 'architecture=%s\n' "$(uname -m)"
+              rustc --version
+              node --version
+              npm --version
+              cargo tauri --version
+              file "$artifact"
+            } > "$artifact.build-info.txt"
+          done
+          cat ./*.dmg.sha256 ./*.dmg.build-info.txt
+      - name: Verify packaged application outside checkout
+        run: |
+          set -euo pipefail
+          package_dir="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/bundle/dmg"
+          mkdir -p "$RUNNER_TEMP/squelch-install" "$RUNNER_TEMP/dmgmount"
+          cp "$package_dir"/*.dmg "$package_dir"/*.sha256 "$RUNNER_TEMP/squelch-install/"
+          cd "$RUNNER_TEMP/squelch-install"
+          sha256sum -c ./*.sha256
+          mountpoint="$RUNNER_TEMP/dmgmount"
+          for artifact in ./*.dmg; do
+            hdiutil verify "$artifact"
+            hdiutil attach "$artifact" -nobrowse -readonly -mountpoint "$mountpoint"
+            trap 'hdiutil detach "$mountpoint"' EXIT
+            for app in "$mountpoint"/*.app; do
+              test -d "$app"
+              binary="$app/Contents/MacOS/squelch-desktop"
+              file "$binary" | grep -E 'Mach-O.*arm64'
+              signature=$(codesign -dv --verbose=4 "$binary" 2>&1)
+              printf '%s\n' "$signature"
+              # The linker-generated ad-hoc signature is expected for this candidate.
+              grep -Fx 'Signature=adhoc' <<< "$signature"
+              grep -Fx 'TeamIdentifier=not set' <<< "$signature"
+            done
+            hdiutil detach "$mountpoint"
+            trap - EXIT
+          done
+      - uses: actions/upload-artifact@v7
+        if: github.event.repository.private
+        with:
+          name: squelch-macos-dmg-candidate
+          path: |
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg.sha256
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg.build-info.txt
+          if-no-files-found: error
+      - name: Encrypt tester candidate
+        if: inputs.tester_recipient != ''
+        env:
+          TESTER_RECIPIENT: ${{ inputs.tester_recipient }}
+        working-directory: desktop/src-tauri/target/release/bundle/dmg
+        run: |
+          set -euo pipefail
+          # Accept a single public recipient. Keep the private identity outside CI.
+          if [[ ! "$TESTER_RECIPIENT" =~ ^ssh-ed25519[[:space:]][A-Za-z0-9+/=]+$ ]]; then
+            echo 'Expected one SSH Ed25519 public key without a comment' >&2
+            exit 1
+          fi
+          brew install age
+          printf '%s\n' "$TESTER_RECIPIENT" > "$RUNNER_TEMP/squelch-recipient.pub"
+          tar -cf - ./*.dmg ./*.sha256 ./*.build-info.txt | \
+            age -R "$RUNNER_TEMP/squelch-recipient.pub" -o "$RUNNER_TEMP/squelch-candidate.tar.age"
+      - uses: actions/upload-artifact@v7
+        if: inputs.tester_recipient != ''
+        with:
+          name: squelch-encrypted-tester-candidate
+          path: ${{ runner.temp }}/squelch-candidate.tar.age
+          if-no-files-found: error
+          retention-days: 1

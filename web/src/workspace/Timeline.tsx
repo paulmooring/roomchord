@@ -186,6 +186,7 @@ export function Timeline(props: {
     const all = pane().messages;
     const start = Math.max(0, Math.min(all.length - HISTORY_WINDOW, current.start + direction * HISTORY_STEP));
     if (start === current.start) return;
+    requestedOlderFrom = undefined;
     const anchorIndex = all.findIndex(message => message.message_id === position?.anchor?.id);
     const overlap = direction < 0 ? current.messages[0] : current.messages.at(-1);
     const anchor = anchorIndex >= start && anchorIndex < start + HISTORY_WINDOW ? position?.anchor
@@ -199,6 +200,7 @@ export function Timeline(props: {
     queueMicrotask(() => { if (alive && !document.querySelector("dialog[open]")) timeline.focus({preventScroll:true}); });
   }
   function jump() {
+    requestedOlderFrom = undefined;
     restoring = false;
     position = { following: true, unreadBoundary };
     props.memory.position = position;

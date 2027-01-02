@@ -199,6 +199,18 @@ try {
   await button("Jump to latest").click();
   await row(1000).waitFor();
   assert.equal(await row(1).count(),0);
+  // Explicit navigation wins over a late older-history response.
+  await page.evaluate(()=>window.resetPaged());
+  await row(901).waitFor();
+  await row(901).evaluate(el=>{const t=el.closest(".timeline");t.scrollTop+=el.getBoundingClientRect().top-t.getBoundingClientRect().top;t.dispatchEvent(new Event("scroll"));});
+  await button("Load older messages").evaluate(el=>el.click());
+  await button("Jump to latest").click();
+  await page.evaluate(()=>window.prependPage());
+  await row(801).waitFor();
+  await page.waitForFunction(()=>{const t=document.querySelector(".timeline");return t.scrollHeight-t.clientHeight-t.scrollTop<5});
+  await page.evaluate(()=>window.append());
+  await row(1001).waitFor();
+  await page.waitForFunction(()=>{const t=document.querySelector(".timeline");return t.scrollHeight-t.clientHeight-t.scrollTop<5});
   assert.deepEqual(errors,[]);
   console.log("PASS: 100-row prepend anchor, unread boundary, live follow/hold, draft switching/reconnect, IME, revision, rejection, canceled retry and revocation");
 } finally { await browser.close(); }

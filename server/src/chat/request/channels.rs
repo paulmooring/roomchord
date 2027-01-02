@@ -338,6 +338,7 @@ async fn apply_admin(
         }
         ClientMessage::UpdateChannel {
             conversation_id,
+            description,
             name,
             category_id,
             position,
@@ -376,6 +377,7 @@ async fn apply_admin(
             // The current wire type represents Patch::Absent/Null/Value
             // as None/Some(None)/Some(Some(id)), respectively.
             let patch = store::ConversationPatch {
+                description: description.as_deref().map(str::trim),
                 name: name.as_deref().map(str::trim),
                 category_id: *category_id,
                 position: *position,

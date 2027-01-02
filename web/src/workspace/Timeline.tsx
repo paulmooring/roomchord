@@ -181,6 +181,10 @@ export function Timeline(props: {
     setFollowing(false);
     setWindowStart(all[start]?.seq);
   });
+  createEffect(() => pane().history_focus, (anchor,previous) => {
+    if(anchor){position={following:false,anchor:{...anchor,offset:20}};setFollowing(false);setWindowStart(undefined);restoring=true;scheduleLayout();}
+    else if(previous){position={following:true};setFollowing(true);setWindowStart(undefined);scheduleLayout();}
+  });
   function moveWindow(direction: -1 | 1) {
     const current = range();
     const all = pane().messages;
@@ -231,6 +235,7 @@ export function Timeline(props: {
     viewport?.removeEventListener("resize", scheduleLayout);
   });
   return <div class="timeline-container">
+    <Show when={pane().history_focus}><button type="button" class="history-focus-return" onClick={()=>props.thread?props.actions.openThread(props.id):props.actions.select(props.id)}>Return to latest messages</button></Show>
     <p class="visually-hidden" role="status" aria-atomic="true">{announcement()}</p>
     <p class="visually-hidden" role="status" aria-atomic="true">{deliveryAnnouncement()}</p>
     <div class="timeline" tabindex={0} role="region" aria-label={props.thread ? "Thread timeline" : "Message timeline"} ref={element => { timeline = element; observer.observe(element); scheduleLayout(); }} onScroll={scroll}>

@@ -104,9 +104,9 @@ pub(super) async fn build(
         });
     }
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, Option<Uuid>, Option<Uuid>, i64, String, Option<String>, i64, i64, Option<Uuid>)> =
+    let rows: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>, Option<String>, Option<Uuid>, Option<Uuid>, i64, String, Option<String>, i64, i64, Option<Uuid>, String)> =
         sqlx::query_as(
-            "SELECT c.id, c.kind, c.community_id, c.parent_id, c.name, c.category_id, c.parent_message_id, c.position::bigint, CASE WHEN c.kind = 'channel' THEN c.access_mode ELSE '' END, to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), c.version, coalesce(s.last_sequence, 0), CASE WHEN c.kind = 'thread' THEN c.created_by_account_id END
+            "SELECT c.id, c.kind, c.community_id, c.parent_id, c.name, c.category_id, c.parent_message_id, c.position::bigint, CASE WHEN c.kind = 'channel' THEN c.access_mode ELSE '' END, to_char(c.archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), c.version, coalesce(s.last_sequence, 0), CASE WHEN c.kind = 'thread' THEN c.created_by_account_id END,c.description
              FROM conversations c LEFT JOIN message_sequences s ON s.conversation_id = c.id
              WHERE c.deleted_at IS NULL AND (c.id = ANY($1) OR (c.kind = 'thread' AND c.parent_id = ANY($1)))
              ORDER BY c.id",
@@ -129,6 +129,7 @@ pub(super) async fn build(
         version,
         last_seq,
         created_by_account_id,
+        description,
     ) in rows
     {
         conversation_ids.push(id);
@@ -138,6 +139,7 @@ pub(super) async fn build(
             community_id,
             parent_id,
             name,
+            description,
             category_id,
             parent_message_id,
             created_by_account_id,

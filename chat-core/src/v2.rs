@@ -10,6 +10,9 @@ pub const HISTORY_PAGE_MAX: usize = 100;
 pub const MAX_BODY_BYTES: usize = super::MAX_BODY_BYTES;
 pub const HELLO_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_GROUP_DM_MAX_PARTICIPANTS: usize = 16;
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 fn default_group_dm_limit() -> usize {
     DEFAULT_GROUP_DM_MAX_PARTICIPANTS
 }
@@ -22,6 +25,10 @@ pub struct Limits {
     pub history_page_max: usize,
     #[serde(default = "default_group_dm_limit")]
     pub group_dm_max_participants: usize,
+    #[serde(default)]
+    pub link_previews: bool,
+    #[serde(default)]
+    pub giphy_enabled: bool,
 }
 
 impl Default for Limits {
@@ -32,6 +39,8 @@ impl Default for Limits {
             max_body_bytes: MAX_BODY_BYTES,
             history_page_max: HISTORY_PAGE_MAX,
             group_dm_max_participants: DEFAULT_GROUP_DM_MAX_PARTICIPANTS,
+            link_previews: false,
+            giphy_enabled: false,
         }
     }
 }
@@ -112,6 +121,17 @@ pub enum ClientMessage {
         before_seq: Option<i64>,
         after_seq: Option<i64>,
         limit: usize,
+    },
+    LocateMessage {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+    },
+    SearchMessages {
+        request_id: Uuid,
+        query: String,
+        include_private: bool,
+        before: Option<Uuid>,
     },
     SendMessage {
         request_id: Uuid,
@@ -203,6 +223,8 @@ pub enum ClientMessage {
         request_id: Uuid,
         conversation_id: Uuid,
         #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(
             default,
@@ -275,6 +297,37 @@ pub enum ClientMessage {
         request_id: Uuid,
         conversation_id: Uuid,
         archived: bool,
+    },
+    SetReaction {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        emoji: String,
+        enabled: bool,
+    },
+    SetPin {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        enabled: bool,
+    },
+    LinkPreview {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+    },
+    SearchGifs {
+        request_id: Uuid,
+        query: String,
+    },
+    MentionCandidates {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        query: String,
+    },
+    ListPins {
+        request_id: Uuid,
+        conversation_id: Uuid,
     },
     EditMessage {
         request_id: Uuid,
@@ -398,6 +451,10 @@ pub struct Message {
     pub version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reactions: std::collections::BTreeMap<String, Vec<Uuid>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +474,41 @@ pub struct Community {
     pub settings: Value,
     pub version: i64,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkMetadata {
+    pub url: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif_base64: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GifMatch {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MentionCandidate {
+    pub account_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchMatch {
+    pub message_id: Uuid,
+    pub conversation_id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub label: String,
+    pub seq: i64,
+    #[serde(default)]
+    pub version: i64,
+    pub author: String,
+    pub created_at: String,
+    pub snippet: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: Uuid,
@@ -436,6 +528,8 @@ pub struct Conversation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<String>,
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub version: i64,
     pub last_seq: i64,
 }
@@ -526,6 +620,7 @@ pub struct SnapshotLists {
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     MessageCreated,
+    MessageMentioned,
     MessageUpdated,
     MessageDeleted,
     CategoryUpserted,
@@ -589,6 +684,45 @@ pub enum ServerMessage {
         request_id: Option<Uuid>,
         #[serde(flatten)]
         error: ProtocolError,
+    },
+    LinkPreview {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        version: i64,
+        preview: Option<LinkMetadata>,
+    },
+    GifResults {
+        request_id: Uuid,
+        query: String,
+        enabled: bool,
+        gifs: Vec<GifMatch>,
+    },
+    MentionCandidates {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        query: String,
+        users: Vec<MentionCandidate>,
+    },
+    PinsListed {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        matches: Vec<SearchMatch>,
+    },
+    MessageRichUpdated {
+        request_id: Uuid,
+        message: Message,
+    },
+    LocatedMessage {
+        request_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        messages: Vec<Message>,
+    },
+    SearchResults {
+        request_id: Uuid,
+        matches: Vec<SearchMatch>,
+        next: Option<Uuid>,
     },
     HistoryPage {
         request_id: Uuid,

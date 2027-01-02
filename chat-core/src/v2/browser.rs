@@ -21,6 +21,14 @@ pub struct BrowserClient {
     pending_navigation: Option<(NavigationTarget, u64)>,
     group_dm_limit: Option<usize>,
     command_outcome: Option<Value>,
+    search_results: Option<Value>,
+    pins_results: Option<Value>,
+    mention_notice: Option<Value>,
+    mention_candidates: Option<Value>,
+    link_previews: bool,
+    giphy_enabled: bool,
+    previews: BTreeMap<Uuid, (Uuid, i64, Option<LinkMetadata>)>,
+    gif_results: Option<Value>,
     caches: BTreeMap<Uuid, ConversationCache>,
     access: BTreeMap<Uuid, ConversationAccess>,
     threads: BTreeMap<Uuid, Uuid>,
@@ -58,6 +66,7 @@ struct ConversationCache {
     exhausted: bool,
     history_error: Option<bool>,
     last_used: u64,
+    focused: Option<(Uuid, i64)>,
 }
 
 impl ConversationCache {
@@ -73,6 +82,8 @@ impl ConversationCache {
         }
         if message.deleted_at.is_some() {
             message.body.clear();
+            message.reactions.clear();
+            message.pinned = false;
         }
         if let Some(current) = self.messages.get(&message.seq)
             && (current.message_id != message.message_id || current.version >= message.version)
@@ -213,7 +224,15 @@ impl BrowserClient {
             }
             ClientMessage::RequestStatus { .. } => return self.synchronized,
             ClientMessage::Ping { .. } | ClientMessage::Resnapshot { .. } => return true,
-            ClientMessage::UpdateCommunity { request_id, .. }
+            ClientMessage::LocateMessage { request_id, .. }
+            | ClientMessage::LinkPreview { request_id, .. }
+            | ClientMessage::SearchGifs { request_id, .. }
+            | ClientMessage::MentionCandidates { request_id, .. }
+            | ClientMessage::SetReaction { request_id, .. }
+            | ClientMessage::SetPin { request_id, .. }
+            | ClientMessage::ListPins { request_id, .. }
+            | ClientMessage::SearchMessages { request_id, .. }
+            | ClientMessage::UpdateCommunity { request_id, .. }
             | ClientMessage::SetMemberRoles { request_id, .. }
             | ClientMessage::RemoveMember { request_id, .. }
             | ClientMessage::LeaveCommunity { request_id, .. }
@@ -337,7 +356,11 @@ impl BrowserClient {
     pub fn action(&mut self, kind: &str, target: &str, enabled: bool) -> Option<String> {
         let id = Uuid::now_v7();
         let frame = self.action_frame(id, kind, target, enabled)?;
-        if self.management.values().any(|action| !action.unknown) {
+        if self
+            .management
+            .values()
+            .any(|action| !action.unknown && action.kind != "link_preview")
+        {
             return None;
         }
         let encoded = encode(&frame);
@@ -375,8 +398,31 @@ impl BrowserClient {
             .insert("request_id".into(), json!(id));
         let frame: ClientMessage = serde_json::from_value(payload).ok()?;
         let kind = Self::command_reply_kind(&frame)?;
-        if !self.command_allowed(&frame) || self.management.values().any(|action| !action.unknown) {
+        let preview = matches!(frame, ClientMessage::LinkPreview { .. });
+        if !self.command_allowed(&frame)
+            || if preview {
+                self.management
+                    .values()
+                    .any(|action| !action.unknown && action.kind == "link_preview")
+            } else {
+                self.management
+                    .values()
+                    .any(|action| !action.unknown && action.kind != "link_preview")
+            }
+        {
             return None;
+        }
+        if matches!(frame, ClientMessage::SearchGifs { .. }) {
+            self.gif_results = None;
+        }
+        if matches!(frame, ClientMessage::MentionCandidates { .. }) {
+            self.mention_candidates = None;
+        }
+        if matches!(frame, ClientMessage::ListPins { .. }) {
+            self.pins_results = None;
+        }
+        if matches!(frame, ClientMessage::SearchMessages { .. }) {
+            self.search_results = None;
         }
         let thread_source = match &frame {
             ClientMessage::CreateThread {
@@ -427,6 +473,13 @@ impl BrowserClient {
             self.generation = self.generation.wrapping_add(1);
         }
         self.ready = true;
+        if self
+            .caches
+            .get(&id)
+            .is_some_and(|cache| cache.focused.is_some())
+        {
+            self.caches.remove(&id);
+        }
         self.touch(id);
         self.mark_caught_up(id, None);
         self.history_request(id, false).map(|frame| encode(&frame))
@@ -445,6 +498,13 @@ impl BrowserClient {
         self.pending_navigation = None;
         self.flush_outgoing(self.active_thread.into_iter(), None);
         self.active_thread = Some(id);
+        if self
+            .caches
+            .get(&id)
+            .is_some_and(|cache| cache.focused.is_some())
+        {
+            self.caches.remove(&id);
+        }
         self.touch(id);
         self.mark_caught_up(id, None);
         self.history_request(id, false).map(|frame| encode(&frame))
@@ -631,7 +691,7 @@ impl BrowserClient {
         if self
             .caches
             .get(&id)
-            .is_some_and(|c| c.initialized && c.cursor >= last)
+            .is_some_and(|c| c.initialized && c.focused.is_none() && c.cursor >= last)
             && self.has_seen_latest(id)
             && last > self.effective_read_seq(id)
         {
@@ -707,7 +767,11 @@ impl BrowserClient {
         }
         let last = self.reducer.state.last_seq(id).unwrap_or(0);
         let cache = self.caches.get_mut(&id)?;
-        if cache.history.is_some() || cache.history_error.is_some() || (older && cache.exhausted) {
+        if (!older && cache.focused.is_some())
+            || cache.history.is_some()
+            || cache.history_error.is_some()
+            || (older && cache.exhausted)
+        {
             return None;
         }
         let before_seq = if older {
@@ -1072,6 +1136,13 @@ impl BrowserClient {
             "id": message.message_id, "message_id": message.message_id, "seq": message.seq,
             "author_account_id": message.author_account_id, "author": name, "author_display_name": name,
             "body": message.body, "deleted_at":message.deleted_at, "created_at": message.created_at, "edited": message.edited_at.is_some(), "deleted": deleted,
+            "preview_checked": self.previews.get(&message.message_id).is_some_and(|(_,version,_)|*version==message.version),
+            "preview":self.previews.get(&message.message_id).filter(|(_,version,_)|*version==message.version && !deleted).and_then(|(_,_,preview)|preview.as_ref()),
+            "version":message.version,
+            "pinned": !deleted && message.pinned,
+            "reactions": message.reactions.iter().map(|(emoji, accounts)|json!({"emoji":emoji,"count":accounts.len(),"mine":self.reducer.state.account.as_ref().is_some_and(|a|accounts.contains(&a.account_id))})).collect::<Vec<_>>(),
+            "can_react": !deleted && access.can_send(),
+            "can_pin": !deleted && access.can_send() && (access.conversation.community_id.is_none() || access.can_moderate()),
             "can_edit": author && !deleted && !access.archived(),
             "can_delete": !deleted && (author || access.can_moderate()),
             "can_start_thread": access.conversation.kind != "thread" && !deleted && access.can_send() && thread.is_none(),
@@ -1140,6 +1211,8 @@ impl BrowserClient {
             .collect();
         value["messages"] = json!(messages);
         let cache = self.caches.get(&id);
+        value["history_focus"] =
+            json!(cache.and_then(|c| c.focused.map(|(id, seq)| json!({"id":id,"seq":seq}))));
         value["history_loading"] = json!(cache.is_some_and(|c| c.history.is_some()));
         value["history_exhausted"] = json!(
             cache.is_some_and(|c| c.exhausted || c.messages.keys().next() == Some(&1))
@@ -1273,9 +1346,15 @@ impl BrowserClient {
             "accessible_conversation_ids":self.access.keys().collect::<Vec<_>>(),
             "group_dm_max_participants":self.group_dm_limit.unwrap_or(DEFAULT_GROUP_DM_MAX_PARTICIPANTS),
             "username":if self.synchronized { self.reducer.state.account.as_ref().map(|a| &a.username) } else { None },
+            "link_previews":self.link_previews,"giphy_enabled":self.giphy_enabled,"gif_results":if self.synchronized {self.gif_results.as_ref()} else {None},
+            "mention_candidates":if self.synchronized {self.mention_candidates.as_ref()} else {None},
+            "mention_notice":if self.synchronized {self.mention_notice.as_ref()} else {None},
+            "pins_results":if self.synchronized {self.pins_results.as_ref()} else {None},
+            "search_results":if self.synchronized {self.search_results.as_ref()} else {None},
             "command_outcome":if self.synchronized {self.command_outcome.as_ref()} else {None},
             "feedback":if self.synchronized { &self.feedback } else { "" },
-            "action_busy":self.management.values().any(|action| !action.unknown)
+            "action_busy":self.management.values().any(|action| !action.unknown && action.kind != "link_preview"),
+            "preview_busy":self.management.values().any(|action| !action.unknown && action.kind == "link_preview")
         }) else {
             unreachable!("presentation projection is an object")
         };
@@ -1299,12 +1378,54 @@ impl BrowserClient {
             .account
             .as_ref()
             .map(|account| account.account_id);
+        if let ServerMessage::Event {
+            kind: EventKind::MessageUpdated | EventKind::MessageDeleted,
+            data: Some(data),
+            ..
+        } = &message
+        {
+            if let Some(rows) = self
+                .search_results
+                .as_mut()
+                .and_then(|page| page["matches"].as_array_mut())
+            {
+                rows.retain(|row| row["message_id"] != data["message_id"]);
+            }
+            if let Some(rows) = self
+                .pins_results
+                .as_mut()
+                .and_then(|page| page["matches"].as_array_mut())
+            {
+                rows.retain(|row| row["message_id"] != data["message_id"]);
+            }
+            if matches!(
+                &message,
+                ServerMessage::Event {
+                    kind: EventKind::MessageDeleted,
+                    ..
+                }
+            ) && self
+                .mention_notice
+                .as_ref()
+                .is_some_and(|notice| notice["message_id"] == data["message_id"])
+            {
+                self.mention_notice = None;
+            }
+            if let Some(id) = data["message_id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                self.previews.remove(&id);
+            }
+        }
         self.pending.receive(&message);
         self.mutation_reply(&message);
         let completed = matches!(message, ServerMessage::SnapshotEnd { .. });
         match &message {
             ServerMessage::Welcome { limits, .. } => {
                 self.group_dm_limit = Some(limits.group_dm_max_participants);
+                self.link_previews = limits.link_previews;
+                self.giphy_enabled = limits.giphy_enabled;
             }
             ServerMessage::SnapshotBegin { .. }
             | ServerMessage::SnapshotAborted { .. }
@@ -1362,6 +1483,18 @@ impl BrowserClient {
                 }
             }
             ServerMessage::Event {
+                kind: EventKind::MessageMentioned,
+                data: Some(data),
+                ..
+            } if self.synchronized => {
+                let conversation = data["conversation_id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok());
+                if conversation.is_some_and(|id| self.access.contains_key(&id)) {
+                    self.mention_notice = Some(data.clone());
+                }
+            }
+            ServerMessage::Event {
                 kind: EventKind::MessageCreated | EventKind::MessageUpdated,
                 data: Some(data),
                 ..
@@ -1369,10 +1502,44 @@ impl BrowserClient {
                 let message: Message =
                     serde_json::from_value(data.clone()).map_err(|_| SnapshotError)?;
                 let id = message.conversation_id;
+                if message.pinned
+                    && message.deleted_at.is_none()
+                    && self
+                        .pins_results
+                        .as_ref()
+                        .is_some_and(|page| page["conversation_id"] == id.to_string())
+                {
+                    let author = self
+                        .entities::<User>("user")
+                        .into_iter()
+                        .find(|u| u.account_id == message.author_account_id)
+                        .map(|u| u.display_name)
+                        .or_else(|| {
+                            self.reducer
+                                .state
+                                .account
+                                .as_ref()
+                                .filter(|a| a.account_id == message.author_account_id)
+                                .map(|a| a.display_name.clone())
+                        })
+                        .unwrap_or_else(|| "Unknown".into());
+                    let parent = self.access.get(&id).and_then(|a| a.conversation.parent_id);
+                    if let Some(rows) = self
+                        .pins_results
+                        .as_mut()
+                        .and_then(|page| page["matches"].as_array_mut())
+                    {
+                        rows.push(json!({"message_id":message.message_id,"conversation_id":id,"parent_id":parent,"seq":message.seq,"author":author,"label":"Pinned message","created_at":message.created_at,"snippet":message.body.chars().take(500).collect::<String>()}));
+                        rows.sort_by_key(|row| std::cmp::Reverse(row["seq"].as_i64().unwrap_or(0)));
+                        rows.truncate(50);
+                    }
+                }
                 // Include this event's watermark before testing whether history is caught up.
                 self.reducer.state.observe_seq(id, message.seq);
                 if let Some(cache) = self.caches.get_mut(&id) {
-                    cache.merge(message);
+                    if cache.focused.is_none() || message.seq <= cache.cursor {
+                        cache.merge(message);
+                    }
                     if cache.initialized {
                         while cache.messages.contains_key(&(cache.cursor + 1)) {
                             cache.cursor += 1;
@@ -1516,6 +1683,44 @@ impl BrowserClient {
                 self.generation = self.generation.wrapping_add(1);
             }
             self.refresh_access(now);
+            self.previews
+                .retain(|_, (conversation, _, _)| self.access.contains_key(conversation));
+            if self.mention_candidates.as_ref().is_some_and(|data| {
+                data["conversation_id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .is_none_or(|id| !self.access.contains_key(&id))
+            }) {
+                self.mention_candidates = None;
+            }
+            if self.mention_notice.as_ref().is_some_and(|data| {
+                data["conversation_id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .is_none_or(|id| !self.access.contains_key(&id))
+            }) {
+                self.mention_notice = None;
+            }
+            if self.pins_results.as_ref().is_some_and(|v| {
+                v["conversation_id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .is_none_or(|id| !self.access.contains_key(&id))
+            }) {
+                self.pins_results = None;
+            }
+            if let Some(results) = self
+                .search_results
+                .as_mut()
+                .and_then(|v| v["matches"].as_array_mut())
+            {
+                results.retain(|row| {
+                    row["conversation_id"]
+                        .as_str()
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        .is_some_and(|id| self.access.contains_key(&id))
+                });
+            }
             self.resolve_navigation(outbound);
             if completed {
                 self.error.clear();
@@ -1616,6 +1821,20 @@ struct Mutation {
 
 impl BrowserClient {
     fn invalidate(&mut self) {
+        self.search_results = None;
+        self.pins_results = None;
+        self.mention_notice = None;
+        self.mention_candidates = None;
+        self.previews.clear();
+        self.gif_results = None;
+        self.management.retain(|_, action| {
+            action.kind != "located_message"
+                && action.kind != "search_results"
+                && action.kind != "pins_listed"
+                && action.kind != "mention_candidates"
+                && action.kind != "link_preview"
+                && action.kind != "gif_results"
+        });
         self.synchronized = false;
         self.ready = false;
         self.generation = self.generation.wrapping_add(1);
@@ -1822,6 +2041,15 @@ impl BrowserClient {
 
     fn command_reply_kind(frame: &ClientMessage) -> Option<&'static str> {
         Some(match frame {
+            ClientMessage::SetReaction { .. } | ClientMessage::SetPin { .. } => {
+                "message_rich_updated"
+            }
+            ClientMessage::LocateMessage { .. } => "located_message",
+            ClientMessage::LinkPreview { .. } => "link_preview",
+            ClientMessage::SearchGifs { .. } => "gif_results",
+            ClientMessage::MentionCandidates { .. } => "mention_candidates",
+            ClientMessage::ListPins { .. } => "pins_listed",
+            ClientMessage::SearchMessages { .. } => "search_results",
             ClientMessage::UpdateCommunity { .. } => "settings",
             ClientMessage::SetMemberRoles { .. } => "mod",
             ClientMessage::RemoveMember { .. } => "remove",
@@ -1881,6 +2109,52 @@ impl BrowserClient {
             Some((access, message, is_author))
         };
         match frame {
+            ClientMessage::LocateMessage {
+                conversation_id, ..
+            } => self.access.contains_key(conversation_id),
+            ClientMessage::LinkPreview {
+                conversation_id,
+                message_id,
+                ..
+            } => {
+                self.link_previews
+                    && message(conversation_id, message_id).is_some_and(|(_, m, _)| {
+                        m.deleted_at.is_none()
+                            && !self
+                                .previews
+                                .get(message_id)
+                                .is_some_and(|(_, version, _)| *version == m.version)
+                    })
+            }
+            ClientMessage::SearchGifs { query, .. } => {
+                self.giphy_enabled && !query.trim().is_empty() && query.len() <= 128
+            }
+            ClientMessage::MentionCandidates {
+                conversation_id,
+                query,
+                ..
+            } => query.len() <= 64 && self.access.contains_key(conversation_id),
+            ClientMessage::ListPins {
+                conversation_id, ..
+            } => self.access.contains_key(conversation_id),
+            ClientMessage::SetReaction {
+                conversation_id,
+                message_id,
+                ..
+            } => message(conversation_id, message_id)
+                .is_some_and(|(a, m, _)| a.can_send() && m.deleted_at.is_none()),
+            ClientMessage::SetPin {
+                conversation_id,
+                message_id,
+                ..
+            } => message(conversation_id, message_id).is_some_and(|(a, m, _)| {
+                a.can_send()
+                    && m.deleted_at.is_none()
+                    && (a.conversation.community_id.is_none() || a.can_moderate())
+            }),
+            ClientMessage::SearchMessages { query, .. } => {
+                !query.trim().is_empty() && query.len() <= 512
+            }
             ClientMessage::UpdateCommunity { community_id, .. } => {
                 community(community_id) && view.settings
             }
@@ -2126,7 +2400,13 @@ impl BrowserClient {
                     return false;
                 }
                 match frame {
-                    ClientMessage::EditMessage {
+                    ClientMessage::SetReaction {
+                        conversation_id, ..
+                    }
+                    | ClientMessage::SetPin {
+                        conversation_id, ..
+                    }
+                    | ClientMessage::EditMessage {
                         conversation_id, ..
                     } => self
                         .access
@@ -2255,6 +2535,17 @@ impl BrowserClient {
 
     fn mutation_reply(&mut self, message: &ServerMessage) {
         let (id, kind) = match message {
+            ServerMessage::LocatedMessage { request_id, .. } => (request_id, "located_message"),
+            ServerMessage::LinkPreview { request_id, .. } => (request_id, "link_preview"),
+            ServerMessage::GifResults { request_id, .. } => (request_id, "gif_results"),
+            ServerMessage::MentionCandidates { request_id, .. } => {
+                (request_id, "mention_candidates")
+            }
+            ServerMessage::PinsListed { request_id, .. } => (request_id, "pins_listed"),
+            ServerMessage::MessageRichUpdated { request_id, .. } => {
+                (request_id, "message_rich_updated")
+            }
+            ServerMessage::SearchResults { request_id, .. } => (request_id, "search_results"),
             ServerMessage::CommunityUpdated { request_id, .. } => (request_id, "settings"),
             ServerMessage::MemberRolesUpdated { request_id, .. } => (request_id, "mod"),
             ServerMessage::MemberRemoved { request_id, .. } => (request_id, "remove"),
@@ -2285,6 +2576,10 @@ impl BrowserClient {
                 error,
             } => {
                 if let Some(action) = self.management.get_mut(id) {
+                    if action.kind == "link_preview" {
+                        self.management.remove(id);
+                        return;
+                    }
                     if error.code == ErrorCode::RateLimited
                         && !action.unknown
                         && action.attempts <= 1
@@ -2369,6 +2664,101 @@ impl BrowserClient {
         {
             if self.synchronized {
                 match message {
+                    ServerMessage::LocatedMessage {
+                        conversation_id,
+                        message_id,
+                        messages,
+                        ..
+                    } => {
+                        if self.management[id].navigation_revision == self.navigation_revision
+                            && let Some(access) = self.access.get(conversation_id)
+                            && let Some(target) = messages.iter().find(|row| {
+                                row.message_id == *message_id && row.deleted_at.is_none()
+                            })
+                            && messages
+                                .iter()
+                                .all(|row| row.conversation_id == *conversation_id)
+                        {
+                            let parent = access.conversation.parent_id;
+                            self.flush_outgoing(
+                                [self.active_conversation, self.active_thread]
+                                    .into_iter()
+                                    .flatten(),
+                                None,
+                            );
+                            self.active_conversation = Some(parent.unwrap_or(*conversation_id));
+                            self.active_thread = parent.map(|_| *conversation_id);
+                            self.pending_navigation = None;
+                            self.touch(parent.unwrap_or(*conversation_id));
+                            self.touch(*conversation_id);
+                            let cache = self.caches.get_mut(conversation_id).unwrap();
+                            *cache = ConversationCache {
+                                initialized: true,
+                                cursor: messages.last().map_or(target.seq, |row| row.seq),
+                                exhausted: messages.first().is_some_and(|row| row.seq == 1),
+                                focused: Some((*message_id, target.seq)),
+                                last_used: cache.last_used,
+                                ..Default::default()
+                            };
+                            for row in messages {
+                                cache.merge(row.clone());
+                            }
+                        }
+                    }
+                    ServerMessage::LinkPreview {
+                        conversation_id,
+                        message_id,
+                        version,
+                        preview,
+                        ..
+                    } => {
+                        if self.access.contains_key(conversation_id) {
+                            if self.previews.len() >= 32 {
+                                self.previews.pop_first();
+                            }
+                            self.previews
+                                .insert(*message_id, (*conversation_id, *version, preview.clone()));
+                        }
+                    }
+                    ServerMessage::GifResults {
+                        query,
+                        enabled,
+                        gifs,
+                        ..
+                    } => {
+                        self.gif_results =
+                            Some(json!({"query":query,"enabled":enabled,"gifs":gifs}));
+                    }
+                    ServerMessage::MentionCandidates {
+                        conversation_id,
+                        query,
+                        users,
+                        ..
+                    } => {
+                        if self.access.contains_key(conversation_id) {
+                            self.mention_candidates = Some(
+                                json!({"conversation_id":conversation_id,"query":query,"users":users}),
+                            );
+                        }
+                    }
+                    ServerMessage::PinsListed {
+                        conversation_id,
+                        matches,
+                        ..
+                    } => {
+                        if self.access.contains_key(conversation_id) {
+                            self.pins_results =
+                                Some(json!({"conversation_id":conversation_id,"matches":matches}));
+                        }
+                    }
+                    ServerMessage::MessageRichUpdated { message, .. } => {
+                        if let Some(cache) = self.caches.get_mut(&message.conversation_id) {
+                            cache.merge(message.clone());
+                        }
+                    }
+                    ServerMessage::SearchResults { matches, next, .. } => {
+                        self.search_results = Some(json!({"matches":matches,"next":next}));
+                    }
                     ServerMessage::MessageDeleted {
                         conversation_id,
                         message_id,
@@ -2425,7 +2815,18 @@ impl BrowserClient {
                 _ => {}
             }
             self.management.remove(id);
-            self.feedback = "Action completed".into();
+            self.feedback = if matches!(
+                kind,
+                "search_results"
+                    | "pins_listed"
+                    | "mention_candidates"
+                    | "link_preview"
+                    | "gif_results"
+            ) {
+                String::new()
+            } else {
+                "Action completed".into()
+            };
             self.command_outcome =
                 Some(json!({"request_id":id,"kind":kind,"ok":true,"message":self.feedback}));
         }
@@ -2555,6 +2956,63 @@ mod tests {
         client.mark_read(&thread.to_string(), 3, 0.);
         assert!(!client.has_unread_threads(channel));
         assert_eq!(client.unread_count(thread), 0);
+    }
+
+    #[test]
+    fn rich_search_context_stays_bounded_and_resnapshot_clears_results() {
+        let mut client = BrowserClient::new();
+        let id = Uuid::now_v7();
+        snapshot(&mut client, id, 10000);
+        let frame:ClientMessage=serde_json::from_str(&client.command(&json!({"type":"search_messages","query":"hello","include_private":false,"before":null}).to_string(),0.,0.).unwrap()).unwrap();
+        let ClientMessage::SearchMessages { request_id, .. } = frame else {
+            panic!("search")
+        };
+        let row = message(id, 10);
+        let message_id = row["message_id"].clone();
+        receive(
+            &mut client,
+            json!({"type":"search_results","request_id":request_id,"matches":[{"message_id":message_id,"conversation_id":id,"parent_id":null,"label":"general","seq":10,"author":"Ada","created_at":"now","snippet":"hello"}],"next":null}),
+        );
+        assert!(client.view_json()["search_results"]["matches"].is_array());
+        let frame: ClientMessage = serde_json::from_str(
+            &client
+                .command(
+                    &json!({"type":"locate_message","conversation_id":id,"message_id":message_id})
+                        .to_string(),
+                    0.,
+                    0.,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let ClientMessage::LocateMessage { request_id, .. } = frame else {
+            panic!("locate")
+        };
+        let frames = receive(
+            &mut client,
+            json!({"type":"located_message","request_id":request_id,"conversation_id":id,"message_id":message_id,"messages":[message(id,9),row,message(id,11)]}),
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| matches!(frame, ClientMessage::History { .. }))
+        );
+        assert_eq!(
+            client.view_json()["active_conversation"]["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            client.view_json()["active_conversation"]["history_focus"]["seq"],
+            10
+        );
+        assert!(client.select_conversation(&id.to_string()).is_some());
+        assert!(client.view_json()["active_conversation"]["history_focus"].is_null());
+        client.invalidate();
+        assert!(client.search_results.is_none());
+        assert!(client.pins_results.is_none());
     }
 
     #[test]

@@ -198,6 +198,7 @@ async fn read_conversation(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> DmRe
         position: 0,
         access_mode: String::new(),
         archived_at: None,
+        description: String::new(),
     })
 }
 

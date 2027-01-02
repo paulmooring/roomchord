@@ -1,5 +1,6 @@
 mod channels;
 mod dms;
+mod mentions;
 mod read_state;
 mod threads_messages;
 use super::{history_cache::HistoryCache, snapshot::BusEvent};
@@ -21,6 +22,7 @@ pub(super) struct RequestLayer {
     cache: HistoryCache,
     direct_lookup: Arc<DirectLookupLimiter>,
     pub(super) group_dm_max_participants: usize,
+    pub(super) registry: super::access::AccessRegistry,
     #[cfg(test)]
     pub(super) after_commit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
@@ -250,6 +252,14 @@ impl Target {
             (
                 Some(id),
                 None,
+                ServerMessage::MessageRichUpdated {
+                    request_id: rid,
+                    message,
+                },
+            ) if rid == request_id && message.conversation_id == id => conversation_target(id),
+            (
+                Some(id),
+                None,
                 ServerMessage::MessageUpdated {
                     request_id: rid,
                     conversation_id,
@@ -292,6 +302,7 @@ impl RequestLayer {
             cache,
             direct_lookup,
             group_dm_max_participants: 16,
+            registry: Default::default(),
             #[cfg(test)]
             after_commit: None,
         }
@@ -442,6 +453,7 @@ impl RequestLayer {
             channel_id: target,
         };
         let message = op(&mut tx, &access, &body).await?;
+        let mentions = mentions::resolve(&mut tx, &self.registry, parent, &message).await?;
         let updated = read_state::advance(&mut tx, account, target, message.seq).await?;
         let response = serde_json::to_value(ServerMessage::Ack {
             request_id,
@@ -472,6 +484,7 @@ impl RequestLayer {
         if let Some(gate) = &self.after_commit {
             let _permit = gate.acquire().await?;
         }
+        let mention_message = (message.message_id, message.seq);
         if self.cache.is_cached(target) {
             self.cache.insert_messages(target, vec![message]);
         } else {
@@ -492,6 +505,15 @@ impl RequestLayer {
             audience,
             message: event,
         });
+        mentions::publish(
+            &self.events,
+            xid,
+            target,
+            parent,
+            mention_message.0,
+            mention_message.1,
+            mentions,
+        );
         Ok(RequestOutcome::Inserted {
             request_id,
             response,

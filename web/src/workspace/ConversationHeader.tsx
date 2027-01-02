@@ -11,6 +11,7 @@ export function ConversationHeader(props: { headerStart?: () => JSX.Element; hea
   return <header class="pane-header">
       {props.headerStart?.()}
       <div class="pane-heading"><h2 tabindex={-1}><Icon name={props.thread ? "thread" : pane().kind === "channel" ? "hash" : "group"} /><Show when={!props.thread && pane().kind === "channel"}><span class="visually-hidden"># </span></Show>{props.thread ? "Thread" : pane().kind === "channel" ? pane().name : pane().label}</h2>
+        <Show when={pane().description}><p class="muted channel-description" title={pane().description}>{pane().description}</p></Show>
         <Show when={pane().archived}><span class="badge">Archived</span></Show>
         <Show when={pane().kind === "dm" || pane().kind === "group_dm"}>
           <p class="muted members">{pane().participants.length}{pane().kind === "group_dm" ? " / " + (props.groupLimit ?? 16) : ""} participants · {pane().participants.map(member => member.display_name).join(", ")}</p>

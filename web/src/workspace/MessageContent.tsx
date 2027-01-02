@@ -34,6 +34,19 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   return renderer.renderToken(tokens, index, options);
 };
 
+const escapeHtml = markdown.utils.escapeHtml;
+markdown.renderer.rules.text = (tokens,index) => {
+  const text=tokens[index].content;
+  const expression=/(^|[\s([{>,])(@[a-zA-Z0-9_.-]{1,32})/g;
+  let cursor=0;let output="";
+  for(const match of text.matchAll(expression)) {
+    const start=(match.index??0)+match[1].length;
+    output+=escapeHtml(text.slice(cursor,start))+`<span class="message-mention">${escapeHtml(match[2])}</span>`;
+    cursor=start+match[2].length;
+  }
+  return output+escapeHtml(text.slice(cursor));
+};
+
 export function MessageContent(props: { text: string; class?: string }) {
   const rendered = createMemo(() => markdown.render(props.text));
   return <div class={`message-content ${props.class ?? ""}`} innerHTML={rendered()} />;

@@ -1,12 +1,13 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { ActionKind, ViewState } from "../bridge/types";
+import type { ActionKind, SearchMatch, ViewState } from "../bridge/types";
 import type { ChatActions, Editor } from "./types";
 import { type SettingsPage, personalPage } from "../settings/SettingsRail";
 import { Icon } from "../components/Icon";
 import { Navigator } from "./Navigator";
 import { ProfilePane } from "./ProfilePane";
 import { PendingThread } from "./PendingThread";
+import { Search, Pins } from "./Search";
 import { MessagePane } from "./MessagePane";
 import type { ConversationMemory } from "./ConversationMemory";
 import { PrivateConversationEditor } from "./PrivateConversationEditor";
@@ -49,6 +50,7 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
   props.memory.reconcile(view());
   const actions: ChatActions = {
     ...props.actions,
+    richView: view,
     replyTo,
     profile:openProfile,
     canProfile:id=>!!knownPerson(id),
@@ -264,11 +266,18 @@ export function Workspace(props: { settingsPage: () => SettingsPage | undefined;
     header={isDrawer ? undefined : navigationToggle()} instance={props.instance}
     openCommunity={() => { closeDrawer(false); openAdmin(); }} skip={isDrawer ? undefined : skip()} />;
   const headerStart = () => <Show when={!showSidebar() && !threadOnly()}>{navigationToggle()}{skip()}</Show>;
-  const headerEnd = () => <Show when={!threadOnly()}>{settings()}<Show when={view().community && view().active_conversation?.kind === "channel"}><button type="button" class="header-members" aria-label="Members" onClick={() => openAdmin("members")}><Icon name="group" /><span>Members</span></button></Show></Show>;
+  const [dismissedMention,setDismissedMention]=createSignal<string>();
+  function openSearchResult(row:Pick<SearchMatch,"conversation_id"|"message_id">) {
+    if(!view().accessible_conversation_ids?.includes(row.conversation_id))return;
+    clearPending();setProfileId(undefined);closeDrawer();
+    void actions.command({type:"locate_message",conversation_id:row.conversation_id,message_id:row.message_id});
+  }
+  const headerEnd = () => <Show when={!threadOnly()}><Search view={view} actions={actions} open={openSearchResult}/><Show when={view().active_conversation?.id} keyed>{id=><Pins view={view} actions={actions} id={id} open={openSearchResult}/>}</Show>{settings()}<Show when={view().community && view().active_conversation?.kind === "channel"}><button type="button" class="header-members" aria-label="Members" onClick={() => openAdmin("members")}><Icon name="group" /><span>Members</span></button></Show></Show>;
   const threadHeaderStart = () => <Show when={threadOnly()}>{navigationToggle()}{skip()}</Show>;
-  const threadHeaderEnd = () => <Show when={threadOnly()}>{settings()}</Show>;
+  const threadHeaderEnd = () => <><Show when={view().active_thread?.id} keyed>{id=><Pins id={id} view={view} actions={actions} open={openSearchResult}/>}</Show><Show when={threadOnly()}>{settings()}</Show></>;
 
   return <div class="workspace-frame">
+    <Show when={view().mention_notice?.message_id!==dismissedMention() && view().mention_notice}>{mention=><div class="action-feedback" role="status">You were mentioned. <button onClick={()=>{openSearchResult(mention());setDismissedMention(mention().message_id);}}>View message</button><button aria-label="Dismiss mention" onClick={()=>setDismissedMention(mention().message_id)}>×</button></div>}</Show>
     <Show when={view().active_conversation && view().state !== "member"}>
       <p role="status" class="action-feedback">{view().state === "pending" ? "Waiting for approval" : view().state === "rejected" ? "Join request rejected" : "Community lobby"}</p>
     </Show>

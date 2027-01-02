@@ -1,9 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import emojiUrl from "emojibase-data/en/compact.json?url";
 
-interface Emoji { unicode: string; label: string; hexcode: string; tags?: string[]; order?: number; skins?: Emoji[] }
+export interface Emoji { unicode: string; label: string; hexcode: string; tags?: string[]; order?: number; skins?: Emoji[] }
 let emojiData: Promise<Emoji[]> | undefined;
-function loadEmoji() {
+export function loadEmoji() {
   return emojiData ??= fetch(emojiUrl).then(response => { if (!response.ok) throw Error("Could not load emoji"); return response.json() as Promise<Emoji[]>; }).then(items => items.sort((a,b)=>(a.order??Infinity)-(b.order??Infinity))).catch(error => {
     emojiData = undefined;
     throw error;

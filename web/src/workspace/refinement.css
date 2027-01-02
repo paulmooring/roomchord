@@ -91,3 +91,31 @@
 @media (prefers-reduced-motion: reduce) { .composer-tools { animation: none !important; } }
 .thread-pane > .empty-pane { flex: 1; min-height: 0; }
 .profile-content button { justify-self: center; }
+
+.message-search { position: relative; }
+.search-panel { position: absolute; z-index: 20; right: 0; top: calc(100% + 8px); width: min(460px, 80vw); padding: 16px; background: var(--surface, #20252b); border: 1px solid #3c454d; border-radius: 10px; box-shadow: 0 12px 32px #0008; }
+.search-panel form { display: grid; gap: 10px; }
+.search-input-row { display: flex; gap: 6px; }
+.search-input-row input { flex: 1; min-width: 0; }
+.search-results { display: grid; gap: 5px; max-height: 55vh; overflow: auto; margin-block: 12px; }
+.search-result { display: grid; gap: 4px; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.search-result .muted { font-size: 12px; }
+
+.message-reactions { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+.message-reactions button { min-height:26px; padding:3px 7px; border-radius:12px; font-size:12px; }
+.message-reactions button[aria-pressed="true"] { border-color:#12ed95; background:#124133; }
+.reaction-picker { max-width:300px; padding:10px; border:1px solid #3c454d; border-radius:8px; background:var(--surface,#20252b); }
+.reaction-picker input { width:100%; }
+.channel-description { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:45vw; font-size:12px; }
+
+.mention-suggestions { display:grid; max-height:160px; overflow:auto; border:1px solid #3c454d; padding:5px; border-radius:8px; }
+.mention-suggestions button { text-align:left; }
+.message-mention { color:#54f4b2; background:#15503b66; border-radius:4px; padding-inline:2px; }
+
+.link-preview { position:relative; display:grid; gap:5px; width:fit-content; max-width:min(100%,420px); margin-block:6px; padding:12px 32px 12px 12px; border:1px solid #3c454d; border-left:3px solid #0be88c; border-radius:8px; background:#1c2429; overflow-wrap:anywhere; }
+.link-preview img { max-width:100%; max-height:240px; object-fit:contain; }
+.link-preview small { color:#a4afb8; }
+.preview-dismiss { position:absolute; top:3px; right:3px; padding:3px 7px; }
+.gif-picker { display:grid; gap:5px; max-height:220px; overflow:auto; padding:8px; border:1px solid #3c454d; border-radius:8px; }
+.gif-picker button { text-align:left; }
+.history-focus-return { margin:6px auto; }

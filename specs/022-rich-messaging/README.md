@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 created: 2027-01-01
 priority: high
 tags:
@@ -17,7 +17,7 @@ depends_on:
 
 Implement the next set of shared messaging capabilities with authoritative persistence, authorization and synchronized presentation. Keep the Graphite client concise and extensible.
 
-## Scope and proposed work slices
+## Scope and implementation
 
 ### Link previews and GIFs
 
@@ -50,10 +50,19 @@ Implement the next set of shared messaging capabilities with authoritative persi
 
 ## Acceptance
 
-- [ ] Previews and GIFs fail gracefully and respect operator policy; no remote fetch of untrusted internal URLs or credential leakage.
-- [ ] Mentions resolve authorized identities, mass mention audiences respect actual presence/access, and delivery avoids duplicate notifications.
-- [ ] Reactions, pins and descriptions persist, synchronize across clients, and clear/restrict correctly after edit/delete/revocation.
-- [ ] Search finds older server history, authorized threads and opt-in private conversations. Combined filters work, pagination is bounded, and unauthorized/deleted content is not disclosed.
-- [ ] Browser/Tauri flows share the same authoritative core representations and server integration tests cover permission loss, concurrent mutations and resnapshot.
+- [x] Previews and GIFs fail gracefully and respect operator policy; no remote fetch of untrusted internal URLs or credential leakage.
+- [x] Mentions resolve authorized identities, mass mention audiences respect actual presence/access, and delivery avoids duplicate notifications.
+- [x] Reactions, pins and descriptions persist, synchronize across clients, and clear/restrict correctly after edit/delete/revocation.
+- [x] Search finds older server history, authorized threads and opt-in private conversations. Combined filters work, pagination is bounded, and unauthorized/deleted content is not disclosed.
+- [x] Browser/Tauri flows share the same authoritative core representations and server integration tests cover permission loss, concurrent mutations and resnapshot.
 
-Implementation is deferred to its corresponding feature pass. Validate technical choices and any new data and wire formats in discrete slices before changing accepted project decisions.
+## Implementation decisions
+
+- Migration 0009 adds indexed search, bounded per-message reaction state, pin state, channel descriptions, and durable mention recipient records. Reaction changes are idempotent set operations under the same scope lock as message edits. Each message supports up to 100 account/emoji reactions and each conversation up to 50 pins. Channel pins require message moderation authority; private participants can pin in writable private conversations. Channel descriptions require channel management authority and allow up to 512 characters.
+- The server resolves up to 20 distinct mention tokens against authorized members. `@here` uses active writer registrations in the instance, while `@channel` includes all currently authorized recipients. Recipients are deduplicated by message/account across edits and devices, and presence is excluded from shared message payloads. Existing per-account request throttling applies. Live semantic mention events surface an in-app notice. Offline OS notifications and notification preference delivery remain future work.
+- Search uses PostgreSQL `simple` full-text indexing and web-search query syntax with exact case-insensitive username and channel filters. Duplicate channel names match all visible channels with that label. Pages return at most 30 matches; private inclusion defaults off. Opening a result resolves the original message under current permission and loads up to eight surrounding messages, with a return-to-latest control.
+- The server fetches the first supported HTTP(S) link in a visible message. DNS is resolved and pinned to a verified public address at every request or redirect. The client receives bounded plain-text metadata or an inline GIF payload and makes no direct asset requests. The service permits standard HTTP/HTTPS ports, rejects credentials in URL authority, follows at most three redirects, limits work to four concurrent requests and eight seconds per preview, and caches up to 64 results (15 minutes for success, one minute for failure). HTML inspection and GIF delivery are limited to 96 KiB, and GIF canvas dimensions to 1024 pixels. Unsupported or oversized content remains a usable ordinary link.
+- Set `RICH_LINK_PREVIEWS=false` on the instance to disable outbound previews. Set `GIPHY_API_KEY` to enable optional GIPHY lookup and selection; query text is sent to GIPHY only on user search. Selection inserts the small GIF URL into the composer. The same preview policy and resource limits apply to posted GIFs. No shared service or account is required.
+- Custom uploaded community emotes, per-user preview preferences, attachments, richer search filters, and a finer mention/pin RBAC pass remain follow-up work as specified above.
+
+See the [validation record](VALIDATION.md) for verified behavior and remaining environment-dependent checks.

@@ -2,7 +2,7 @@
 
 A hosted-first, self-hostable communication application for friends, gaming groups and development communities. This is a personal engineering project, not a startup plan. The goal is an enjoyable, useful Discord/Slack-like experience with open protocols, first-class Linux support and richer gaming integration.
 
-The Graphite desktop alpha implements text messaging, communities, invitations, private conversations, threads and device management. Public distribution and the license decision remain pending alpha qualification.
+The Graphite desktop alpha implements rich text messaging, communities, invitations, private conversations, threads, full-history search, mentions, reactions, pins and device management. Public distribution and the license decision remain pending alpha qualification.
 
 ## Start here
 
@@ -62,3 +62,7 @@ npm --prefix web run build
 The ignored checks use SQLx to create and migrate isolated PostgreSQL test databases. Add schema changes as versioned SQL files in `server/migrations`. The server embeds and applies them before opening its listener.
 
 Use `docker compose stop postgres` to stop the database and preserve its data.
+
+## Rich messaging configuration
+
+Link previews are enabled by default and fetched by the instance rather than the client. Set `RICH_LINK_PREVIEWS=false` to disable outbound preview requests. Optional GIPHY search requires an instance-local `GIPHY_API_KEY`; configure it in the server environment. Search queries are sent to GIPHY on demand. The client sends no session credentials to external preview or GIF services. See [Spec 022](specs/022-rich-messaging/) for limits and privacy behavior.

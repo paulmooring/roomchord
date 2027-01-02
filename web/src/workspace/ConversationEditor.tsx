@@ -54,7 +54,7 @@ export function ConversationEditor(props: {
           : {type:"create_category",community_id:view().community?.id,...fields,position};
       });
     } else if (isChannel) {
-      const payload = {type:"update_channel",conversation_id:item.id,...fields,category_id,archived:data.has("archived")};
+      const payload = {type:"update_channel",conversation_id:item.id,...fields,category_id,description:String(data.get("description")??""),archived:data.has("archived")};
       if ((liveChannel()?.category_id ?? null) !== category_id) setMove(payload);
       else void submit(payload);
     } else void submit({type:"update_category",category_id:item.id,...fields});
@@ -70,7 +70,7 @@ export function ConversationEditor(props: {
               <option value="">Uncategorized</option>
               <For each={view().categories} keyed={category => category.id}>{category => <option value={category().id}>{category().name}</option>}</For>
             </select></label>
-            <Show when={item.id}><label><input name="archived" type="checkbox" checked={initialChannel?.archived} /> Archived</label></Show>
+            <Show when={item.id}><label>Description<input name="description" maxlength="512" value={initialChannel?.description ?? ""}/></label><label><input name="archived" type="checkbox" checked={initialChannel?.archived} /> Archived</label></Show>
           </Show>
           <div class="toolbar"><button disabled={busy()}>Save {item.kind}</button>
             <Show when={item.id && permitted()}><ConfirmAction title={isChannel ? "Delete channel?" : "Delete category?"} description={isChannel ? `Delete ${initial?.name} and its message history and threads permanently.` : `Delete ${initial?.name}. Its channels will become uncategorized.`} label={`Delete ${item.kind}`} disabled={busy()} confirm={() => submit(isChannel ? { type: "delete_channel", conversation_id: item.id } : { type: "delete_category", category_id: item.id })}/></Show>

@@ -1,7 +1,8 @@
-import type { Command } from "../bridge/types";
+import type { Command, ViewState } from "../bridge/types";
 
 export type ChatActions = {
   command: Command;
+  richView?: () => ViewState;
   select: (id: string) => void;
   openThread: (id: string) => void;
   replyTo?: (conversationId: string, messageId: string) => void;

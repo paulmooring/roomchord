@@ -488,10 +488,11 @@ pub async fn delete_category(
         String,
         Option<String>,
         i64,
+        String,
     )> = sqlx::query_as(
         "UPDATE conversations SET category_id=NULL,version=nextval('entity_version_seq')
              WHERE category_id=$1 AND kind='channel' AND deleted_at IS NULL
-             RETURNING id,kind,community_id,parent_id,name,category_id,parent_message_id,position::bigint,access_mode,to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),version",
+             RETURNING id,kind,community_id,parent_id,name,category_id,parent_message_id,position::bigint,access_mode,to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),version,description",
     )
     .bind(category_id)
     .fetch_all(&mut **tx)
@@ -509,6 +510,7 @@ pub async fn delete_category(
         access_mode,
         archived_at,
         version,
+        description,
     ) in channels
     {
         let last_seq = crate::messages::last_seq(tx, id).await?;
@@ -518,6 +520,7 @@ pub async fn delete_category(
             community_id,
             parent_id,
             name,
+            description,
             category_id,
             parent_message_id,
             created_by_account_id: None,
@@ -629,6 +632,7 @@ pub async fn create_conversation(
         community_id,
         parent_id,
         name,
+        description: String::new(),
         category_id,
         parent_message_id: None,
         created_by_account_id: None,
@@ -642,6 +646,7 @@ pub async fn create_conversation(
 
 #[derive(Default)]
 pub struct ConversationPatch<'a> {
+    pub description: Option<&'a str>,
     pub name: Option<&'a str>,
     pub category_id: Option<Option<Uuid>>,
     pub position: Option<i64>,
@@ -672,6 +677,7 @@ pub async fn update_conversation(
         parent_id,
         parent_message_id,
         created_by_account_id,
+        old_description,
     )): Option<(
         String,
         Option<Uuid>,
@@ -684,8 +690,9 @@ pub async fn update_conversation(
         Option<Uuid>,
         Option<Uuid>,
         Option<Uuid>,
+        String,
     )> = sqlx::query_as(
-        "SELECT kind,community_id,category_id,name,position::bigint,access_mode,to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),version,parent_id,parent_message_id,CASE WHEN kind='thread' THEN created_by_account_id END
+        "SELECT kind,community_id,category_id,name,position::bigint,access_mode,to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),version,parent_id,parent_message_id,CASE WHEN kind='thread' THEN created_by_account_id END,description
          FROM conversations WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(conversation_id)
@@ -694,7 +701,11 @@ pub async fn update_conversation(
     else {
         return Ok(None);
     };
-    if patch.name.is_some_and(|name| !valid_name(name))
+    if patch.description.is_some_and(|description| {
+        kind != "channel"
+            || description.chars().count() > 512
+            || description.chars().any(|c| c.is_control())
+    }) || patch.name.is_some_and(|name| !valid_name(name))
         || patch
             .position
             .is_some_and(|position| i32::try_from(position).is_err())
@@ -722,6 +733,7 @@ pub async fn update_conversation(
             return Err(MutationError::NotFound);
         }
     }
+    let new_description = patch.description.unwrap_or(&old_description);
     let new_name = patch.name.map(str::to_owned).or_else(|| old_name.clone());
     if kind == "channel"
         && new_name != old_name
@@ -750,14 +762,15 @@ pub async fn update_conversation(
         .unwrap_or_else(|| old_mode.clone());
     let old_archived = old_archived_at.is_some();
     let archived = patch.archived.unwrap_or(old_archived);
-    let changed = new_name != old_name
+    let changed = new_description != old_description
+        || new_name != old_name
         || new_category != old_category
         || new_position != old_position
         || new_mode != old_mode
         || archived != old_archived;
     let (version, archived_at) = if changed {
         sqlx::query_as(
-            "UPDATE conversations SET name=$2,category_id=$3,position=$4::bigint,access_mode=$5,
+            "UPDATE conversations SET name=$2,category_id=$3,position=$4::bigint,access_mode=$5,description=$7,
              archived_at=CASE WHEN $6 IS NULL THEN archived_at WHEN $6 THEN coalesce(archived_at,now()) ELSE NULL END,
              version=nextval('entity_version_seq') WHERE id=$1 RETURNING version, to_char(archived_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
         )
@@ -767,6 +780,7 @@ pub async fn update_conversation(
         .bind(new_position)
         .bind(&new_mode)
         .bind(patch.archived)
+        .bind(new_description)
         .fetch_one(&mut **tx)
         .await?
     } else {
@@ -780,6 +794,7 @@ pub async fn update_conversation(
             community_id,
             parent_id,
             name: new_name,
+            description: new_description.to_owned(),
             category_id: new_category,
             parent_message_id,
             created_by_account_id,

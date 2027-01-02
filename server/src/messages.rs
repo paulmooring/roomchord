@@ -7,7 +7,7 @@ const COLUMNS: &str = r#"id AS message_id, conversation_id, sequence AS seq,
     to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
     to_char(edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS edited_at,
     to_char(deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at,
-    version"#;
+    version, reactions, pinned"#;
 
 #[derive(sqlx::FromRow)]
 struct MessageRow {
@@ -20,6 +20,8 @@ struct MessageRow {
     edited_at: Option<String>,
     deleted_at: Option<String>,
     version: i64,
+    reactions: sqlx::types::Json<std::collections::BTreeMap<String, Vec<Uuid>>>,
+    pinned: bool,
 }
 
 impl From<MessageRow> for Message {
@@ -35,6 +37,8 @@ impl From<MessageRow> for Message {
             deleted_at: row.deleted_at,
             version: row.version,
             author_display_name: None,
+            reactions: row.reactions.0,
+            pinned: row.pinned,
         }
     }
 }
@@ -210,13 +214,68 @@ pub async fn delete_v2(
         });
     }
     let query = format!(
-        "UPDATE messages SET body = NULL, deleted_at = now() WHERE id = $1 RETURNING {COLUMNS}"
+        "UPDATE messages SET body = NULL, deleted_at = now(), reactions='{{}}'::jsonb, pinned=false WHERE id = $1 RETURNING {COLUMNS}"
     );
     let row: MessageRow = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(message_id)
         .fetch_one(&mut **tx)
         .await?;
     Ok(DeleteOutcome::Deleted(row.into()))
+}
+
+pub async fn update_rich(
+    tx: &mut Transaction<'_, Postgres>,
+    conversation: Uuid,
+    id: Uuid,
+    actor: Uuid,
+    reaction: Option<(&str, bool)>,
+    pin: Option<bool>,
+) -> sqlx::Result<Option<(Message, bool)>> {
+    let Some(mut message) = lock_message(tx, conversation, id).await? else {
+        return Ok(None);
+    };
+    if message.deleted_at.is_some() {
+        return Ok(None);
+    }
+    let original = message.reactions.clone();
+    let old_pin = message.pinned;
+    if let Some((emoji, enabled)) = reaction {
+        let total: usize = message.reactions.values().map(Vec::len).sum();
+        let accounts = message.reactions.entry(emoji.to_owned()).or_default();
+        if enabled && !accounts.contains(&actor) {
+            if total >= 100 {
+                return Ok(None);
+            }
+            accounts.push(actor);
+            accounts.sort_unstable();
+        } else if !enabled {
+            accounts.retain(|id| *id != actor);
+        }
+        if accounts.is_empty() {
+            message.reactions.remove(emoji);
+        }
+    }
+    if let Some(pin) = pin {
+        if pin && !old_pin {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE conversation_id=$1 AND pinned AND deleted_at IS NULL").bind(conversation).fetch_one(&mut **tx).await?;
+            if count >= 50 {
+                return Ok(None);
+            }
+        }
+        message.pinned = pin;
+    }
+    if message.reactions == original && message.pinned == old_pin {
+        return Ok(Some((message, false)));
+    }
+    let query =
+        format!("UPDATE messages SET reactions=$2,pinned=$3 WHERE id=$1 RETURNING {COLUMNS}");
+    let row: MessageRow = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .bind(sqlx::types::Json(&message.reactions))
+        .bind(message.pinned)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(Some((row.into(), true)))
 }
 
 #[cfg(test)]

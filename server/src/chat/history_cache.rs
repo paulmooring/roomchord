@@ -109,6 +109,8 @@ impl HistoryCache {
             && version > current.version
         {
             current.body.clear();
+            current.reactions.clear();
+            current.pinned = false;
             current.deleted_at = Some(deleted_at.to_owned());
             current.version = version;
         }
@@ -227,6 +229,8 @@ mod tests {
             deleted_at: None,
             version,
             author_display_name: None,
+            reactions: Default::default(),
+            pinned: false,
         }
     }
 

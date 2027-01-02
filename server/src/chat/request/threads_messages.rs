@@ -39,6 +39,23 @@ async fn conversation_state(
         .await
 }
 
+fn valid_emoji(emoji: &str) -> bool {
+    use unicode_properties::UnicodeEmoji;
+    use unicode_segmentation::UnicodeSegmentation;
+    !emoji.is_empty()
+        && emoji.len() <= 64
+        && emoji.graphemes(true).count() == 1
+        && emoji.chars().all(|ch| {
+            ch.is_emoji_char_or_emoji_component()
+                || ch == '\u{200d}'
+                || ch == '\u{fe0f}'
+                || ch == '\u{20e3}'
+        })
+        && emoji
+            .chars()
+            .any(|ch| ch.is_emoji_char() && !ch.is_ascii() || ch == '\u{20e3}')
+}
+
 fn can_moderate(policy: &store::PolicyAccess, parent: Uuid) -> bool {
     policy
         .channel_permissions
@@ -127,6 +144,7 @@ async fn create_thread(
             position: 0,
             access_mode: String::new(),
             archived_at: None,
+            description: String::new(),
             version,
             last_seq: 0,
         },
@@ -164,7 +182,16 @@ impl RequestLayer {
                 body,
                 ..
             } if chat_core::valid_body(body) => *conversation_id,
-            ClientMessage::ArchiveThread {
+            ClientMessage::SetReaction {
+                conversation_id,
+                emoji,
+                ..
+            } if valid_emoji(emoji) => *conversation_id,
+            ClientMessage::SetReaction { .. } => return reject(ErrorCode::BadRequest),
+            ClientMessage::SetPin {
+                conversation_id, ..
+            }
+            | ClientMessage::ArchiveThread {
                 conversation_id, ..
             }
             | ClientMessage::DeleteMessage {
@@ -305,6 +332,50 @@ impl RequestLayer {
                 change.conversation.access_mode.clear();
                 conversation_mutation(request_id, change.conversation, false, change.changed)
             }
+            ClientMessage::SetReaction { .. } | ClientMessage::SetPin { .. } => {
+                if parent.archived || current.archived || !policy.can_send(access) {
+                    return reject(ErrorCode::Forbidden);
+                }
+                let (message_id, reaction, pin) = match &request {
+                    ClientMessage::SetReaction {
+                        message_id,
+                        emoji,
+                        enabled,
+                        ..
+                    } => (*message_id, Some((emoji.as_str(), *enabled)), None),
+                    ClientMessage::SetPin {
+                        message_id,
+                        enabled,
+                        ..
+                    } => {
+                        if parent.kind == "channel" && !can_moderate(&policy, access) {
+                            return reject(ErrorCode::Forbidden);
+                        }
+                        (*message_id, None, Some(*enabled))
+                    }
+                    _ => unreachable!(),
+                };
+                let Some((message, changed)) =
+                    messages::update_rich(&mut tx, target, message_id, account, reaction, pin)
+                        .await?
+                else {
+                    return reject(ErrorCode::BadRequest);
+                };
+                Mutation {
+                    conversation: target,
+                    response: ServerMessage::MessageRichUpdated {
+                        request_id,
+                        message: message.clone(),
+                    },
+                    event: changed
+                        .then(|| event("message_updated", target, message.version, json!(message))),
+                    cache: if changed {
+                        CacheChange::Edit(message)
+                    } else {
+                        CacheChange::None
+                    },
+                }
+            }
             ClientMessage::EditMessage {
                 message_id, body, ..
             } => {
@@ -385,6 +456,23 @@ impl RequestLayer {
             }
             _ => unreachable!(),
         };
+        let mentions = match &mutation.cache {
+            CacheChange::Edit(message)
+                if matches!(&mutation.response, ServerMessage::MessageUpdated { .. }) =>
+            {
+                let recipients =
+                    super::mentions::resolve(&mut tx, &self.registry, access, message).await?;
+                Some((message.message_id, message.seq, recipients))
+            }
+            CacheChange::Delete(message) => {
+                sqlx::query("DELETE FROM message_mentions WHERE message_id=$1")
+                    .bind(message.message_id)
+                    .execute(&mut *tx)
+                    .await?;
+                None
+            }
+            _ => None,
+        };
         let response = serde_json::to_value(&mutation.response)?;
         let envelope = json!({"conversation_id":mutation.conversation,"access_conversation_id":access,"response":response});
         sqlx::query("UPDATE request_dedup SET response=$3 WHERE account_id=$1 AND request_id=$2")
@@ -430,6 +518,9 @@ impl RequestLayer {
                 audience,
                 message,
             });
+        }
+        if let Some((message, seq, recipients)) = mentions {
+            super::mentions::publish(&self.events, xid, target, access, message, seq, recipients);
         }
         Ok(RequestOutcome::Inserted {
             request_id,

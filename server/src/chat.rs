@@ -49,6 +49,7 @@ pub struct Chat {
     history_cache: history_cache::HistoryCache,
     backpressure: Arc<Mutex<backpressure::RequestLimiter>>,
     access: access::AccessRegistry,
+    previews: v2::preview::PreviewService,
     #[cfg(test)]
     stages: Option<tokio::sync::mpsc::UnboundedSender<&'static str>>,
     #[cfg(test)]
@@ -75,12 +76,14 @@ impl Chat {
     ) -> Self {
         let events = tokio::sync::broadcast::channel(backpressure::QUEUE_MAX_EVENTS).0;
         let history_cache = history_cache::HistoryCache::new();
-        let requests = request::RequestLayer::new(
+        let access = access::AccessRegistry::default();
+        let mut requests = request::RequestLayer::new(
             pool.clone(),
             events.clone(),
             history_cache.clone(),
             direct_lookup.clone(),
         );
+        requests.registry = access.clone();
         Self {
             pool,
             admission: crate::admission::Admission::new(32, 4096),
@@ -93,7 +96,8 @@ impl Chat {
             revocation,
             history_cache,
             backpressure: Default::default(),
-            access: Default::default(),
+            access,
+            previews: v2::preview::PreviewService::new(),
             #[cfg(test)]
             stages: None,
             #[cfg(test)]

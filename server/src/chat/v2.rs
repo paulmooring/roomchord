@@ -1,4 +1,6 @@
 use super::*;
+pub(super) mod preview;
+mod search;
 use backpressure::{Backpressure, OutboundItem};
 use chat_core::v2::{self, ClientMessage, ErrorCode, Limits, Peer, ProtocolError, ServerMessage};
 use serde_json::Value;
@@ -482,6 +484,8 @@ async fn run_session(
             },
             limits: Limits {
                 group_dm_max_participants: chat.requests.group_dm_max_participants,
+                link_previews: chat.previews.enabled(),
+                giphy_enabled: chat.previews.giphy_enabled(),
                 ..Limits::default()
             },
         },
@@ -501,6 +505,7 @@ async fn run_session(
     let mut ping = tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut rebuilds = 0;
+    let (deferred, mut deferred_responses) = tokio::sync::mpsc::channel::<ServerMessage>(64);
     'resync: loop {
         changes.borrow_and_update();
         let epoch = entry.read().await?.epoch;
@@ -538,6 +543,18 @@ async fn run_session(
                     }
                 }
                 Some(result) = socket.requests.join_next(), if !socket.requests.is_empty() => { result?; }
+                Some(mut response) = deferred_responses.recv() => {
+                    // A WebSocket preview may have completed while channel access
+                    // or the linked message changed. Revalidate at socket handoff.
+                    if let ServerMessage::LinkPreview {request_id,conversation_id,message_id,version,preview}= &mut response {
+                        let target=request::Target::resolve(&chat.pool,*conversation_id).await?;
+                        let current:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2 AND version=$3 AND deleted_at IS NULL)").bind(*message_id).bind(*conversation_id).bind(*version).fetch_one(&chat.pool).await?;
+                        if !current {*preview=None;}
+                        let state=entry.read().await?;
+                        if !target.is_some_and(|target|target.allowed(&state)) { response=error(ErrorCode::Forbidden,Some(*request_id)); }
+                        write(socket,&response).await?;
+                    } else {write(socket,&response).await?;}
+                }
                 inbound = receive(&mut socket.socket), if socket.requests.len() < 64 => match inbound {
                     Inbound::Closed => return Ok(None),
                     Inbound::Error(code, true, _) => return Ok(Some(code)),
@@ -595,6 +612,12 @@ async fn run_session(
                                         }
                                     };
                                     if let Some(code) = result { failure.send_replace(Some(code)); }
+                                });
+                            } else if matches!(value["type"].as_str(),Some("link_preview"|"search_gifs")) {
+                                // External I/O must not hold the WebSocket receive loop.
+                                let chat=chat.clone();let entry=entry.clone();let account=session.account_id;let deferred=deferred.clone();let failure=failure.clone();
+                                socket.requests.spawn(async move {
+                                    if execute_request(&chat,ResponseWriter::Deferred(deferred),account,&entry,value).await.is_err() {failure.send_replace(Some(ErrorCode::Internal));}
                                 });
                             } else {
                                 execute_request(chat, ResponseWriter::Ws(socket), session.account_id, entry, value).await?;
@@ -948,6 +971,7 @@ fn allows_lists(
 enum ResponseWriter<'a, 'b> {
     Ws(&'a mut Transport<'b>),
     Wt(crate::transport::wt::RequestWriter),
+    Deferred(tokio::sync::mpsc::Sender<ServerMessage>),
 }
 
 // Account for JSON escaping and the full envelope before handing off any frame.
@@ -1028,6 +1052,12 @@ impl ResponseWriter<'_, '_> {
     async fn respond(&mut self, message: &ServerMessage) -> Result<()> {
         match self {
             Self::Ws(socket) => write(socket, message).await,
+            Self::Deferred(sender) => {
+                sender
+                    .try_send(serde_json::from_value(serde_json::to_value(message)?)?)
+                    .map_err(|_| anyhow::anyhow!("deferred response queue is full or closed"))?;
+                Ok(())
+            }
             Self::Wt(stream) => {
                 let json = serde_json::to_vec(message)?;
                 ensure!(
@@ -1070,7 +1100,15 @@ async fn execute_request(
     let request = serde_json::from_value::<ClientMessage>(value);
     if matches!(
         &request,
-        Ok(ClientMessage::SendMessage { .. }
+        Ok(ClientMessage::LocateMessage { .. }
+            | ClientMessage::SearchMessages { .. }
+            | ClientMessage::SetReaction { .. }
+            | ClientMessage::SetPin { .. }
+            | ClientMessage::LinkPreview { .. }
+            | ClientMessage::SearchGifs { .. }
+            | ClientMessage::MentionCandidates { .. }
+            | ClientMessage::ListPins { .. }
+            | ClientMessage::SendMessage { .. }
             | ClientMessage::UpdateCommunity { .. }
             | ClientMessage::SetMemberRoles { .. }
             | ClientMessage::RemoveMember { .. }
@@ -1126,6 +1164,24 @@ async fn execute_request(
             | ClientMessage::ArchiveThread {
                 conversation_id, ..
             }
+            | ClientMessage::SetReaction {
+                conversation_id, ..
+            }
+            | ClientMessage::SetPin {
+                conversation_id, ..
+            }
+            | ClientMessage::LocateMessage {
+                conversation_id, ..
+            }
+            | ClientMessage::LinkPreview {
+                conversation_id, ..
+            }
+            | ClientMessage::MentionCandidates {
+                conversation_id, ..
+            }
+            | ClientMessage::ListPins {
+                conversation_id, ..
+            }
             | ClientMessage::EditMessage {
                 conversation_id, ..
             }
@@ -1172,6 +1228,17 @@ async fn execute_request(
     let mut first_leave = false;
     let mut response = match request {
         Ok(ClientMessage::Ping { request_id }) => ServerMessage::Pong { request_id },
+        Ok(ClientMessage::LocateMessage {
+            request_id,
+            conversation_id,
+            message_id,
+        }) => search::locate(chat, account, request_id, conversation_id, message_id).await?,
+        Ok(ClientMessage::SearchMessages {
+            request_id,
+            query,
+            include_private,
+            before,
+        }) => search::search(chat, account, request_id, &query, include_private, before).await?,
         Ok(ClientMessage::History {
             request_id,
             conversation_id,
@@ -1192,6 +1259,25 @@ async fn execute_request(
             )
             .await?
         }
+        Ok(ClientMessage::LinkPreview {
+            request_id,
+            conversation_id,
+            message_id,
+        }) => {
+            preview::message_preview(chat, account, request_id, conversation_id, message_id).await?
+        }
+        Ok(ClientMessage::SearchGifs { request_id, query }) => {
+            chat.previews.gifs(request_id, query).await
+        }
+        Ok(ClientMessage::MentionCandidates {
+            request_id,
+            conversation_id,
+            query,
+        }) => search::mention_candidates(chat, account, request_id, conversation_id, query).await?,
+        Ok(ClientMessage::ListPins {
+            request_id,
+            conversation_id,
+        }) => search::pins(chat, account, request_id, conversation_id).await?,
         Ok(ClientMessage::MarkRead {
             request_id,
             conversation_id,
@@ -1413,6 +1499,8 @@ async fn execute_request(
             | ClientMessage::LeaveGroupDm { .. }
             | ClientMessage::CreateThread { .. }
             | ClientMessage::ArchiveThread { .. }
+            | ClientMessage::SetReaction { .. }
+            | ClientMessage::SetPin { .. }
             | ClientMessage::EditMessage { .. }
             | ClientMessage::DeleteMessage { .. }),
         ) => {
@@ -1505,10 +1593,36 @@ async fn execute_request(
         }
         _ => {}
     }
+    if let ServerMessage::SearchResults { matches, .. }
+    | ServerMessage::PinsListed { matches, .. } = &mut response
+    {
+        let ids: Vec<Uuid> = matches.iter().map(|row| row.message_id).collect();
+        let current: HashMap<Uuid, i64> = sqlx::query_as::<_, (Uuid, i64)>(
+            "SELECT id,version FROM messages WHERE id=ANY($1) AND deleted_at IS NULL",
+        )
+        .bind(ids)
+        .fetch_all(&chat.pool)
+        .await?
+        .into_iter()
+        .collect();
+        matches.retain(|row| current.get(&row.message_id) == Some(&row.version));
+    }
     let state = entry.read().await?;
     let visible =
         |target: Option<request::Target>| target.is_some_and(|target| target.allowed(&state));
+    if let ServerMessage::SearchResults { matches, .. } = &mut response {
+        matches.retain(|row| {
+            state
+                .visible_conversation_ids
+                .contains(&row.parent_id.unwrap_or(row.conversation_id))
+        });
+    }
     let permitted = match &response {
+        ServerMessage::LocatedMessage { .. }
+        | ServerMessage::LinkPreview { .. }
+        | ServerMessage::MentionCandidates { .. }
+        | ServerMessage::PinsListed { .. }
+        | ServerMessage::MessageRichUpdated { .. } => visible(target),
         ServerMessage::HistoryPage { messages, .. } => {
             visible(target)
                 && messages.iter().all(|message| match target {
@@ -1588,6 +1702,15 @@ async fn execute_request(
     ) {
         stage(chat, "private_response_write");
     }
+    if let ServerMessage::LocatedMessage {
+        conversation_id,
+        messages,
+        ..
+    } = &mut response
+    {
+        chat.history_cache
+            .reconcile_page(*conversation_id, messages);
+    }
     if let ServerMessage::HistoryPage { messages, .. } = &mut response
         && let Some(message) = messages.first()
     {
@@ -1605,6 +1728,9 @@ async fn execute_request(
                 for frame in frames {
                     write(socket, &frame).await?;
                 }
+            }
+            ResponseWriter::Deferred(_) => {
+                anyhow::bail!("status response cannot use external-I/O queue")
             }
             ResponseWriter::Wt(stream) => {
                 let encoded = frames
@@ -2216,7 +2342,7 @@ mod tests {
         assert_eq!(welcome["session_id"], session.to_string());
         assert_eq!(
             welcome["limits"],
-            json!({"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100,"group_dm_max_participants":16})
+            json!({"max_frame_bytes":262144,"target_chunk_bytes":196608,"max_body_bytes":4096,"history_page_max":100,"group_dm_max_participants":16,"link_previews":chat.previews.enabled(),"giphy_enabled":chat.previews.giphy_enabled()})
         );
         for stage in [
             "negotiate",
@@ -2894,6 +3020,8 @@ mod tests {
             body,
             created_at: "2026-12-24T00:00:00.000000Z".into(),
             author_display_name: Some("test".into()),
+            reactions: Default::default(),
+            pinned: false,
             deleted_at: None,
             edited_at: None,
             version: 0,
@@ -5651,6 +5779,269 @@ mod tests {
                 assert!(stream.read(&mut [0; 1]).await.unwrap().is_none());
             }
         }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "requires the local PostgreSQL test database"]
+    async fn spec022_rich_messaging_integration(pool: PgPool) -> Result<()> {
+        let (chat, member, channel) = history_fixture(pool.clone()).await;
+        let (community,owner):(Uuid,Uuid)=sqlx::query_as("SELECT c.community_id,g.owner_account_id FROM conversations c JOIN communities g ON g.id=c.community_id WHERE c.id=$1").bind(channel).fetch_one(&pool).await?;
+        activate_fixture_owner(&pool, community, owner).await;
+        let offline = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Offline','offline','offline')").bind(offline).execute(&pool).await?;
+        sqlx::query("INSERT INTO community_members(community_id,account_id) VALUES($1,$2)")
+            .bind(community)
+            .bind(offline)
+            .execute(&pool)
+            .await?;
+        let outsider = Uuid::now_v7();
+        sqlx::query("INSERT INTO accounts(id,display_name,username,username_lower) VALUES($1,'Outsider','outsider','outsider')").bind(outsider).execute(&pool).await?;
+        sqlx::query("UPDATE accounts SET username='paul',username_lower='paul' WHERE id=$1")
+            .bind(owner)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE accounts SET username='ada',username_lower='ada' WHERE id=$1")
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        let (_, ticket) = wt_ticket(&chat, owner, 3600).await;
+        let mut owner_client = Slice2Client::connect(chat.clone(), &ticket, false).await;
+        owner_client.finish_snapshot().await;
+        let (_, ticket) = wt_ticket(&chat, member, 3600).await;
+        let mut member_client = Slice2Client::connect(chat.clone(), &ticket, true).await;
+        member_client.finish_snapshot().await;
+        let create=mutation_reply(&mut owner_client,json!({"type":"send_message","request_id":Uuid::now_v7(),"conversation_id":channel,"body":"my cool search @ada @here @channel https://127.0.0.1/private"})).await;
+        assert_eq!(create["type"], "ack", "{create}");
+        let id = Uuid::parse_str(create["message_id"].as_str().unwrap())?;
+        let mentions: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT account_id FROM message_mentions WHERE message_id=$1 AND active",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            mentions
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([member, offline])
+        );
+        let here=mutation_reply(&mut owner_client,json!({"type":"send_message","request_id":Uuid::now_v7(),"conversation_id":channel,"body":"only @here"})).await;
+        let here_id = Uuid::parse_str(here["message_id"].as_str().unwrap())?;
+        let recipients: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT account_id FROM message_mentions WHERE message_id=$1 AND active",
+        )
+        .bind(here_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(recipients, vec![member]);
+        let describe=mutation_reply(&mut owner_client,json!({"type":"update_channel","request_id":Uuid::now_v7(),"conversation_id":channel,"description":"Alpha discussion"})).await;
+        assert_eq!(
+            describe["conversation"]["description"], "Alpha discussion",
+            "{describe}"
+        );
+        let react = lambda_reaction(channel, id, "👍");
+        let retry = react.clone();
+        let (a, b) = tokio::join!(
+            mutation_reply(&mut owner_client, react),
+            mutation_reply(&mut member_client, lambda_reaction(channel, id, "👍"))
+        );
+        assert_eq!(a["type"], "message_rich_updated", "{a}");
+        assert_eq!(b["type"], "message_rich_updated", "{b}");
+        let replay = mutation_reply(&mut owner_client, retry).await;
+        assert_eq!(replay["type"], "message_rich_updated", "{replay}");
+        let pin=mutation_reply(&mut owner_client,json!({"type":"set_pin","request_id":Uuid::now_v7(),"conversation_id":channel,"message_id":id,"enabled":true})).await;
+        assert_eq!(pin["message"]["pinned"], true, "{pin}");
+        let history=mutation_reply(&mut member_client,json!({"type":"history","request_id":Uuid::now_v7(),"conversation_id":channel,"limit":100})).await;
+        assert_eq!(
+            history["messages"][0]["reactions"]["👍"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "{history}"
+        );
+        assert_eq!(history["messages"][0]["pinned"], true);
+        let pins = mutation_reply(
+            &mut member_client,
+            json!({"type":"list_pins","request_id":Uuid::now_v7(),"conversation_id":channel}),
+        )
+        .await;
+        assert_eq!(pins["matches"][0]["message_id"], json!(id), "{pins}");
+        let candidate=mutation_reply(&mut owner_client,json!({"type":"mention_candidates","request_id":Uuid::now_v7(),"conversation_id":channel,"query":"ada"})).await;
+        assert_eq!(
+            candidate["users"][0]["account_id"],
+            json!(member),
+            "{candidate}"
+        );
+        let preview=mutation_reply(&mut member_client,json!({"type":"link_preview","request_id":Uuid::now_v7(),"conversation_id":channel,"message_id":id})).await;
+        assert_eq!(preview["type"], "link_preview", "{preview}");
+        assert!(preview["preview"].is_null());
+        let thread = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind,community_id,parent_id,parent_message_id,name,created_by_account_id) VALUES($1,'thread',$2,$3,$4,'Replies',$5)").bind(thread).bind(community).bind(channel).bind(id).bind(owner).execute(&pool).await?;
+        add_history(&chat, owner, thread, ["my cool search thread".into()]).await;
+        let group = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind,name) VALUES($1,'group_dm','Group')")
+            .bind(group)
+            .execute(&pool)
+            .await?;
+        for actor in [owner, member, offline] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES($1,$2)",
+            )
+            .bind(group)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        }
+        add_history(&chat, owner, group, ["my cool search group".into()]).await;
+        let dm = Uuid::now_v7();
+        let (a, b) = if member < owner {
+            (member, owner)
+        } else {
+            (owner, member)
+        };
+        sqlx::query("INSERT INTO conversations(id,kind,dm_pair_a,dm_pair_b) VALUES($1,'dm',$2,$3)")
+            .bind(dm)
+            .bind(a)
+            .bind(b)
+            .execute(&pool)
+            .await?;
+        for actor in [member, owner] {
+            sqlx::query(
+                "INSERT INTO conversation_participants(conversation_id,account_id) VALUES($1,$2)",
+            )
+            .bind(dm)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        }
+        add_history(&chat, owner, dm, ["my cool search private".into()]).await;
+        let hidden = Uuid::now_v7();
+        sqlx::query("INSERT INTO conversations(id,kind,community_id,name,access_mode) VALUES($1,'channel',$2,'hidden','scoped')").bind(hidden).bind(community).execute(&pool).await?;
+        add_history(&chat, owner, hidden, ["my cool search hidden".into()]).await;
+        let query = |include_private| {
+            let chat = &chat;
+            async move {
+                search::search(
+                    chat,
+                    member,
+                    Uuid::now_v7(),
+                    "from:@paul my cool search",
+                    include_private,
+                    None,
+                )
+                .await
+            }
+        };
+        let ServerMessage::SearchResults { matches, .. } = query(false).await? else {
+            panic!("expected results")
+        };
+        assert_eq!(matches.len(), 2, "{matches:?}");
+        assert!(matches.iter().any(|row| row.message_id == id));
+        assert!(matches.iter().any(|row| row.conversation_id == thread));
+        let ServerMessage::SearchResults { matches, .. } = query(true).await? else {
+            panic!("expected results")
+        };
+        assert_eq!(matches.len(), 4, "{matches:?}");
+        let ServerMessage::SearchResults { matches, .. } = search::search(
+            &chat,
+            outsider,
+            Uuid::now_v7(),
+            "my cool search",
+            true,
+            None,
+        )
+        .await?
+        else {
+            panic!("expected results")
+        };
+        assert!(matches.is_empty());
+        let unpin=mutation_reply(&mut member_client,json!({"type":"set_pin","request_id":Uuid::now_v7(),"conversation_id":channel,"message_id":id,"enabled":false})).await;
+        assert_eq!(unpin["code"], "forbidden", "{unpin}");
+        let edit=mutation_reply(&mut owner_client,json!({"type":"edit_message","request_id":Uuid::now_v7(),"conversation_id":channel,"message_id":id,"body":"edited @ada"})).await;
+        assert_eq!(edit["type"], "message_updated", "{edit}");
+        let ServerMessage::SearchResults { matches, .. } = query(false).await? else {
+            panic!("expected results")
+        };
+        assert!(matches.iter().all(|row| row.message_id != id));
+        let delete=mutation_reply(&mut owner_client,json!({"type":"delete_message","request_id":Uuid::now_v7(),"conversation_id":channel,"message_id":id})).await;
+        assert_eq!(delete["type"], "message_deleted", "{delete}");
+        let (pinned, reactions): (bool, Value) =
+            sqlx::query_as("SELECT pinned,reactions FROM messages WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(!pinned);
+        assert_eq!(reactions, json!({}));
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM message_mentions WHERE message_id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(count, 0);
+        add_history(
+            &chat,
+            owner,
+            channel,
+            (0..35).map(|i| format!("pagination example {i}")),
+        )
+        .await;
+        let ServerMessage::SearchResults { matches, next, .. } = search::search(
+            &chat,
+            member,
+            Uuid::now_v7(),
+            "channel:#general pagination example",
+            false,
+            None,
+        )
+        .await?
+        else {
+            panic!("search")
+        };
+        assert_eq!(matches.len(), 30);
+        assert!(next.is_some());
+        let ServerMessage::SearchResults {
+            matches: page2,
+            next,
+            ..
+        } = search::search(
+            &chat,
+            member,
+            Uuid::now_v7(),
+            "channel:#general pagination example",
+            false,
+            next,
+        )
+        .await?
+        else {
+            panic!("search")
+        };
+        assert_eq!(page2.len(), 5);
+        assert!(next.is_none());
+        assert!(page2.iter().all(|row| {
+            !matches
+                .iter()
+                .any(|previous| previous.message_id == row.message_id)
+        }));
+        let removed=mutation_reply(&mut owner_client,json!({"type":"remove_member","request_id":Uuid::now_v7(),"community_id":community,"account_id":member})).await;
+        assert_eq!(removed["type"], "member_removed", "{removed}");
+        let ServerMessage::SearchResults { matches, .. } = search::search(
+            &chat,
+            member,
+            Uuid::now_v7(),
+            "pagination example",
+            false,
+            None,
+        )
+        .await?
+        else {
+            panic!("search")
+        };
+        assert!(matches.is_empty());
+        Ok(())
+    }
+    fn lambda_reaction(channel: Uuid, id: Uuid, emoji: &str) -> Value {
+        json!({"type":"set_reaction","request_id":Uuid::now_v7(),"conversation_id":channel,"message_id":id,"emoji":emoji,"enabled":true})
     }
 
     async fn history_fixture(pool: PgPool) -> (Chat, Uuid, Uuid) {

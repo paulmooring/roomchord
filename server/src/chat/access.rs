@@ -134,6 +134,14 @@ impl Drop for WriterRegistration {
 pub(super) struct AccessRegistry(Arc<Mutex<HashMap<Uuid, Arc<AccessEntry>>>>);
 
 impl AccessRegistry {
+    pub fn connected(&self, account: Uuid) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&account)
+            .is_some_and(|entry| !entry.writers.lock().unwrap().is_empty())
+    }
+
     pub fn get_or_create(&self, account: Uuid) -> Arc<AccessEntry> {
         Self::entry(&mut self.0.lock().unwrap(), account)
     }

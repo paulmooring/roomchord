@@ -32,3 +32,7 @@ A member can catch up, send and correct plain-text messages without losing draft
 - [x] Run web/tests/spec006-review-browser.mjs and web/tests/spec007-read-browser.mjs and compare the two bridge projections.
 
 Record validation in this spec’s VALIDATION.md with the commit, environment, reproduction steps, observed outcomes and remaining blockers. Follow the [shared implementation checks](../011-desktop-alpha-experience/#implementation-checks).
+
+## Long-history follow-up
+
+Actual native measurements found sustained projection CPU and retained history memory. The timeline now bounds rendering to 200 loaded messages with overlapping earlier/newer controls. Rust retains ordered history and the existing server pagination behavior. See the [remediation and real long-history validation](../020-desktop-alpha-qualification/MEMORY.md#long-history-remediation).

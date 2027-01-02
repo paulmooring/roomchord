@@ -63,3 +63,7 @@ Follow [operator runbook](OPERATOR.md), [tester guide](TESTER.md), [trial plan](
 ## Follow-up pre-trial packages and memory investigation
 
 [Memory investigation and tester builds](MEMORY.md) records the follow-up. An encrypted-delivery native x86-64 CI build passed and was recovered locally with the package checksum matching the runner log. A release-mode unsigned Apple Silicon DMG was built, verified, mounted, copied and launched. Both packages are in gitignored `desktop/dist/alpha-test/`. Physical Fedora and interactive Mac testing are still due. Blank WebKitGTK exceeded the proposed memory target in the headless comparison, and the 1,000-message history test identified sustained native CPU and memory retention after navigation. Keep the release decision on hold pending the physical measurements, memory follow-up and actual trial.
+
+## Long-history remediation follow-up
+
+[Remediation evidence](MEMORY.md#long-history-remediation) records the actual final candidate PSS/CPU improvement with all 1,000 messages loaded, bounded accessible navigation and repeat channel switches. The final `692b926` builds passed native x86-64 CI packaging/launch and isolated Apple Silicon DMG launch; both were verified and retained locally in `desktop/dist/alpha-test/`. After 20 native channel round trips with 1,000 messages loaded, PSS fell from 688.6 to 420.5 MiB and native idle CPU from 13.33% to 0.0%. The proposed baseline memory goal and physical Fedora/Mac qualification remain open. The seven-day trial and license decision remain open.

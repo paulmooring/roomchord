@@ -253,7 +253,7 @@ export function Timeline(props: {
         }</For>
       </ol>
       <Show when={range().end < range().total}><button class="compact" onClick={() => moveWindow(1)}>Show newer loaded messages</button></Show>
-      <Show when={!pane().messages.length && !pane().history_loading && !pane().history_error}><p class="muted">No messages yet.</p></Show>
+      <Show when={!pane().messages.length && !pane().history_loading && !pane().history_error}><div class="timeline-empty"><span class="empty-symbol" aria-hidden="true">{props.thread ? "↳" : pane().kind === "channel" ? "#" : "○"}</span><h3>No messages yet.</h3><p class="muted">{props.blocked ? "Messages will appear here." : "Start the conversation."}</p></div></Show>
       <ul class="deliveries" aria-label="Delivery status">
         <For each={pane().pending} keyed={delivery => delivery.id}>{delivery => <li><p>{delivery().body}</p><small>{delivery().status}</small>
           <Show when={delivery().status === "Delivery unknown"}><ConfirmAction title="Send again?" description="The previous delivery is uncertain. Sending again may create a duplicate message." label="Send again" disabled={props.blocked} confirm={() => { if (props.blocked || delivery().status !== "Delivery unknown") return false; props.actions.sendAgain(delivery().id); return true; }} /></Show>

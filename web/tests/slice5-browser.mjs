@@ -37,8 +37,8 @@ const visible = locator => locator.waitFor({ timeout: 15000 });
 const hidden = locator => locator.waitFor({ state: "hidden", timeout: 15000 });
 const status = (tab, text) => tab.getByText(text, { exact: true });
 const chat = tab => heading(tab, "# general");
-const member = (tab, name) => tab.getByRole("listitem").filter({ hasText: new RegExp("^" + name + " —") });
-const request = (tab, name) => tab.getByRole("listitem").filter({ hasText: name + " (" + name + ")" });
+const member = (tab, name) => tab.getByRole("listitem").filter({ hasText: new RegExp("^" + name) });
+const request = (tab, name) => tab.getByRole("listitem").filter({ hasText: name + "@" + name });
 const freshPassword = () => randomBytes(24).toString("hex");
 const suffix = randomBytes(3).toString("hex");
 
@@ -54,34 +54,43 @@ async function login(tab, name, password) {
 }
 
 const admin = tab => tab.getByRole("dialog", { name: "Community settings" });
-async function openAdmin(tab, expected) {
+async function openAdmin(tab, section = "Community") {
   for (let attempt = 0; attempt < 30; attempt++) {
     if (!await admin(tab).isVisible()) await button(tab, "Community settings").click();
-    if (await admin(tab).isVisible() && (!expected || await expected.isVisible())) return;
+    const rail = admin(tab).getByRole("navigation", {name:"Settings"});
+    const target = button(rail, section);
+    if (await target.isVisible()) {
+      if (await target.getAttribute("aria-current") !== "page") await target.click();
+      return;
+    }
+    if (section === "Community" && await button(rail,"Incoming invitations").isVisible()) return;
     await tab.waitForTimeout(150);
   }
-  throw new Error("Community settings did not converge");
+  throw new Error("Community settings did not converge: " + section);
 }
 async function closeAdmin(tab) {
   if (await admin(tab).isVisible()) await button(admin(tab), "Back to conversations").click();
 }
-async function openInvites(tab) {
-  await openAdmin(tab);
-  await visible(button(tab, "Create link"));
-}
+async function openInvites(tab) { await openAdmin(tab, "Invitations"); }
 async function confirmAction(tab, target, label, title) {
-  await openAdmin(tab);
+  const section = title === "Revoke invitation?" ? "Invitations" : title === "Leave community?" ? "Community" : "Members";
+  await openAdmin(tab, section);
   await target.click();
   await button(tab.getByRole("dialog", { name: title }), label).click();
 }
 
-async function link(tab, copy = false) {
+async function link(tab, copy = false, options = {}) {
   await openInvites(tab);
-  await button(tab, "Create link").click();
+  await button(admin(tab), "Create link").click();
+  const editor = tab.getByRole("dialog", {name:"Create invitation link"});
+  if (options.expiry) await editor.getByLabel("Expiry in seconds (optional)").fill(options.expiry);
+  if (options.never) await editor.getByLabel("Never expires").check();
+  if (options.limit) await editor.getByLabel("Use limit (optional)").fill(options.limit);
+  await button(editor, "Create link").click();
   const input = tab.getByLabel("New invitation link");
   await visible(input);
   const url = await input.inputValue();
-  await tab.waitForFunction(() => !Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Create link")?.disabled);
+  await hidden(editor);
   if (copy) {
     await button(tab, "Copy link").click();
     const copied = await tab.evaluate(() => navigator.clipboard.readText());
@@ -94,6 +103,7 @@ async function link(tab, copy = false) {
 
 async function register(tab, url, name, password = freshPassword()) {
   await tab.goto(url);
+  await button(tab, "Create account").click();
   await button(tab, "Register with invitation").click();
   await credentials(tab, name, password);
   await button(tab, "Register").click();
@@ -103,9 +113,10 @@ async function codeSignup(tab, name, password) {
   const code = signupCodes.shift();
   assert.ok(code);
   await tab.goto(origin);
+  await button(tab, "Create account").click();
   await button(tab, "Register with signup code").click();
   await credentials(tab, name, password);
-  await tab.getByLabel("Signup code").fill(code);
+  await tab.getByLabel("Signup code", { exact: true }).fill(code);
   await button(tab, "Register").click();
   await visible(heading(tab, "Community lobby"));
   await hidden(chat(tab));
@@ -123,10 +134,11 @@ async function setApproval(tab, required) {
 
 async function direct(tab, name) {
   await openInvites(tab);
-  await tab.getByLabel("Exact local username").fill(name);
-  await button(tab, "Send direct invitation").click();
-  await button(tab, "Send direct invitation").waitFor();
-  await tab.waitForFunction(() => !Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Send direct invitation")?.disabled);
+  await button(admin(tab), "Direct invite").click();
+  const editor=tab.getByRole("dialog",{name:"Direct invitation"});
+  await editor.getByLabel("Exact local username").fill(name);
+  await button(editor, "Send direct invitation").click();
+  await hidden(editor);
 }
 
 try {
@@ -146,7 +158,7 @@ try {
   await hidden(chat(applicant));
   await applicant.reload();
   await visible(heading(applicant, "Waiting for approval"));
-  await openAdmin(owner);
+  await openAdmin(owner, "Join requests");
   await button(request(owner, applicantName), "Approve").click();
   await visible(chat(applicant));
   await applicant.getByLabel("Message", { exact: true }).fill("Slice five test message");
@@ -158,7 +170,7 @@ try {
 
   stage = "promotion and rejection";
   await confirmAction(owner, button(member(owner, applicantName), "Promote to Mod"), "Promote to Mod", "Promote member?");
-  await openAdmin(applicant, heading(applicant, "Pending join requests"));
+  await openAdmin(applicant, "Join requests");
   await visible(heading(applicant, "Pending join requests"));
   const rejectedName = "rejected" + suffix;
   const rejected = await page();
@@ -203,7 +215,7 @@ try {
   await hidden(button(applicant, "Revoke"));
   await visible(chat(applicant));
   await visible(status(applicant, "Slice five test message"));
-  await openAdmin(owner);
+  await openAdmin(owner, "Join requests");
   await button(request(owner, rejectedName), "Reject").click();
   await visible(heading(rejected, "Join request rejected"));
   await rejected.reload();
@@ -219,16 +231,16 @@ try {
   await codeSignup(directRecipient, directName, freshPassword());
   await direct(owner, directName);
   await direct(owner, directName);
-  await openAdmin(directRecipient);
+  await openAdmin(directRecipient, "Incoming invitations");
   await button(directRecipient, "Refresh incoming invitations").click();
   await button(directRecipient, "Decline").first().click();
   await visible(status(directRecipient, "Invitation declined"));
-  await openAdmin(directRecipient);
+  await openAdmin(directRecipient, "Incoming invitations");
   await button(directRecipient, "Refresh incoming invitations").click();
   await button(directRecipient, "Accept").click();
   await visible(heading(directRecipient, "Waiting for approval"));
   await hidden(request(applicant, directName));
-  await openAdmin(owner);
+  await openAdmin(owner, "Join requests");
   await button(request(owner, directName), "Approve").click();
   await visible(chat(directRecipient));
   console.log("PASS: signup-code lobby, direct decline and accept");
@@ -252,6 +264,7 @@ try {
   const revoked = await link(owner);
   const visitor = await page();
   await visitor.goto(revoked);
+  await button(visitor, "Create account").click();
   await button(visitor, "Register with invitation").click();
   // The most recently created link is the last active list row (UUIDv7 order).
   await confirmAction(owner, button(owner, "Revoke").last(), "Revoke", "Revoke invitation?");
@@ -267,10 +280,7 @@ try {
   await visible(status(visitor, "Invalid invitation"));
   await visitor.goto(origin + "/invite/invalid/extra");
   await visible(status(visitor, "Invalid invitation"));
-  await openInvites(owner);
-  await owner.getByLabel("Expiry in seconds (optional)").fill("1");
-  const expiring = await link(owner);
-  await owner.getByLabel("Expiry in seconds (optional)").fill("");
+  const expiring = await link(owner, false, {expiry:"1"});
   // Let the server-side one-second expiration elapse before opening the link.
   await new Promise(resolve => setTimeout(resolve, 1250));
   await visitor.goto(expiring);
@@ -284,19 +294,15 @@ try {
   await visible(heading(waiting, "Waiting for approval"));
   await setApproval(owner, false);
   await visible(heading(waiting, "Waiting for approval"));
+  await openAdmin(owner, "Join requests");
   await visible(request(owner, waitingName));
-  await openAdmin(owner);
+  await openAdmin(owner, "Join requests");
   await button(request(owner, waitingName), "Reject").click();
   await visible(heading(waiting, "Join request rejected"));
   const immediateName = "immediate" + suffix;
   const immediate = await page();
-  await openInvites(owner);
-  await owner.getByLabel("Never expires").check();
-  await owner.getByLabel("Use limit (optional)").fill("1");
-  const capped = await link(owner);
+  const capped = await link(owner, false, {never:true,limit:"1"});
   await visible(owner.getByText("0/1 uses · No expiry", { exact: true }));
-  await owner.getByLabel("Never expires").uncheck();
-  await owner.getByLabel("Use limit (optional)").fill("");
   await register(immediate, capped, immediateName);
   await visible(chat(immediate));
   await visitor.goto(capped);
@@ -334,11 +340,13 @@ try {
 
   stage = "hierarchy and scope removal";
   await confirmAction(owner, button(member(owner, applicantName), "Promote to Mod"), "Promote to Mod", "Promote member?");
-  await openAdmin(applicant, heading(applicant, "Pending join requests"));
+  await openAdmin(applicant, "Join requests");
   await visible(heading(applicant, "Pending join requests"));
   await confirmAction(owner, button(member(owner, directName), "Promote to Mod"), "Promote to Mod", "Promote member?");
-  await openAdmin(directRecipient, heading(directRecipient, "Pending join requests"));
+  await openAdmin(directRecipient, "Join requests");
   await visible(heading(directRecipient, "Pending join requests"));
+  await openAdmin(applicant, "Members");
+  await openAdmin(owner, "Members");
   await hidden(button(member(applicant, directName), "Remove"));
   await hidden(button(member(applicant, ownerName), "Remove"));
   await hidden(button(member(applicant, ownerName), "Promote to Mod"));
@@ -358,7 +366,7 @@ try {
   await hidden(heading(applicant, "Members"));
   await hidden(heading(applicant, "Invitations"));
   await direct(owner, applicantName);
-  await openAdmin(applicant);
+  await openAdmin(applicant, "Incoming invitations");
   await button(applicant, "Refresh incoming invitations").click();
   await button(applicant, "Accept").click();
   await visible(chat(applicant));
@@ -367,14 +375,14 @@ try {
 
   stage = "scope administration";
   await closeAdmin(applicant);
-  await openAdmin(owner);
+  await openAdmin(owner, "Channels & access");
   await button(admin(owner), "New category").click();
   let editor = owner.getByRole("dialog", { name: "New category" });
   await editor.getByLabel("Name").fill("Private Studio");
   await editor.getByLabel("Access mode").selectOption("scoped");
   await button(editor, "Save category").click();
   await hidden(editor);
-  await openAdmin(owner, admin(owner).getByText("Private Studio · scoped", { exact: true }));
+  await openAdmin(owner, "Channels & access");
   await button(admin(owner), "New channel").click();
   editor = owner.getByRole("dialog", { name: "New channel" });
   await editor.getByLabel("Name").fill("studio-test");
@@ -393,7 +401,7 @@ try {
   await applicant.getByLabel("Thread message", { exact: true }).fill("Private thread reply");
   await applicant.getByLabel("Thread message", { exact: true }).press("Enter");
   await visible(status(applicant, "Private thread reply"));
-  await openAdmin(owner);
+  await openAdmin(owner, "Channels & access");
   const channelRow = () => admin(owner).getByRole("listitem").filter({ hasText: "# studio-test" });
   const categoryRow = () => admin(owner).getByRole("listitem").filter({ hasText: "Private Studio · scoped" });
   await button(channelRow(), "Edit channel").click();
@@ -404,7 +412,7 @@ try {
   await hidden(button(applicant, "# studio-test"));
   await hidden(status(applicant, "Scope-private parent"));
   await hidden(status(applicant, "Private thread reply"));
-  await openAdmin(owner);
+  await openAdmin(owner, "Channels & access");
   await button(categoryRow(), "Roles").click();
   editor = owner.getByRole("dialog", { name: "Role permissions" });
   await editor.getByLabel("Role").selectOption({ label: "User" });
@@ -415,13 +423,13 @@ try {
   await button(applicant, "# studio-test").click();
   await visible(status(applicant, "Scope-private parent"));
   assert.equal(await applicant.getByLabel("Message", { exact: true }).isEnabled(), false);
-  await openAdmin(owner);
+  await openAdmin(owner, "Channels & access");
   await button(channelRow(), "Edit channel").click();
   editor = owner.getByRole("dialog", { name: "Edit channel" });
   await editor.getByLabel("Archived").check();
   await button(editor, "Save channel").click();
   await hidden(editor);
-  await openAdmin(owner);
+  await openAdmin(owner, "Channels & access");
   await button(categoryRow(), "Edit category").click();
   editor = owner.getByRole("dialog", { name: "Edit category" });
   await button(editor, "Delete category").click();
@@ -429,7 +437,7 @@ try {
   await visible(deleteCategory.getByText("Delete Private Studio. Its channels will become uncategorized."));
   await button(deleteCategory, "Delete category").click();
   await hidden(editor);
-  await openAdmin(owner);
+  await openAdmin(owner, "Channels & access");
   await hidden(categoryRow());
   await button(channelRow(), "Edit channel").click();
   editor = owner.getByRole("dialog", { name: "Edit channel" });
@@ -445,7 +453,7 @@ try {
 
   stage = "ownership transfer and leave";
   await confirmAction(owner, button(member(owner, immediateName), "Transfer ownership"), "Transfer ownership", "Transfer ownership?");
-  await openAdmin(immediate, immediate.getByRole("checkbox", { name: "Approval required" }));
+  await openAdmin(immediate, "Community");
   await visible(immediate.getByRole("checkbox", { name: "Approval required" }));
   await openAdmin(owner);
   await hidden(owner.getByRole("checkbox", { name: "Approval required" }));

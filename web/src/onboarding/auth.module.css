@@ -1,21 +1,32 @@
 .frame { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 58%); background: var(--window); }
-.art { position: relative; border-right: 1px solid var(--border); background: var(--navigator) url("../assets/branding/waveform.svg") center bottom / 120% auto no-repeat; display: grid; place-items: center; min-height: 100%; }
-.lockup { display: grid; justify-items: center; gap: 1.25rem; margin-bottom: 7rem; }
-.mark { width: 7rem; height: auto; }
-.wordmark { width: min(16rem, 80%); height: auto; }
-.lockup p { font: 500 .8rem/1.5 var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .15em; margin: 0; }
-.content { display: grid; align-items: center; justify-items: center; padding: 2rem 1.5rem; min-width: 0; }
-.card { width: min(100%, 26rem); min-width: 0; overflow-wrap: anywhere; }
-.card h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 1rem; }
-.card p { color: var(--muted); overflow-wrap: anywhere; }
-.card .origin { font: .85rem/1.5 var(--mono); color: var(--accent); margin: 0 0 .8rem; }
-.card .status { min-height: 1.5rem; font-size: .9rem; }
-.form { gap: 1rem; }
-.form input, .card input { min-width: 0; box-sizing: border-box; width: 100%; padding: .8rem; background: var(--navigator); color: var(--text); border: 1px solid var(--control-border); border-radius: .6rem; }
-.form button { width: 100%; }
-.modes { display: flex; flex-wrap: wrap; gap: .4rem; margin: 1rem 0; }
-.modes button { font-size: .85rem; }
-.modes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--selection); }
-.invite { border: 1px solid var(--border); border-radius: .6rem; padding: .7rem; margin: 1rem 0; }
-.invite p { margin: 0 0 .5rem; }
-@media (max-width: 700px) { .frame { grid-template-columns: minmax(0,1fr); } .art { min-height: 8rem; border: 0; background-size: 100% auto; } .lockup { margin: 1rem; gap: .5rem; } .mark { width: 3rem; } .wordmark { width: 8rem; } .lockup p { font-size: .64rem; } .content { align-items: start; padding: 1.3rem 1rem; } }
+.art { position: relative; overflow: hidden; border-right: 1px solid var(--border); background: radial-gradient(ellipse at 45% 74%, #12362e, transparent 64%), #0e1417; min-height: 100%; }
+.art::after { content: ""; position: absolute; inset: 39% 0 0; background: url("../assets/branding/onboarding-waveform.svg") center bottom / 100% 100% no-repeat; }
+.lockup { position: absolute; z-index: 1; top: 24%; left: 50%; transform: translateX(-50%); width: 78%; display: grid; justify-items: center; gap: 18px; }
+.mark { width: 92px; height: auto; }
+.wordmark { width: min(222px, 100%); height: auto; }
+.lockup p { font: 12px/1.5 var(--mono); color: #adc4be; text-transform: uppercase; letter-spacing: 3px; margin: 0; }
+.content { display: grid; align-items: center; justify-items: center; padding: 30px 34px; min-width: 0; box-sizing: border-box; }
+.card { width: min(100%, 390px); min-width: 0; overflow-wrap: anywhere; }
+.card h1 { font-size: 31px; letter-spacing: -.9px; line-height: 1.18; margin: 0 0 12px; }
+.card p { color: #b7c1cc; overflow-wrap: anywhere; margin: 0 0 19px; line-height: 1.55; }
+.card .origin { display: flex; gap: 8px; align-items: center; font: 13px/1.5 var(--mono); color: #9fe2c8; margin: 0 0 16px; }
+.origin svg { width: 16px; height: 16px; }
+.card .status { font-size: 14px; color: #ffb3ad; margin: 2px 0; }
+.form { gap: 16px; }
+.form label { font-weight: 550; font-size: 14px; gap: 7px; }
+.form input, .card input { min-width: 0; box-sizing: border-box; width: 100%; padding: 13px 14px; background: #101318; color: var(--text); border: 1px solid var(--control-border); border-radius: 9px; font-size: 15px; font-weight: 400; }
+.form input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #16ee9814; }
+.form button[type="submit"] { width: 100%; min-height: 45px; font-weight: 650; margin-top: 2px; }
+.modes { display: flex; gap: 3px; padding: 4px; background: #0f1318; border-radius: 10px; margin: 18px 0 16px; }
+.modes button { flex: 1; padding: 9px; font-size: 14px; background: transparent; border: 0; color: var(--muted); border-radius: 7px; }
+.modes button[aria-pressed="true"] { background: #2c343d; color: var(--text); }
+.invite { border: 1px solid var(--border); background: var(--selection); border-radius: 9px; padding: 12px; margin: 12px 0; }
+.invite p { margin: 0 0 8px; }
+.card .accountSwitch { text-align: center; margin: 18px 0 0; color: var(--muted); font-size: 14px; }
+.card .link, .card .resetLink, .card .changeInstance { background: transparent; border: 0; padding: 3px; color: var(--muted); font-weight: 550; font-size: 14px; cursor: pointer; }
+.card .link { color: var(--accent); }
+.card .resetLink { justify-self: end; margin-top: -8px; }
+.card .changeInstance { display: block; margin: 14px auto 0; }
+.card .link:hover, .card .resetLink:hover, .card .changeInstance:hover { color: var(--accent); }
+@media (max-width: 960px) { .frame { grid-template-columns: minmax(0,36%) minmax(0,64%); } .content { padding: 24px; } .mark { width: 80px; } .lockup p { font-size: 10px; letter-spacing: 2px; } }
+@media (max-width: 650px), (max-height: 480px) { .frame { grid-template-columns: minmax(0,1fr); } .art { display: none; } .content { padding: 22px 16px; } }

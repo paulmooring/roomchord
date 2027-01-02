@@ -1,14 +1,16 @@
-import { For, onCleanup, Show } from "solid-js";
+import { createEffect, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ActionKind, Member, ViewState } from "../bridge/types";
 import type { Editor } from "../workspace/types";
+import { Avatar, Icon } from "../components/Icon";
+import { communityPages, SettingsRail, type SettingsPage } from "../settings/SettingsRail";
 import { ConfirmAction } from "../components/primitives";
 import { IncomingInvitations } from "./IncomingInvitations";
 import { InvitationManager } from "./InvitationManager";
 import { ReviewQueue } from "./ReviewQueue";
 
 export function CommunityAdmin(props: {
-  view:()=>ViewState; action:(kind:ActionKind,target?:string,enabled?:boolean)=>void;
+  page:SettingsPage; select:(page:SettingsPage)=>void; view:()=>ViewState; action:(kind:ActionKind,target?:string,enabled?:boolean)=>void;
   close:()=>void; edit:(kind:Editor["kind"],id?:string,scopeType?:Editor["scopeType"])=>void;
   sessionLost:()=>void; instance:string; nativeInvitation?:()=>JSX.Element;
 }) {
@@ -21,13 +23,9 @@ export function CommunityAdmin(props: {
   onCleanup(()=>{alive=false;dialog?.close();if(trigger?.isConnected)trigger.focus({preventScroll:true});});
   const busy=()=>view().action_busy;
   const channels=()=>[...view().uncategorized_channels,...view().categories.flatMap(category=>category.channels)];
-  const manage=()=>view().can_manage_channels||view().categories.some(c=>c.can_manage)||channels().some(c=>c.can_manage);
-  function scroll(id: string) {
-    const section = dialog.querySelector<HTMLElement>("#admin-" + id);
-    const heading = section?.querySelector<HTMLElement>("h3");
-    if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
-    section?.scrollIntoView({block:"start"});
-  }
+  createEffect(() => communityPages(view()).some(page => page.id === props.page), allowed => {
+    if (!allowed && current()) props.select(view().community ? "overview" : "incoming");
+  });
   function memberAction(kind:ActionKind,row:Member,enabled?:boolean) {
     if(!current()||busy())return false;
     const target=view().roster?.find(member=>member.account_id===row.account_id);
@@ -39,33 +37,30 @@ export function CommunityAdmin(props: {
   return <dialog class="community-admin modal" aria-label="Community settings" ref={element=>{
     dialog=element;queueMicrotask(()=>{if(element.isConnected&&current()){element.showModal();element.querySelector<HTMLButtonElement>(".admin-close")?.focus();}});
   }} onCancel={event=>{event.preventDefault();props.close();}}>
-    <header class="admin-header"><div><h2>{view().community?.name??"Community access"}</h2><p class="muted">Community settings</p></div><button class="admin-close" type="button" onClick={props.close}>Back to conversations</button></header>
-    <div class="admin-layout">
-      <nav class="admin-nav" aria-label="Community administration">
-        <Show when={view().community}><button onClick={()=>scroll("overview")}>Overview</button><button onClick={()=>scroll("members")}>Members</button></Show>
-        <Show when={view().invite}><button onClick={()=>scroll("invitations")}>Invitations</button></Show>
-        <button onClick={()=>scroll("incoming")}>Incoming</button>
-        <Show when={view().review}><button onClick={()=>scroll("review")}>Review queue</button></Show>
-        <Show when={manage()}><button onClick={()=>scroll("channels")}>Channel settings</button></Show>
-      </nav>
-      <div class="admin-content">
+    <button class="admin-close icon-button settings-close" type="button" aria-label="Back to conversations" title="Close settings" onClick={props.close}><Icon name="close" /></button>
+    <div class="settings-layout">
+      <SettingsRail view={view} page={props.page} select={props.select} />
+      <div class="admin-content settings-detail">
         <Show when={view().feedback}><p role="status" class="admin-feedback">Community action: {view().feedback}</p></Show>
-        <Show when={view().community}>
-          <section class="admin-card" id="admin-overview"><h3>Overview</h3>
-            <p>{view().roster?.length??0} members · {view().owner?"Owner":view().roster?.find(m=>m.account_id===view().account_id)?.moderator?"Moderator":"Member"}</p>
+        <Show when={view().community && props.page === "overview"}>
+          <section class="admin-card" id="admin-overview"><h3>Community</h3>
+            <p class="muted">{view().community?.name} · {props.instance.replace(/^https?:\/\//, "")}</p>
+            <div class="settings-entry"><div><strong>Your role</strong><small>{view().owner?"Owner":view().roster?.find(m=>m.account_id===view().account_id)?.moderator?"Moderator":"Member"}</small></div></div>
             <Show when={view().settings&&view().community?.settings.approval_required!==undefined} fallback={<p>Membership approval is {view().community?.settings.approval_required?"required":"automatic with an invitation"}.</p>}>
-              <label><input type="checkbox" checked={view().community?.settings.approval_required} disabled={busy()} onChange={e=>{
+              <label class="settings-entry"><span><strong>Approval required</strong><small>New members need moderator approval after accepting an invitation.</small></span><input type="checkbox" checked={view().community?.settings.approval_required} disabled={busy()} onChange={e=>{
                 const value=e.currentTarget.checked;e.currentTarget.checked=!!view().community?.settings.approval_required;
                 if(current()&&view().settings&&!busy())props.action("settings","",value);
-              }}/> Approval required</label>
+              }}/></label>
             </Show>
-            <p class="muted">People still need an invitation when approval is disabled.</p>
+            <h4 class="settings-kicker">Membership</h4><p class="muted">People still need an invitation when approval is disabled.</p>
             <Show when={view().leave}><ConfirmAction title="Leave community?" description={`Leave ${view().community?.name}. You will lose access to its channels and threads and need a new invitation to rejoin. Private direct messages remain available.`} label="Leave community" disabled={busy()} confirm={()=>{if(!current()||!view().leave||busy())return false;props.action("leave");return true;}}/></Show>
           </section>
+        </Show>
+        <Show when={view().community && props.page === "members"}>
           <section class="admin-card" id="admin-members">
-            <h3>Members</h3>
+            <h3>Members</h3><p class="muted">{view().roster?.length??0} members · {view().community?.name}</p>
             <ul class="admin-list"><For each={view().roster??[]} keyed={row=>row.account_id}>{row=><li>
-              <strong>{row().name} — {row().owner?"Owner":row().moderator?"Mod":"User"}</strong>
+              <div class="settings-person"><Avatar name={row().account_id}/><div><strong>{row().name}</strong><small>{row().owner?"Owner":row().moderator?"Mod":"User"}{row().account_id===view().account_id?" · You":""}</small></div></div>
               <div class="toolbar">
                 <Show when={row().toggle_mod&&(row().moderator?"demote":"promote")} keyed>{mode=><ConfirmAction title={mode==="demote"?"Demote moderator?":"Promote member?"} description={mode==="demote"?`Remove moderator privileges from ${row().name}. They retain User membership.`:`Grant moderator privileges to ${row().name}. They can review requests and moderate within policy.`} label={mode==="demote"?"Demote Mod":"Promote to Mod"} disabled={busy()||!row().toggle_mod} confirm={()=>memberAction("mod",row(),mode==="promote")}/>}</Show>
                 <Show when={row().remove}><ConfirmAction title="Remove member?" description={`Remove ${row().name} from ${view().community?.name}. Their access to its channels and threads will end.`} label="Remove" disabled={busy()||!row().remove} confirm={()=>memberAction("remove",row())}/></Show>
@@ -74,12 +69,12 @@ export function CommunityAdmin(props: {
             </li>}</For></ul>
           </section>
         </Show>
-        <Show when={view().invite&&view().community}><InvitationManager view={view} current={current} instance={props.instance} sessionLost={props.sessionLost}/></Show>
-        <IncomingInvitations current={current} sessionLost={props.sessionLost}/>
-        <Show when={props.nativeInvitation}><section class="admin-card"><h3>Accept a link invitation</h3>{props.nativeInvitation?.()}</section></Show>
-        <Show when={view().review&&view().community}><ReviewQueue view={view} current={current} sessionLost={props.sessionLost}/></Show>
-        <Show when={manage()}>
-          <section class="admin-card" id="admin-channels"><header><h3>Channel settings</h3>
+        <Show when={view().invite&&view().community&&props.page==="invitations"}><InvitationManager view={view} current={current} instance={props.instance} sessionLost={props.sessionLost}/></Show>
+        <Show when={props.page==="incoming"}><IncomingInvitations current={current} sessionLost={props.sessionLost}/></Show>
+        <Show when={props.nativeInvitation && props.page==="incoming"}><section class="admin-card"><h3>Accept a link invitation</h3>{props.nativeInvitation?.()}</section></Show>
+        <Show when={view().review&&view().community&&props.page==="review"}><ReviewQueue view={view} current={current} sessionLost={props.sessionLost}/></Show>
+        <Show when={props.page==="channels" && communityPages(view()).some(page=>page.id==="channels")}>
+          <section class="admin-card" id="admin-channels"><header><h3>Channels &amp; access</h3>
             <Show when={view().can_manage_channels}><div class="toolbar"><button disabled={busy()} onClick={()=>props.edit("category")}>New category</button><button disabled={busy()} onClick={()=>props.edit("channel")}>New channel</button></div></Show>
           </header>
           <ul class="admin-list"><For each={view().categories} keyed={category=>category.id}>{category=><li>

@@ -35,6 +35,7 @@ async function openAccount(tab) {
   await wait(text(tab,"Connected"));
   await button(tab, "Account settings").click();
   await wait(panel(tab));
+  await button(panel(tab), "Devices").click();
 }
 async function reset(tab, code, user = username) {
   await tab.getByLabel("Username").fill(user);
@@ -49,10 +50,11 @@ try {
   await wait(button(owner, "Account settings"));
   stage = "owner authentication";
   await wait(text(owner,"Connected"));
+  await button(other, "Create account").click();
   await button(other, "Register with signup code").click();
   await other.getByLabel("Username").fill("isolated018");
   await other.getByLabel("Password").fill("disposable-other-password-018!");
-  await other.getByLabel("Signup code").fill(signupCode);
+  await other.getByLabel("Signup code", { exact: true }).fill(signupCode);
   await button(other, "Register").click();
   await wait(button(other, "Account settings"));
   stage = "other authentication";
@@ -122,6 +124,7 @@ try {
   await openAccount(owner);
   await wait(text(panel(owner),"Current session"));
   assert.equal(await text(panel(owner),"Current session").count(),1);
+  await button(panel(owner),"My account").click();
   await button(panel(owner),"Sign out").click();
   const signout = owner.getByRole("dialog",{name:"Sign out of this device?"});
   await wait(signout.getByText(/Local drafts will be cleared/));
@@ -129,6 +132,7 @@ try {
   await button(panel(owner),"Back to conversations").click();
   assert.equal(await owner.getByLabel("Message",{exact:true}).inputValue(),"Unsent security draft");
   await openAccount(owner);
+  await button(panel(owner),"My account").click();
   await button(panel(owner),"Sign out").click();
   await button(signout,"Sign out").click();
   await wait(button(owner,"Connect"));
@@ -136,6 +140,7 @@ try {
   await wait(owner.getByLabel("Message",{exact:true}));
   assert.equal(await owner.getByLabel("Message",{exact:true}).inputValue(),"");
   await openAccount(owner);
+  await button(panel(owner),"My account").click();
   await button(panel(owner),"Sign out").click();
   await button(signout,"Sign out").click();
   await wait(button(owner,"Connect"));

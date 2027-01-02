@@ -67,3 +67,14 @@ Follow [operator runbook](OPERATOR.md), [tester guide](TESTER.md), [trial plan](
 ## Long-history remediation follow-up
 
 [Remediation evidence](MEMORY.md#long-history-remediation) records the actual final candidate PSS/CPU improvement with all 1,000 messages loaded, bounded accessible navigation and repeat channel switches. The final `692b926` builds passed native x86-64 CI packaging/launch and isolated Apple Silicon DMG launch; both were verified and retained locally in `desktop/dist/alpha-test/`. After 20 native channel round trips with 1,000 messages loaded, PSS fell from 688.6 to 420.5 MiB and native idle CPU from 13.33% to 0.0%. The proposed baseline memory goal and physical Fedora/Mac qualification remain open. The seven-day trial and license decision remain open.
+
+### Local Graphite visual correction review
+
+The desktop workspace, connection and authentication flows, and community/personal settings were restructured against the approved Graphite prototype. The settings rail switches actual detail pages, invitation creation uses focused dialogs, and account/session controls keep their authoritative bridge operations. The visual review was approved for the next test builds.
+
+- Final locked frontend build passed, including WASM generation and TypeScript checks. Native WebKit fixture suites 012–019 covering workspace geometry, onboarding and recovery, timeline, private conversations, administration, device sessions, accessibility and performance passed. The 1,000-loaded-message performance sample rendered in 67 ms, with scroll p95 at 9 ms and window listener count stable at two.
+- The real Chromium slice-five journey passed against a disposable local static-TLS server with the final frontend, including approval, cookie reload, scoped access, invitation creation/revocation, membership transitions, ownership transfer, and logout. Observed transport was WSS. The isolated database and browser trust fixtures were removed. The separate concurrent-device browser/native security integration was not repeated in this visual review.
+- Apple Silicon unsigned DMG rebuilt locally with the corrected UI, SHA-256 verified, disk image verified by hdiutil, isolated application launched a window in 687 ms. Native ARM64 Linux AppImage rebuilt locally, SHA-256 verified, ELF architecture and launcher checked, and the extracted application opened a Squelch window under isolated X11/D-Bus.
+- Fedora x86-64 local Docker compiler probe reproduced a QEMU SIGSEGV on the pinned Rust image. The ARM64 Linux package is a local Linux smoke candidate; a new x86-64 package awaits a native builder. Existing Fedora test candidate remains in its prior folder.
+
+Local review packages and synthetic visual previews are in the gitignored `desktop/dist/alpha-test/graphite-full-review/` directory. Physical platform qualification and the seven-day alpha trial remain pending.

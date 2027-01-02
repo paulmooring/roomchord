@@ -52,10 +52,14 @@ try {
   const button=(root,name)=>root.getByRole("button",{name,exact:true});
   const panel=page.getByRole("dialog",{name:"Account settings"});
   await button(page,"Account settings").click();
+  await button(panel,"Devices").click();
   await panel.getByText("Current session",{exact:true}).waitFor();
   assert.equal(await panel.getByText("Unnamed device",{exact:true}).count(),1);
   assert.equal(await button(panel,"Revoke session").count(),1);
+  await button(panel,"My account").click();
   assert.equal(await panel.getByText("System keyring unavailable. Credentials are kept in memory only for this session.").count(),1);
+  await button(panel,"Devices").click();
+  await panel.getByText("Current session",{exact:true}).waitFor();
   for(const [width,height] of [[1440,900],[1100,800],[800,600]]) {
     await page.setViewportSize({width,height});
     const bounds=await panel.boundingBox();
@@ -87,7 +91,9 @@ try {
   await page.waitForTimeout(400);
   assert.equal(await page.getByText("This desktop",{exact:true}).count(),0);
   await button(page,"Account settings").click();
+  await button(panel,"Devices").click();
   await panel.getByText("Current session",{exact:true}).waitFor();
+  await button(panel,"My account").click();
   await button(panel,"Sign out").click();
   const signout=page.getByRole("dialog",{name:"Sign out of this device?"});
   await signout.getByText(/Local drafts will be cleared/).waitFor();
@@ -120,6 +126,7 @@ try {
   assert.equal(await page.getByLabel("New password").count(),0);
   await page.reload();
   await button(page,"Account settings").click();
+  await button(panel,"Devices").click();
   await panel.getByText("Current session",{exact:true}).waitFor();
   await page.evaluate(()=>window.listStatus=401);
   await button(panel,"Refresh devices").click();

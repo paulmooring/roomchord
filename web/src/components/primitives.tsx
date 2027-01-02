@@ -29,6 +29,8 @@ export function ConfirmAction(props: {
   disabled: boolean;
   confirm: () => boolean | Promise<boolean>;
   fallbackFocus?: () => HTMLElement | undefined;
+  triggerContent?: JSX.Element;
+  triggerClass?: string;
 }) {
   const [open, setOpen] = createSignal(false);
   const [pending, setPending] = createSignal(false);
@@ -65,7 +67,7 @@ export function ConfirmAction(props: {
     }
   }
   return <>
-    <Button ref={trigger} disabled={props.disabled} onClick={() => setOpen(true)}>{props.label}</Button>
+    <Button ref={trigger} class={props.triggerClass} aria-label={props.label} disabled={props.disabled} onClick={() => setOpen(true)}>{props.triggerContent ?? props.label}</Button>
     <Show when={open()}>
       <dialog class={styles.dialog} aria-label={props.title} aria-busy={pending() ? "true" : "false"}
         ref={element => { dialog = element; queueMicrotask(() => { if (element.isConnected && alive) { element.showModal(); element.querySelector<HTMLButtonElement>("button")?.focus(); } }); }}

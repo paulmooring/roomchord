@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { Message } from "../bridge/types";
+import { Avatar, avatarColor, Icon } from "../components/Icon";
 import { ConfirmAction } from "../components/primitives";
 import type { ChatActions } from "./types";
 import { UnreadCount } from "./Unread";
@@ -30,7 +31,7 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
   return <li ref={row} tabindex={-1} class="message-row" data-message-id={message().message_id} data-seq={message().seq} data-author-id={message().author_account_id}>
     <Show when={props.unreadBoundary}><div class="unread-boundary">New messages</div></Show>
     <div class="message-meta">
-    <span class="message-avatar" aria-hidden="true">{(message().author_display_name || "?").trim().slice(0, 2).toUpperCase()}</span><strong>{message().author_display_name}</strong><Show when={time()}>{stamp => <time datetime={message().created_at} title={stamp().toLocaleString()}>{stamp().toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</time>}</Show><Show when={message().edited}><small class="muted">(edited)</small></Show></div>
+    <Avatar name={message().author_account_id || message().author_display_name} /><strong style={{color: avatarColor(message().author_account_id || message().author_display_name)}}>{message().author_display_name}</strong><Show when={time()}>{stamp => <time datetime={message().created_at} title={stamp().toLocaleString()}>{stamp().toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</time>}</Show><Show when={message().edited}><small class="muted">(edited)</small></Show></div>
     <Show when={editing() && message().can_edit} fallback={<p class={message().deleted_at ? "tombstone" : ""}>{message().deleted_at ? "Message deleted" : message().body}</p>}>
       <form onSubmit={async event => {
         event.preventDefault();
@@ -46,19 +47,19 @@ export function MessageRow(props: { message: () => Message; conversationId: stri
         <div class="toolbar"><button disabled={props.busy() || saving() || !body().trim()}>Save edit</button><button type="button" onClick={closeEdit}>Cancel</button></div>
       </form>
     </Show>
+      <Show when={message().thread}>
+        <button class={message().thread?.has_unread ? "thread-chip unread" : "thread-chip"} title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}><Icon name="thread" /> <span>{message().thread?.name} · {message().thread?.reply_count} replies</span> <UnreadCount count={message().thread?.unread_count ?? 0} hasUnread={message().thread?.has_unread ?? false} /> <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
+      </Show>
     <div class="toolbar message-actions">
-      <Show when={message().can_edit && !editing()}><button ref={editTrigger} disabled={props.busy() || saving()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}>Edit</button></Show>
+      <Show when={message().can_edit && !editing()}><button class="icon-button" aria-label="Edit" title="Edit message" ref={editTrigger} disabled={props.busy() || saving()} onClick={() => { setBody(message().body ?? ""); setEditing(true); }}><Icon name="edit" /><span class="visually-hidden">Edit</span></button></Show>
       <Show when={message().can_delete && props.sessionKey()} keyed>{session =>
-        <ConfirmAction title="Delete this message?" description="Everyone in this conversation will see a deleted message in its place." label="Delete" fallbackFocus={() => row}
+        <ConfirmAction title="Delete this message?" description="Everyone in this conversation will see a deleted message in its place." label="Delete" triggerClass="icon-button" triggerContent={<><Icon name="trash" /><span class="visually-hidden">Delete</span></>} fallbackFocus={() => row}
           disabled={props.busy() || !message().can_delete || session !== props.sessionKey()}
           confirm={() => session === props.sessionKey() && message().can_delete && !props.busy() && command({ type: "delete_message", ...target() })} />
       }</Show>
-      <Show when={message().thread}>
-        <button class={message().thread?.has_unread ? "thread-chip unread" : "thread-chip"} title={message().thread?.name} onClick={() => props.actions.openThread(message().thread!.id)}>{message().thread?.reply_count} replies <UnreadCount count={message().thread?.unread_count ?? 0} hasUnread={message().thread?.has_unread ?? false} /> <Show when={message().thread?.archived}><span class="badge">Archived</span></Show></button>
-      </Show>
-      <Show when={message().can_start_thread}><button ref={threadTrigger} disabled={props.busy()} onClick={() => {
+      <Show when={message().can_start_thread}><button class="icon-button" aria-label="Start thread" title="Start thread" ref={threadTrigger} disabled={props.busy()} onClick={() => {
         setThreadName(""); setThreadError(""); setCreating(true);
-      }}>Start thread</button></Show>
+      }}><Icon name="thread" /><span class="visually-hidden">Start thread</span></button></Show>
       <Show when={creating() && (message().can_start_thread || message().thread)}>
         <dialog class="modal thread-create" aria-label="Start thread" ref={element => queueMicrotask(() => {
           if (element.isConnected) { element.showModal(); element.querySelector("input")?.focus(); }

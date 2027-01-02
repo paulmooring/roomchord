@@ -72,6 +72,7 @@ try {
     await page.setViewportSize({ width, height });
     await page.waitForFunction(() => document.querySelector(".community-admin")?.getBoundingClientRect().width > 0);
     const bounds = await admin.boundingBox();
+    assert.equal(await admin.locator(".settings-detail > section").count(), 1);
     assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height);
     if (process.env.SQUELCH_TEST_SCREENSHOT_DIR) {
       await page.screenshot({ path: process.env.SQUELCH_TEST_SCREENSHOT_DIR + "/admin-" + width + ".png" });
@@ -81,11 +82,19 @@ try {
   const bounds = await admin.boundingBox();
   assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 800 && bounds.y + bounds.height <= 600);
   assert.equal(await button(admin, "Back to conversations").evaluate(el => el === document.activeElement), true);
+  await button(admin, "My account").click();
+  const personal=page.getByRole("dialog",{name:"Account settings"});
+  await personal.getByRole("heading",{name:"My account"}).waitFor();
+  await button(personal,"Community").click();
+  await admin.getByRole("heading",{name:"Community",exact:true}).waitFor();
+  assert.equal(await page.locator("dialog[open]").count(),1);
   await button(admin, "Invitations").focus();
   await page.keyboard.press("Enter");
-  await page.getByLabel("Never expires").check();
-  await page.getByLabel("Use limit (optional)").fill("1");
   await button(admin, "Create link").click();
+  const inviteEditor=page.getByRole("dialog",{name:"Create invitation link"});
+  await inviteEditor.getByLabel("Never expires").check();
+  await page.getByLabel("Use limit (optional)").fill("1");
+  await button(inviteEditor, "Create link").click();
   const secret = page.getByLabel("New invitation link");
   await secret.waitFor();
   await button(admin, "Copy link").click();
@@ -95,6 +104,7 @@ try {
   assert.deepEqual(body, { kind: "link", expires_in: 0, max_uses: 1 });
   await button(admin, "Back to conversations").click();
   await button(page, "Community settings").click();
+  await button(admin, "Invitations").click();
   await button(admin, "Revoke").waitFor();
   assert.equal(await secret.count(), 0);
   await button(admin, "Revoke").click();
@@ -105,16 +115,18 @@ try {
   await button(revoke, "Revoke").click();
   await button(admin, "Revoke").waitFor({ state: "hidden" });
   await button(admin, "Create link").click();
+  await button(inviteEditor, "Create link").click();
   await secret.waitFor();
   await page.evaluate(() => { window.denyInviteList = true; });
   await button(admin, "Refresh invitations").click();
   await secret.waitFor({ state: "hidden" });
   await button(admin, "Revoke").waitFor({ state: "hidden" });
+  await button(admin, "Join requests").click();
   await button(admin, "Approve").click();
   await page.getByText("Carol: already reviewed. Waiting for membership update.").waitFor();
   assert.equal(await button(admin, "Reject").isDisabled(), true);
   await page.evaluate(() => window.restrictScope());
-  await button(admin, "Channel settings").click();
+  await button(admin, "Channels & access").click();
   await button(admin.getByRole("listitem").filter({ hasText: "# general" }), "Roles").click();
   const editor = page.getByRole("dialog", { name: "Role permissions" });
   await editor.getByLabel("Role").selectOption("user");

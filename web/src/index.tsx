@@ -5,8 +5,10 @@ import { createTauriBridge } from "./bridge/tauri";
 
 import type { CoreBridge, ViewState } from "./bridge/types";
 import "./style.css";
+import "./workspace/graphite.css";
 
 import type { ChatActions } from "./workspace/types";
+import { type SettingsPage, personalPage } from "./settings/SettingsRail";
 import { AccountStrip } from "./workspace/AccountStrip";
 import { createConversationMemory } from "./workspace/ConversationMemory";
 import { Workspace } from "./workspace/Workspace";
@@ -60,6 +62,7 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   const [linkFeedback, setLinkFeedback] = createSignal("");
   const [localFeedback, setLocalFeedback] = createSignal("");
   const [reconnecting, setReconnecting] = createSignal(false);
+  const [settingsPage, setSettingsPage] = createSignal<SettingsPage>();
   const sessionKey = () => JSON.stringify([view().account_id, view().generation]);
   const [lastSelectedAccount, setLastSelectedAccount] = createSignal<string>();
   createEffect(() => ({ synchronized: view().synchronized, account: view().account_id, selected: !!view().active_conversation }), state => {
@@ -68,7 +71,12 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
       else if (lastSelectedAccount() !== state.account) setLastSelectedAccount(undefined);
     }
   });
-  createEffect(sessionKey, () => { setLocalFeedback(""); setLinkFeedback(""); });
+  let settingsSession = sessionKey();
+  createEffect(sessionKey, key => {
+    setLocalFeedback(""); setLinkFeedback("");
+    if (key !== settingsSession) { settingsSession = key; setSettingsPage(undefined); }
+  });
+  createEffect(() => view().synchronized, synchronized => { if (!synchronized && !personalPage(settingsPage())) setSettingsPage(undefined); });
   async function reconnect() {
     setReconnecting(true);
     try { await bridge.reconnect(); }
@@ -97,14 +105,14 @@ function ChatView(props: ChatProps & { bridge: CoreBridge; view: () => ViewState
   };
 
   return <div class="chat-app">
-    <AccountStrip view={view} instance={props.instance} reconnecting={reconnecting} reconnect={reconnect} signOut={props.signOut} changeInstance={props.changeInstance} sessionLost={props.sessionLost} />
+    <AccountStrip settingsPage={settingsPage} selectSettings={setSettingsPage} view={view} instance={props.instance} reconnecting={reconnecting} reconnect={reconnect} signOut={props.signOut} changeInstance={props.changeInstance} sessionLost={props.sessionLost} />
     <InviteEntry token={props.invite} dismiss={props.dismiss} authenticated={view().synchronized} sessionLost={props.sessionLost} accepted={status => setLinkFeedback(status === "pending" ? "Invitation accepted; join request submitted." : "Invitation accepted.")} />
     <Show when={linkFeedback()}><p role="status">{linkFeedback()}</p></Show>
     <Show when={localFeedback() || view().feedback}><p class="action-feedback" role="status">{localFeedback() || view().feedback}</p></Show>
     <Show when={view().synchronized}>
       {props.invitationPrompt}
       <Show when={sessionKey()} keyed>
-        {_session => <Workspace view={view} memory={memory} actions={actions} action={bridge.action} sessionLost={props.sessionLost} instance={props.instance} nativeInvitation={props.nativeInvitation} previouslySelected={() => !!view().account_id && view().account_id === lastSelectedAccount()} />}
+        {_session => <Workspace settingsPage={settingsPage} selectSettings={setSettingsPage} view={view} memory={memory} actions={actions} action={bridge.action} sessionLost={props.sessionLost} instance={props.instance} nativeInvitation={props.nativeInvitation} previouslySelected={() => !!view().account_id && view().account_id === lastSelectedAccount()} />}
       </Show>
     </Show>
   </div>;

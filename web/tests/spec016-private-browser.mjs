@@ -19,10 +19,11 @@ async function page() {
 }
 async function signup(name,code) {
   const tab=await page();
-  await button(tab,"Register with signup code").click();
+  await button(tab, "Create account").click();
+  await button(tab, "Register with signup code").click();
   await tab.locator("#username").fill(name);
   await tab.locator("#password").fill(randomBytes(24).toString("hex"));
-  await tab.getByLabel("Signup code").fill(code);
+  await tab.getByLabel("Signup code", { exact: true }).fill(code);
   await button(tab,"Register").click();
   await visible(heading(tab,"Community lobby"));
   return tab;

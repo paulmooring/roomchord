@@ -12,12 +12,16 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
   const [busy, setBusy] = createSignal(false);
   const [status, setStatus] = createSignal("");
   const [never, setNever] = createSignal(false);
+  const [editor, setEditor] = createSignal<"link" | "direct">();
+  let editorDialog: HTMLDialogElement | undefined;
+  let editorTrigger: HTMLButtonElement | undefined;
+  function closeEditor() { editorDialog?.close(); setEditor(undefined); editorTrigger?.focus({preventScroll:true}); }
   let linkInput!: HTMLInputElement;
   let active = true;
   let running = false;
   const controller = new AbortController();
   const current = () => active && props.current() && !!props.view().invite && props.view().community?.id === communityId;
-  onCleanup(() => { active = false; controller.abort(); setItems([]); setLink(""); });
+  onCleanup(() => { editorDialog?.close(); active = false; controller.abort(); setItems([]); setLink(""); });
   function fail(error: unknown) {
     if (!current()) return;
     if (permissionDenied(error)) { setItems([]); setLink(""); }
@@ -57,7 +61,7 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
     if (never()) body.expires_in = 0;
     else if (expiry) body.expires_in = Number(expiry);
     if (limit) body.max_uses = Number(limit);
-    void run("POST", body);
+    void run("POST", body).then(ok => { if (ok && current()) closeEditor(); });
   }
   function direct(event: SubmitEvent) {
     event.preventDefault();
@@ -65,7 +69,7 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
     const form = event.currentTarget as HTMLFormElement;
     const username = String(new FormData(form).get("username")).trim();
     if (!username) return;
-    void run("POST", {kind: "direct", username}).then(ok => { if (ok && current()) form.reset(); });
+    void run("POST", {kind: "direct", username}).then(ok => { if (ok && current()) { form.reset(); closeEditor(); } });
   }
   async function copy() {
     const value = link();
@@ -85,27 +89,32 @@ export function InvitationManager(props: { view: () => ViewState; current: () =>
   void run();
   return <section class="admin-card" id="admin-invitations">
     <header><h3>Invitations</h3><button disabled={busy()} onClick={() => void run()}>Refresh invitations</button></header>
-    <div class="invite-forms">
+    <p>Invite people to {props.view().community?.name}. {props.view().community?.settings.approval_required ? "Membership requires approval." : "Invited people join immediately."}</p>
+    <div class="toolbar"><button class="primary-action" disabled={busy()} onClick={event=>{editorTrigger=event.currentTarget;setNever(false);setEditor("link");}}>Create link</button>
+      <button disabled={busy()} onClick={event=>{editorTrigger=event.currentTarget;setEditor("direct");}}>Direct invite</button></div>
+    <Show when={editor()} keyed>{kind=><dialog class="modal settings-editor" aria-label={kind==="link"?"Create invitation link":"Direct invitation"} ref={element=>{editorDialog=element;queueMicrotask(()=>{if(element.isConnected&&current()){element.showModal();element.querySelector("input")?.focus();}});}} onCancel={event=>{event.preventDefault();if(!busy())closeEditor();}}>
+      <h2>{kind==="link"?"Create invitation link":"Direct invitation"}</h2>
+      <Show when={kind==="link"} fallback={<form onSubmit={direct}>
+        <label>Exact local username<input name="username" required disabled={busy()}/></label>
+        <small class="muted">Send a single-use invitation to an exact local account.</small>
+        <div class="toolbar"><button type="button" disabled={busy()} onClick={closeEditor}>Cancel</button><button class="primary-action" disabled={busy()}>Send direct invitation</button></div>
+      </form>}>
       <form onSubmit={createLink}>
-        <h4>Invitation link</h4>
         <label>Expiry in seconds (optional)<input name="expiry" type="number" min="1" max="2147483647" disabled={never() || busy()}/></label>
         <label><input type="checkbox" name="never" checked={never()} disabled={busy()} onChange={e=>setNever(e.currentTarget.checked)}/> Never expires</label>
         <label>Use limit (optional)<input name="limit" type="number" min="1" max="2147483647" disabled={busy()}/></label>
         <small class="muted">Default expiry is seven days. Leave the use limit empty for unlimited uses.</small>
-        <button class="primary-action" disabled={busy()}>Create link</button>
+        <div class="toolbar"><button type="button" disabled={busy()} onClick={closeEditor}>Cancel</button><button class="primary-action" disabled={busy()}>Create link</button></div>
       </form>
-      <form onSubmit={direct}>
-        <h4>Direct invitation</h4>
-        <label>Exact local username<input name="username" required disabled={busy()}/></label>
-        <small class="muted">Send a single-use invitation to an exact local account.</small>
-        <button disabled={busy()}>Send direct invitation</button>
-      </form>
-    </div>
+      </Show>
+      <p role="status">{status() || (busy() ? "Updating invitations…" : "")}</p>
+    </dialog>}</Show>
     <Show when={link()}><div class="invitation-secret"><p>Copy this link now. It is shown only once.</p>
       <label>New invitation link<input ref={linkInput} readonly value={link()}/></label>
       <div class="toolbar"><button onClick={()=>void copy()}>Copy link</button><button onClick={()=>setLink("")}>Dismiss link</button></div>
     </div></Show>
     <p role="status">{status() || (busy() ? "Updating invitations…" : "")}</p>
+    <h4>Active invitations</h4>
     <ul class="admin-list"><For each={items()} keyed={item=>item.id}>{item=><li>
       <div><strong>{item().kind === "direct" ? "Direct invitation" : "Link invitation"}</strong>
         <p>{item().uses_count}/{item().max_uses ?? "unlimited"} uses · {item().expires_at ? new Date(item().expires_at!).toLocaleString() : "No expiry"}</p>

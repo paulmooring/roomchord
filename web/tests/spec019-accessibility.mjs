@@ -55,7 +55,7 @@ try {
   }
   async function activate(locator){await tabTo(locator);await page.keyboard.press("Enter");}
   await page.goto(origin);
-  await tabTo(page.getByLabel("Instance URL"));await page.keyboard.type("https://keyboard.example.invalid");await page.keyboard.press("Enter");
+  await tabTo(page.getByLabel("Instance address or invitation link"));await page.keyboard.type("https://keyboard.example.invalid");await page.keyboard.press("Enter");
   await tabTo(page.getByLabel("Username"));await page.keyboard.type("ada");
   await tabTo(page.getByLabel("Password"));await page.keyboard.type("fixture-only");
   await activate(page.locator("form").getByRole("button",{name:"Sign in",exact:true}));

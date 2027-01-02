@@ -74,6 +74,18 @@ try {
   await page.getByRole("dialog", { name: "Account settings" }).getByText("Ada Chen", { exact: true }).waitFor();
   assert.equal(await page.locator(".instance-origin").textContent(), "https://workspace.example.invalid");
   await button("Back to conversations").click();
+  const layout = await page.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+    return { sidebar: rect(".sidebar"), brand: rect(".sidebar-brand"), header: rect(".conversation-slot .pane-header"),
+      account: rect(".app-header"), composer: rect(".composer-input"), viewport: { width: innerWidth, height: innerHeight } };
+  });
+  assert.equal(layout.sidebar.x, 0);
+  assert.equal(layout.sidebar.y, 0);
+  assert.equal(layout.sidebar.height, layout.viewport.height);
+  assert.equal(layout.header.x, layout.sidebar.right);
+  assert.equal(layout.brand.height, layout.header.height);
+  assert.equal(layout.account.bottom, layout.viewport.height);
+  assert(layout.composer.bottom < layout.viewport.height && layout.composer.width > 300);
   assert.equal(await duplicate.count(), 2);
   assert.equal(await rows.count(), 244);
   assert.equal(await duplicate.first().getAttribute("aria-current"), "page");
@@ -134,7 +146,7 @@ try {
   });
 
   // A long scrollable navigator must keep the account controls outside its scroll area.
-  assert(await nav.evaluate(el => el.scrollHeight > el.clientHeight));
+  assert(await nav.locator(".sidebar-navigation").evaluate(el => el.scrollHeight > el.clientHeight));
   await nav.locator(".nav-item").filter({ hasText: "Kai" }).scrollIntoViewIfNeeded();
   assert(await button("Account settings").isVisible());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

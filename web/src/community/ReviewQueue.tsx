@@ -1,3 +1,4 @@
+import { Avatar } from "../components/Icon";
 import {createSignal, For, onCleanup, Show} from "solid-js";
 import type {ViewState} from "../bridge/types";
 import {HttpError} from "../bridge/wasm";
@@ -31,7 +32,7 @@ export function ReviewQueue(props:{view:()=>ViewState;current:()=>boolean;sessio
     <header><h3>Pending join requests</h3><span class="badge">{denied()?0:props.view().queue?.length??0}</span></header>
     <p role="status">{notice()}</p>
     <ul class="admin-list"><For each={denied()?[]:props.view().queue??[]} keyed={row=>row.id}>{row=><li>
-      <span>{row().display_name} ({row().username})</span>
+      <div class="settings-person"><Avatar name={row().username}/><div><strong>{row().display_name}</strong><small>@{row().username}</small></div></div>
       <div class="toolbar">
         <button disabled={reviews()[row().id]==="Working…"||reviews()[row().id]==="Submitted"} onClick={()=>void review(row().id,"approve",row().display_name)}>Approve</button>
         <button disabled={reviews()[row().id]==="Working…"||reviews()[row().id]==="Submitted"} onClick={()=>void review(row().id,"reject",row().display_name)}>Reject</button>

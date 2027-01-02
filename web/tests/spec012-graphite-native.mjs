@@ -43,7 +43,9 @@ try {
   await page.goto(origin);
   const trigger = page.getByRole("button", { name: "Delete", exact: true });
   await trigger.waitFor();
-  await page.waitForFunction(() => document.querySelector(".app-header img")?.naturalWidth > 0);
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.waitForFunction(() => document.querySelector(".sidebar-brand img")?.naturalWidth > 0);
+  await page.getByRole("button", { name: "Close navigation" }).click();
   assert(requests.every(url => url.startsWith(origin + "/")));
   assert.equal(await page.locator(".app-header button svg").count(), 1);
   await page.evaluate(() => window.emitView({ view: { error: "Connection error: " + "unbroken-test-text".repeat(30) } }));

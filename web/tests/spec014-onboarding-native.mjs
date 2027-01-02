@@ -66,20 +66,20 @@ try {
   await page.goto(origin);
   for (const [width, height] of [[1440,900],[1100,800],[800,600],[390,700]]) {
     await page.setViewportSize({ width, height });
-    await page.getByLabel("Instance URL").waitFor();
+    await page.getByLabel("Instance address or invitation link").waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   }
   await page.setViewportSize({ width: 1100, height: 800 });
-  await page.getByLabel("Instance URL").fill("http://example.invalid");
+  await page.getByLabel("Instance address or invitation link").fill("http://example.invalid");
   await button("Connect").click();
   await text("An HTTPS instance address is required.").waitFor();
-  await page.getByLabel("Instance URL").fill(instance + "/bad/../invite/abc");
+  await page.getByLabel("Instance address or invitation link").fill(instance + "/bad/../invite/abc");
   await button("Connect").click();
   await text("Invalid invitation").waitFor();
-  await page.getByLabel("Instance URL").fill("https://user@example.invalid/invite/test");
+  await page.getByLabel("Instance address or invitation link").fill("https://user@example.invalid/invite/test");
   await button("Connect").click();
   await text("Enter a valid instance address or invitation link.").waitFor();
-  await page.getByLabel("Instance URL").fill(instance + "/invite/example-token");
+  await page.getByLabel("Instance address or invitation link").fill(instance + "/invite/example-token");
   await button("Connect").click();
   await button("Confirm instance").waitFor();
   assert.equal(await page.evaluate(() => testCommands.filter(c => c.type === "set_instance").length), 0);
@@ -116,6 +116,7 @@ try {
   assert.equal(await page.evaluate(() => testCommands.filter(c => c.type === "accept_invitation").length), 1);
   await page.evaluate(() => window.loseSession());
   await text("Sign in to continue").waitFor();
+  await button("Create account").click();
   await button("Register with invitation").click();
   await page.getByLabel("Username").fill("tester");
   await page.getByLabel("Password").fill("test-only");
@@ -126,12 +127,13 @@ try {
   await button("Register with signup code").click();
   await page.getByLabel("Username").fill("tester");
   await page.getByLabel("Password").fill("test-only");
-  await page.getByLabel("Signup code").fill("test-code");
+  await page.getByLabel("Signup code", { exact: true }).fill("test-code");
   await button("Register (memory only)").click();
   await button("Account settings").waitFor();
   assert.ok(await page.evaluate(() => testCommands.find(c => c.type === "register").has_signup));
   await page.evaluate(() => window.testAcceptDelay = 400);
   await button("Community settings").click();
+  await page.getByRole("dialog",{name:"Community settings"}).getByRole("button",{name:"Incoming invitations",exact:true}).click();
   await page.getByLabel("Invitation URL or token").fill("manual-test-token");
   await button("Accept invitation").click();
   await button("Back to conversations").click();
@@ -141,7 +143,7 @@ try {
   await text("Signed out locally. Server session revocation could not be confirmed.").waitFor();
   assert.equal(await text("Invitation accepted; join request submitted.").count(), 0);
   await button("Change instance").click();
-  await page.getByLabel("Instance URL").waitFor();
+  await page.getByLabel("Instance address or invitation link").waitFor();
   assert.deepEqual(errors, []);
   console.log("PASS: native local parsing, explicit confirmation, TLS/reachability, memory-only login, duplicate submission, bound acceptance, recovery, signup and offline logout");
 } finally {

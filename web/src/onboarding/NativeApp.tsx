@@ -172,18 +172,20 @@ export function NativeApp(props: { chat: ChatRenderer }) {
   return <Show when={ready()} fallback={<AuthFrame>
     <Show when={state()} fallback={<><h1>Checking session…</h1><p role="status">{status()}</p><Button disabled={busy()} onClick={bootstrap}>Retry session check</Button></>}>
       <Show when={state()?.instance_url} fallback={<>
-        <h1>Connect to an instance</h1>
+        <h1>Connect to Squelch</h1>
+        <p>An instance is the server where your account and conversations live.</p>
         <Show when={candidate()} fallback={<form class={styles.form} onSubmit={connectInstance}>
-          <TextField id="instance-url" label="Instance URL"><input id="instance-url" name="instance_url" type="text" placeholder="https://chat.example.com" required autocomplete="off" disabled={busy()} /></TextField>
-          <p>Enter an HTTPS address or paste a complete invitation link.</p>
+          <TextField id="instance-url" label="Instance address or invitation link"><input id="instance-url" name="instance_url" type="text" placeholder="https://chat.example.com" required autocomplete="off" disabled={busy()} /></TextField>
+          <Show when={status()}><p role="status" class={styles.status}>{status()}</p></Show>
           <Button type="submit" variant="primary" disabled={busy()}>Connect</Button>
+          <p class={styles.accountSwitch}>Have an invitation token? Connect to your instance first.</p>
         </form>}>{destination => <>
           <p>Confirm the destination before connecting.</p><p class={styles.origin}>{destination().origin}</p>
           <Show when={destination().token}><p>Invitation provided for this instance.</p></Show>
           <Button autofocus variant="primary" disabled={busy()} onClick={() => confirmDestination(destination())}>Confirm instance</Button>
           <Button disabled={busy()} onClick={() => { setCandidate(undefined); setStatus(""); }}>Edit address</Button>
         </>}</Show>
-        <p role="status">{status()}</p>
+        <Show when={candidate() && status()}><p role="status" class={styles.status}>{status()}</p></Show>
       </>}>
         <Show when={state()?.instance_url?.startsWith("http://")}><Notice>Loopback HTTP is for development. Realtime chat requires HTTPS.</Notice></Show>
         <AuthForm instance={state()?.instance_url ?? ""} native mode={mode()} busy={busy()} status={status()} ephemeral={state()?.ephemeral} inviteAvailable inviteSupplied={!!intent()} setMode={value => { setMode(value); setStatus(""); }} changeInstance={changeInstance} dismissInvite={dismiss} submit={submit} />

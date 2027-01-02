@@ -92,6 +92,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn populated_upgrade(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
         let owner = Uuid::now_v7();
@@ -225,6 +226,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn ownerless_upgrade(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
         let account = Uuid::now_v7();
@@ -244,6 +246,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn owner_only_upgrade(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
         let owner = Uuid::now_v7();
@@ -264,6 +267,7 @@ mod tests {
         Ok(())
     }
     #[sqlx::test(migrations = false)]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn deleted_owner_and_unexpected_layout(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
         let old_owner = Uuid::now_v7();
@@ -302,6 +306,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn tombstoned_history_stays_inaccessible(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
         let owner = Uuid::now_v7();
@@ -344,6 +349,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn constraints(pool: PgPool) -> Result<()> {
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conrelid IN ('messages'::regclass, 'message_sequences'::regclass)").fetch_one(&pool).await?, 0);
         let community = Uuid::now_v7();
@@ -409,6 +415,7 @@ mod tests {
         Ok(())
     }
     #[sqlx::test(migrations = false)]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn failed_handoff_upgrade_is_atomic(pool: PgPool) -> Result<()> {
         crate::MIGRATOR.run_to(5, &pool).await?;
         let account = Uuid::now_v7();

@@ -208,3 +208,31 @@ Root `cargo audit` remained at zero vulnerabilities and one warning for unmainta
 ### 2027-01-01 · Dependency refresh D5 · unsafe_code guardrail
 
 Added `#![forbid(unsafe_code)]` to the server, chat-core, client-transport and desktop binary and library crate roots. On Linux x86_64 with Rust 1.101.0, formatting, locked workspace check, all-target Clippy with warnings denied, locked chat-core WASM check, core tests (62 passed), and locked desktop check and tests (25 passed, 3 ignored) all passed.
+
+### 2027-01-01 · GitHub Actions CI-1
+
+Added the pull-request and main-branch CI workflow with Ubuntu 24.04 workspace and desktop checks, PostgreSQL 16-alpine integration tests, root and desktop dependency audits, macOS 14 workspace and desktop checks, and a standalone web production build. Both desktop jobs build the shared frontend first because Tauri embeds `web/dist`. The ignored PostgreSQL suite runs once on Ubuntu with four test threads; the known `access_snapshot_aborted_on_change` flake may need a manual rerun.
+
+On Fedora 45 x86_64, Rust 1.101.0, `cargo fmt --all --check`, PyYAML 6.0.3 parsing, and actionlint 1.7.12 in Docker passed. GitHub-hosted job execution remains unverified. The checked-out commit `5631c59` and the specified base `6673489` both pin wasm-bindgen 0.2.130 in chat-core and the root and desktop lockfiles. The requested CI CLI pin of 0.2.132 requires a matching library update before the frontend builds can succeed.
+
+### 2027-01-01 · GitHub Actions CI-2
+
+Added the server Docker image workflow for pull requests, main pushes, `v*.*.*` tags and manual dispatch. The read-only build job runs on every event; a dependent publish job with package write permission pushes `ghcr.io/${{ github.repository }}-server` to GHCR using `GITHUB_TOKEN` on non-PR events. Both jobs use the GitHub Actions BuildKit cache and target Linux amd64. Main pushes publish `latest` and `sha-<short>`, version tags publish the full SemVer and SHA tags, and manual branch dispatch publishes the SHA tag. ARM64 is deferred due to emulated Rust build cost. Docker action releases checked via `gh api` were setup-buildx v4.4.1, build-push v7.4.0, login v4.8.0 and metadata v6.2.0; the workflow uses their major tags.
+
+On Fedora 45 x86_64 with Docker 29.10.2, `docker build --progress=plain -t squelch-server:ci-local .` passed with the existing Dockerfile, including Rust release compilation, WASM generation and the frontend production build. A disposable PostgreSQL 16-alpine container published on `127.0.0.1:55433`; the server image used host networking to bind `127.0.0.1:18443` in LoopbackDev mode without TLS or trusted-proxy settings. `/health` returned HTTP 204, `/` returned HTTP 200 with 444 bytes of HTML from the baked-in web distribution, `admin create-owner ci-test --password-stdin` printed `owner ci-test created`, and native login returned HTTP 200 with a session and nonempty token. Both containers and anonymous volumes were removed; the `squelch-server:ci-local` image was retained.
+
+PyYAML 6.0.3 and Dockerized actionlint 1.7.12 passed. GitHub-hosted build, cache reuse and GHCR publication remain unverified.
+
+### 2027-01-01 · GitHub Actions CI-3
+
+Added the manually dispatched arm64 macOS DMG candidate workflow on macos-14 with a 60-minute timeout and read-only repository permissions. It uses the AppImage workflow's toolchain pins, per-artifact checksums and build metadata, private-repository artifact gate and optional age-encrypted tester delivery (one-day retention). The macOS build retains the overlay, CI mode, no-sign and locked flags from Spec 010's S1 build (documented in DESIGN.md and repeated in VALIDATION.md during S2), selecting only the dmg bundle. Verification copies the image outside the checkout, checks its SHA-256 and hdiutil integrity, mounts it read-only, inspects the bundled arm64 Mach-O executable and its expected ad-hoc signature without a team identifier, and detaches via an exit trap on failure. The configured minimum macOS version is 15.0, so the macOS 14 runner performs package inspection only.
+
+The workflow assumes the default output path `desktop/src-tauri/target/release/bundle/dmg/*.dmg`, matching the S1/S2 evidence. If Tauri reports another output path on the runner, inspect its bundle log and the Cargo target directory for the generated DMG and align the metadata, verification, upload and encryption paths.
+
+On Fedora 45 x86_64 at `505ddf0`, PyYAML 6.0.3, Bash syntax checks and Dockerized actionlint 1.7.12 passed for the new workflow. GitHub macOS execution remains unverified. A local offline locked Cargo metadata check for the standalone desktop manifest failed resolving wasm-bindgen: chat-core requires 0.2.132 while the desktop lockfile's js-sys 0.3.107 requires 0.2.130. The root WASM pin is aligned with the CLI, but the standalone desktop lockfile needs a coordinated update before the locked DMG build can succeed. That fix is outside CI-3's workflow-only implementation scope.
+
+CI-1/CI-3 follow-up: switched both macOS jobs to `macos-15` after the PR #27 CI run failed on the unavailable `macos-14` runner.
+
+### 2027-01-01 · GitHub Actions CI-4
+
+Moved 12 SQLx tests to the ignored PostgreSQL tier (10 listed unit tests and two owner CLI integration tests). On Linux x86_64, the locked workspace tests without DATABASE_URL passed (113 passed, 158 ignored), all 12 retiered tests passed against disposable PostgreSQL 16-alpine, and formatting passed. The container was removed and the Ubuntu ignored-suite step is unchanged.

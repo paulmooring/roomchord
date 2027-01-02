@@ -23,7 +23,7 @@ RUN cargo build --workspace --release --locked
 # Build the WASM core used by the browser client
 RUN rustup target add wasm32-unknown-unknown && \
     cargo build -p chat-core --target wasm32-unknown-unknown --release --locked && \
-    cargo install --locked wasm-bindgen-cli --version 0.2.130 && \
+    cargo install --locked wasm-bindgen-cli --version 0.2.132 && \
     wasm-bindgen --target web --out-dir /tmp/wasm /src/target/wasm32-unknown-unknown/release/chat_core.wasm
 
 FROM node:26.14.0-bookworm AS web

@@ -1879,6 +1879,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn bootstrapped_owner_snapshot_and_message(pool: PgPool) -> Result<()> {
         let password = "a secure test password";
         let hash = crate::auth::hash_password(password)?;
@@ -2341,6 +2342,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
+    #[ignore = "needs DATABASE_URL PostgreSQL test database (ignored PG suite)"]
     async fn non_v7_request_ids_are_rejected_without_target_lookup(pool: PgPool) {
         let (chat, _, mut client, gate, _) = backpressure_fixture(pool).await;
         finish_snapshot(&mut client, &gate).await;

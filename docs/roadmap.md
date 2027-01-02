@@ -208,3 +208,9 @@ Root `cargo audit` remained at zero vulnerabilities and one warning for unmainta
 ### 2027-01-01 · Dependency refresh D5 · unsafe_code guardrail
 
 Added `#![forbid(unsafe_code)]` to the server, chat-core, client-transport and desktop binary and library crate roots. On Linux x86_64 with Rust 1.101.0, formatting, locked workspace check, all-target Clippy with warnings denied, locked chat-core WASM check, core tests (62 passed), and locked desktop check and tests (25 passed, 3 ignored) all passed.
+
+### 2027-01-01 · GitHub Actions CI-1
+
+Added the pull-request and main-branch CI workflow with Ubuntu 24.04 workspace and desktop checks, PostgreSQL 16-alpine integration tests, root and desktop dependency audits, macOS 14 workspace and desktop checks, and a standalone web production build. Both desktop jobs build the shared frontend first because Tauri embeds `web/dist`. The ignored PostgreSQL suite runs once on Ubuntu with four test threads; the known `access_snapshot_aborted_on_change` flake may need a manual rerun.
+
+On Fedora 45 x86_64, Rust 1.101.0, `cargo fmt --all --check`, PyYAML 6.0.3 parsing, and actionlint 1.7.12 in Docker passed. GitHub-hosted job execution remains unverified. The checked-out commit `5631c59` and the specified base `6673489` both pin wasm-bindgen 0.2.130 in chat-core and the root and desktop lockfiles. The requested CI CLI pin of 0.2.132 requires a matching library update before the frontend builds can succeed.

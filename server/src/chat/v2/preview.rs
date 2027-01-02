@@ -173,7 +173,7 @@ fn safe_url(text: &str) -> Option<Url> {
         return None;
     }
     let host = url.host_str()?;
-    if let Some(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>().ok() {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         if !public_ip(ip) {
             return None;
         }
